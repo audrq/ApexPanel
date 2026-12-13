@@ -4,14 +4,18 @@
 use crate::ipc::{PipeRequest, PipeResponse};
 use std::io::{self, Read, Write};
 use std::os::windows::io::AsRawHandle;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, LocalFree, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
 };
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
     ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
 };
@@ -104,7 +108,31 @@ where
     F: Fn(PipeRequest) -> PipeResponse + Send + 'static,
 {
     let wname: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: ad sıfır sonlandırmalı; güvenlik niteliği null (varsayılan DACL, yalnızca yerel).
+    // Yalnızca boruyu oluşturan kullanıcı (OW = sahip) ve SYSTEM bağlanabilir; başka
+    // kullanıcıların bağlantısı erişim reddiyle düşer.
+    let sddl: Vec<u16> = "D:P(A;;GA;;;OW)(A;;GA;;;SY)"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: sddl sıfır sonlandırmalı; sd başarıda LocalAlloc ile ayrılır ve aşağıda bırakılır.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
+    // SAFETY: ad sıfır sonlandırmalı; sa ve sd çağrı süresince yaşar.
     let h = unsafe {
         CreateNamedPipeW(
             wname.as_ptr(),
@@ -114,11 +142,16 @@ where
             CHUNK as u32,
             CHUNK as u32,
             0,
-            null(),
+            &sa,
         )
     };
+    let create_err = io::Error::last_os_error();
+    // SAFETY: sd yukarıda ConvertString... ile ayrıldı; boru oluşturulduktan sonra gerekmez.
+    unsafe {
+        LocalFree(sd);
+    }
     if h == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
+        return Err(create_err);
     }
     let raw = h as isize;
     let stop = Arc::new(AtomicBool::new(false));

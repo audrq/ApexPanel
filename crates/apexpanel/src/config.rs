@@ -203,6 +203,21 @@ impl Config {
             w.push("Pil eşikleri düzeltildi (1-100 aralığı, azalan sıra)".into());
         }
 
+        let mut seen: Vec<String> = Vec::new();
+        let mut kept = Vec::with_capacity(self.profiles.len());
+        for p in std::mem::take(&mut self.profiles) {
+            if seen.contains(&p.name) {
+                w.push(format!(
+                    "Profil '{}' birden çok kez tanımlı, ilki kullanılacak",
+                    p.name
+                ));
+            } else {
+                seen.push(p.name.clone());
+                kept.push(p);
+            }
+        }
+        self.profiles = kept;
+
         for p in &mut self.profiles {
             let name = p.name.clone();
             let dpi: Vec<u32> = p.dpi_stages.iter().map(|&v| clamp_dpi(v)).collect();
@@ -218,6 +233,11 @@ impl Config {
                     "Profil '{name}': en fazla {MAX_STAGES} DPI kademesi kullanılır"
                 ));
             }
+            if p.dpi_stages.is_empty() {
+                w.push(format!(
+                    "Profil '{name}': DPI listesi boş, profil uygulanmayacak"
+                ));
+            }
             if p.active_stage as usize >= p.dpi_stages.len() && p.active_stage != 0 {
                 p.active_stage = 0;
                 w.push(format!("Profil '{name}': etkin kademe 0 yapıldı"));
@@ -229,7 +249,7 @@ impl Config {
                 ));
                 p.report_rate_hz = 1000;
             }
-            let db = p.debounce_ms.clamp(1, 50);
+            let db = p.debounce_ms.min(50);
             if db != p.debounce_ms {
                 w.push(format!(
                     "Profil '{name}': debounce {} ms değeri {} ms yapıldı",
@@ -378,8 +398,30 @@ mod tests {
         assert_eq!(a.dpi_stages.len(), 8);
         assert_eq!(a.active_stage, 0);
         assert_eq!(a.report_rate_hz, 1000);
-        assert_eq!(a.debounce_ms, 1);
+        assert_eq!(a.debounce_ms, 0);
         assert_eq!(cfg.profiles[1].debounce_ms, 50);
+
+        let mut dup = Config {
+            profiles: vec![
+                Profile::default(),
+                Profile {
+                    dpi_stages: vec![],
+                    ..Profile::default()
+                },
+            ],
+            ..Config::default()
+        };
+        let w = dup.sanitize();
+        assert_eq!(dup.profiles.len(), 1);
+        assert!(w.iter().any(|m| m.contains("birden çok")));
+        let mut emp = Config {
+            profiles: vec![Profile {
+                dpi_stages: vec![],
+                ..Profile::default()
+            }],
+            ..Config::default()
+        };
+        assert!(emp.sanitize().iter().any(|m| m.contains("DPI listesi boş")));
 
         let mut empty = Config::default();
         empty.sanitize();

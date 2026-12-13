@@ -54,6 +54,11 @@ pub fn install(hub: HWND, delay_ms: u32) -> HWINEVENTHOOK {
     }
 }
 
+/// Gecikmeyi günceller; bir sonraki öne gelme olayında geçerli olur.
+pub fn set_delay(delay_ms: u32) {
+    DELAY_MS.store(delay_ms, Ordering::Relaxed);
+}
+
 pub fn uninstall(hook: HWINEVENTHOOK) {
     HUB.store(0, Ordering::Relaxed);
     if !hook.is_null() {

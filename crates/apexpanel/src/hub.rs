@@ -42,6 +42,8 @@ const TRAY_RETRY_MS: u32 = 2000;
 const TRAY_RETRY_MAX: u32 = 30;
 /// Boru iş parçacığının hub/işçi cevabını bekleme süresi.
 const PIPE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Aygıt işi gerektiren istekler (fare okuma, yedek geri yükleme) için.
+const PIPE_TIMEOUT_DEVICE: std::time::Duration = std::time::Duration::from_secs(30);
 /// TaskbarCreated geldi: simgeyi yeniden ekle (duruma yalnızca ileti döngüsünde dokunulur).
 const WM_APP_READD: u32 = WM_APP + 3;
 
@@ -56,6 +58,22 @@ const HID_CLASS: GUID = GUID {
     data3: 0x11CF,
     data4: [0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30],
 };
+
+/// Yerel saatten dosya adı damgası `YYYYMMDD-HHMMSS`.
+fn stamp() -> String {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: SYSTEMTIME düz veridir; GetLocalTime onu doldurur.
+    let t: SYSTEMTIME = unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    };
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -205,7 +223,8 @@ impl Hub {
     fn apply_profile(&mut self, name: String) {
         // Varsayılan profil cihazın 0. yuvasında, öteki hepsi 1. yuvada durur.
         let slot = u8::from(name != self.cfg.default_profile);
-        if let (Some(tx), Some(p)) = (&self.device_tx, self.cfg.profile(&name)) {
+        let usable = self.cfg.profile(&name).filter(|p| !p.dpi_stages.is_empty());
+        if let (Some(tx), Some(p)) = (&self.device_tx, usable) {
             let cmd = DeviceCmd::ApplyProfile {
                 profile: p.clone(),
                 slot,
@@ -320,6 +339,12 @@ impl Hub {
             PipeRequest::ApplyProfile { name } => {
                 if self.cfg.profile(&name).is_none() {
                     PipeResponse::err(format!("Profil bulunamadı: {name}"))
+                } else if self
+                    .cfg
+                    .profile(&name)
+                    .is_some_and(|p| p.dpi_stages.is_empty())
+                {
+                    PipeResponse::err(format!("Profil '{name}' uygulanamaz: DPI listesi boş"))
                 } else {
                     self.apply_profile(name);
                     PipeResponse::ok_empty()
@@ -358,6 +383,17 @@ impl Hub {
     /// eşitler ve etkin ayarları yeniden uygular.
     fn set_config(&mut self, mut new: Config) -> PipeResponse {
         let mut warnings = new.sanitize();
+        // Yedek yolunu hub yönetir; arayüzden gelen değer yok sayılır.
+        new.backup_path = self.cfg.backup_path.clone();
+        if self.config_broken && self.cfg_path.exists() {
+            let bad = self
+                .cfg_path
+                .with_file_name(format!("config.toml.bad-{}", stamp()));
+            if let Err(e) = std::fs::copy(&self.cfg_path, &bad) {
+                return PipeResponse::err(format!("Bozuk ayar dosyası kopyalanamadı: {e}"));
+            }
+            warnings.push(format!("Bozuk dosya {} olarak saklandı", bad.display()));
+        }
         if let Err(e) = new.save(&self.cfg_path) {
             return PipeResponse::err(format!("Ayarlar kaydedilemedi: {e}"));
         }
@@ -366,6 +402,7 @@ impl Hub {
                 warnings.push(format!("Açılışta başlatma ayarlanamadı: {e}"));
             }
         }
+        foreground::set_delay(new.switch_delay_ms);
         self.alerter = BatteryAlerter::new(&new.battery.thresholds);
         self.cfg = new;
         self.config_broken = false;
@@ -375,11 +412,13 @@ impl Hub {
         PipeResponse::ok(serde_json::json!({ "config": &self.cfg, "warnings": warnings }))
     }
 
-    fn on_menu(&mut self, choice: tray::MenuChoice) {
+    fn on_menu(&mut self, choice: tray::MenuChoice, names: &[String]) {
         match choice {
             tray::MenuChoice::Profile(i) => {
-                if let Some(p) = self.cfg.profiles.get(i) {
-                    self.cfg.pinned_profile = Some(p.name.clone());
+                // Menü açıkken ayarlar değişmiş olabilir: seçim, menünün ad listesinden çözülür.
+                let name = names.get(i).filter(|n| self.cfg.profile(n).is_some());
+                if let Some(name) = name {
+                    self.cfg.pinned_profile = Some(name.clone());
                     self.save_config();
                     self.evaluate_foreground();
                 }
@@ -435,7 +474,7 @@ fn show_menu(hwnd: HWND) {
     if let Some((names, pinned, autostart)) = snap {
         // Ödünç bırakıldı; menü (bloklayıcı) sırasında olaylar işlenebilir.
         if let Some(c) = tray::show_menu(hwnd, &names, pinned.as_deref(), autostart) {
-            with_hub(hwnd, |h| h.on_menu(c));
+            with_hub(hwnd, |h| h.on_menu(c, &names));
         }
     }
     MENU_OPEN.store(false, Ordering::Relaxed);
@@ -626,8 +665,14 @@ pub fn run(
     let pipe_sink = sink.clone();
     let mut pipe_server = match pipe::spawn(PIPE_NAME, move |req| {
         let (rtx, rrx) = mpsc::channel();
+        let slow = req.clone();
         pipe_sink.send(AppEvent::Pipe(req, rtx));
-        rrx.recv_timeout(PIPE_TIMEOUT)
+        let limit = if matches!(slow, PipeRequest::ReadMouse | PipeRequest::RestoreBackup) {
+            PIPE_TIMEOUT_DEVICE
+        } else {
+            PIPE_TIMEOUT
+        };
+        rrx.recv_timeout(limit)
             .unwrap_or_else(|_| PipeResponse::err("zaman aşımı"))
     }) {
         Ok(s) => Some(s),
