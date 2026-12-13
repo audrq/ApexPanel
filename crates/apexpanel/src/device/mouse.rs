@@ -1,0 +1,782 @@
+//! Fare ayarlarını okuma ve uygulama. Cihaz G/Ç'si `MouseLink` ile soyutlanır (alıcı rölesi,
+//! kablolu fare ya da test sahtesi). Paket biçimleri `apex-proto` kodlayıcılarındadır; burada
+//! yalnızca "ne yazılacak" farkı çıkarılır, yazılır ve geri okunarak doğrulanır.
+//!
+//! Yuva kuralı (gerçek cihazda doğrulandı): SET 83/84 yalnızca ETKİN yuvaya yazar; SET 5 etkin
+//! yuvayı değiştirir ve her yuvanın kendi ayarları vardır. SET'lere fare ack vermez (röle
+//! `NotReady` döner); bu hata sayılmaz, geri okuma doğrular.
+
+use crate::config::Profile;
+use apex_hid::{HidError, Transport};
+use apex_proto::cmd::{
+    MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1, RELAY_STATUS,
+};
+use apex_proto::{
+    apply_checksum, decode_dpi, decode_options0, rate_code, set_options0, set_options1,
+    set_profile, ChecksumAlgo, ChecksumPos, DpiStages, MouseOptions, Options0Change,
+    Options1Change, Packet, SafetyMode,
+};
+use std::time::Duration;
+
+/// SET'ten sonra geri okumadan önce beklenen süre (apexprobe ile aynı).
+pub const SETTLE: Duration = Duration::from_millis(200);
+/// Kablolu farede exchange gecikmesi (doğrulanmadı).
+const WIRED_DELAY: Duration = Duration::from_millis(10);
+/// Profildeki kaldırma mesafesinin cihaz üst sınırı.
+const LIFT_MAX: u8 = 10;
+const MAX_SLOT: u8 = 7;
+
+pub trait MouseLink {
+    /// Fareye bir paket gönderir ve cevabını okur (güvenlik süzgeci G/Ç'den önce çalışır).
+    fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError>;
+
+    /// Alıcının röle durumu (F7, yalnızca okuma); alıcı olmayan bağlantıda `None`.
+    fn relay_status(&self) -> Option<Result<[u8; 64], HidError>> {
+        None
+    }
+}
+
+/// Alıcı (stand) üzerinden röle ile.
+pub struct DongleLink(pub Transport);
+
+impl MouseLink for DongleLink {
+    fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
+        self.0.exchange_mouse(p, mode)
+    }
+
+    fn relay_status(&self) -> Option<Result<[u8; 64], HidError>> {
+        Some(self.0.exchange(
+            &Packet::new(RELAY_STATUS),
+            SafetyMode::ReadOnly,
+            Duration::from_millis(10),
+        ))
+    }
+}
+
+/// Kablolu fare (röle yok; doğrulanmadı).
+pub struct WiredLink(pub Transport);
+
+impl MouseLink for WiredLink {
+    fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
+        self.0.exchange(p, mode, WIRED_DELAY)
+    }
+}
+
+/// Her SET'ten hemen önce orijinal sürücüyü taze denetleyen sarmalayıcı: çalışıyorsa
+/// `OriginalDriverRunning` döner ve aygıta hiçbir şey gönderilmez. Denetim enjekte edilir
+/// (üretimde `guard::original_driver_running`).
+pub struct GuardedLink {
+    inner: Box<dyn MouseLink>,
+    driver_running: Box<dyn Fn() -> bool>,
+}
+
+impl GuardedLink {
+    pub fn new(inner: Box<dyn MouseLink>, driver_running: Box<dyn Fn() -> bool>) -> Self {
+        Self {
+            inner,
+            driver_running,
+        }
+    }
+}
+
+impl MouseLink for GuardedLink {
+    fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
+        if mode == SafetyMode::Write && (self.driver_running)() {
+            return Err(HidError::OriginalDriverRunning);
+        }
+        self.inner.query(p, mode)
+    }
+
+    fn relay_status(&self) -> Option<Result<[u8; 64], HidError>> {
+        self.inner.relay_status()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MouseError {
+    /// Röle hazır olmadı: fare uykuda ya da menzil dışında.
+    Asleep,
+    /// Orijinal AJAZZ sürücüsü çalışıyor: yazma yapılmadı, tutamaçlar bırakılmalı.
+    Driver,
+    /// Aygıt G/Ç'si bozuldu (zaman aşımı, HID hatası, aygıt yok): taşıyıcı yeniden açılmalı.
+    Dead(String),
+    /// İstek ya da cevap geçersiz; aygıt sağlam.
+    Failed(String),
+}
+
+impl std::fmt::Display for MouseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MouseError::Asleep => f.write_str("Fare uykuda ya da menzil dışında"),
+            MouseError::Driver => f.write_str("Orijinal AJAZZ sürücüsü açık"),
+            MouseError::Dead(m) | MouseError::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+impl From<HidError> for MouseError {
+    fn from(e: HidError) -> Self {
+        match e {
+            HidError::NotReady => MouseError::Asleep,
+            HidError::OriginalDriverRunning => MouseError::Driver,
+            HidError::Timeout | HidError::Hid(_) | HidError::NotFound => {
+                MouseError::Dead(e.to_string())
+            }
+            HidError::Blocked(_) | HidError::InvalidResponse { .. } => {
+                MouseError::Failed(e.to_string())
+            }
+        }
+    }
+}
+
+fn failed<E: std::fmt::Display>(e: E) -> MouseError {
+    MouseError::Failed(e.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    /// Hiçbir SET gönderilmedi (ayarlar zaten istenen gibiydi).
+    Unchanged,
+    Written {
+        packets: u8,
+    },
+}
+
+/// Uygulanacak ayarlar; `None` alan değiştirilmez ve doğrulanmaz.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Want {
+    pub rate_hz: Option<u32>,
+    pub debounce_ms: Option<u8>,
+    pub lift_cutoff: Option<u8>,
+    pub angle_snap: Option<bool>,
+    pub x_sensitivity: Option<u8>,
+    pub y_sensitivity: Option<u8>,
+    pub stages: Option<Vec<u32>>,
+    pub active_stage: Option<u8>,
+}
+
+impl Want {
+    /// Config profilinden. Kaldırma mesafesi config'te kırpılmadığından 0..=10'a kırpılır.
+    pub fn from_profile(p: &Profile) -> Want {
+        Want {
+            rate_hz: Some(p.report_rate_hz),
+            debounce_ms: Some(p.debounce_ms),
+            lift_cutoff: Some(p.lift_cutoff.min(LIFT_MAX)),
+            angle_snap: Some(p.angle_snap),
+            x_sensitivity: None,
+            y_sensitivity: None,
+            stages: Some(p.dpi_stages.clone()),
+            active_stage: Some(p.active_stage),
+        }
+    }
+
+    fn has_options0(&self) -> bool {
+        self.rate_hz.is_some()
+            || self.debounce_ms.is_some()
+            || self.lift_cutoff.is_some()
+            || self.angle_snap.is_some()
+            || self.x_sensitivity.is_some()
+            || self.y_sensitivity.is_some()
+    }
+
+    /// Aygıta hiçbir şey gönderilmeden önce değerlerin kodlayıcıya güvenli olduğunu doğrular;
+    /// böylece yazmanın ortasında kodlama hatası (yarım yazma) olmaz.
+    pub fn validate(&self) -> Result<(), MouseError> {
+        if self.rate_hz.is_some_and(|hz| rate_code(hz).is_none()) {
+            return Err(failed("tarama hızı desteklenmiyor"));
+        }
+        if self.debounce_ms.is_some_and(|v| v > 50) {
+            return Err(failed("debounce 0..=50 olmalı"));
+        }
+        if self.lift_cutoff.is_some_and(|v| v > LIFT_MAX) {
+            return Err(failed("kaldırma mesafesi 0..=10 olmalı"));
+        }
+        if [self.x_sensitivity, self.y_sensitivity]
+            .into_iter()
+            .flatten()
+            .any(|v| !(1..=200).contains(&v))
+        {
+            return Err(failed("x/y hassasiyeti 1..=200 olmalı"));
+        }
+        if let Some(s) = &self.stages {
+            if s.is_empty() || s.len() > 8 {
+                return Err(failed("DPI kademe sayısı 1..=8 olmalı"));
+            }
+            if s.iter().any(|&v| !(50..=42000).contains(&v) || v % 50 != 0) {
+                return Err(failed("DPI değeri 50..=42000 aralığında ve 50'nin katı olmalı"));
+            }
+            if self.active_stage.is_some_and(|a| usize::from(a) >= s.len()) {
+                return Err(failed("etkin kademe, kademe sayısından küçük olmalı"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Sağlamalı (BIT7, ters toplam) GET isteği; 212 için `[1]` yuvadır.
+pub fn get_request(cmd: u8, slot: Option<u8>) -> Packet {
+    let mut p = Packet::new(cmd);
+    if let Some(s) = slot {
+        p.0[1] = s;
+    }
+    apply_checksum(&mut p, ChecksumPos::Bit7, ChecksumAlgo::InvertedSum);
+    p
+}
+
+/// Okuma gönderir. Komut yankısız cevaplar (`InvalidResponse`) ham haliyle döner; geçerlilik
+/// çağıranın çözücüsüne aittir.
+pub fn get_raw(l: &dyn MouseLink, cmd: u8, slot: Option<u8>) -> Result<[u8; 64], MouseError> {
+    match l.query(&get_request(cmd, slot), SafetyMode::ReadOnly) {
+        Ok(r) => Ok(r),
+        Err(HidError::InvalidResponse { raw, .. }) => Ok(*raw),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Okuma gönderir; komut yankısı olmayan cevap (`InvalidResponse`) hatadır.
+pub fn get_checked(l: &dyn MouseLink, cmd: u8) -> Result<[u8; 64], MouseError> {
+    l.query(&get_request(cmd, None), SafetyMode::ReadOnly)
+        .map_err(Into::into)
+}
+
+pub fn read_211(l: &dyn MouseLink) -> Result<([u8; 64], MouseOptions), MouseError> {
+    let r = get_raw(l, MOUSE_GET_OPTIONPARAM0, None)?;
+    let o = decode_options0(&r).map_err(|e| failed(format!("211 cevabı geçersiz: {e}")))?;
+    Ok((r, o))
+}
+
+pub fn read_212(l: &dyn MouseLink, slot: u8) -> Result<([u8; 64], DpiStages), MouseError> {
+    let r = get_raw(l, MOUSE_GET_OPTIONPARAM1, Some(slot))?;
+    let d = decode_dpi(&r).map_err(|e| failed(format!("212 cevabı geçersiz: {e}")))?;
+    // Kaymış ya da yer değiştirmiş cevap yanlış yuva verisi sayılır.
+    if r[1] != slot {
+        return Err(failed(format!(
+            "212 cevabı yanlış yuvadan: istenen {slot}, gelen {}",
+            r[1]
+        )));
+    }
+    Ok((r, d))
+}
+
+/// Etkin yuvanın ayarlarını okur: (profil, ham 211, ham 212). Profil adı "Varsayılan"dır;
+/// çağıran adlandırır.
+pub fn read_profile(l: &dyn MouseLink) -> Result<(Profile, [u8; 64], [u8; 64]), MouseError> {
+    let (r211, o) = read_211(l)?;
+    let (r212, d) = read_212(l, o.profile)?;
+    let p = Profile {
+        name: "Varsayılan".into(),
+        dpi_stages: d.stages,
+        active_stage: d.active,
+        report_rate_hz: o.report_rate_hz,
+        debounce_ms: o.debounce_ms,
+        lift_cutoff: o.lift_cutoff,
+        angle_snap: o.angle_snap,
+    };
+    Ok((p, r211, r212))
+}
+
+/// SET'i `SafetyMode::Write` ile gönderir; ack gelmemesi (`NotReady`) hata sayılmaz.
+fn send_set(l: &dyn MouseLink, p: &Packet) -> Result<(), MouseError> {
+    match l.query(p, SafetyMode::Write) {
+        Ok(_) | Err(HidError::NotReady) | Err(HidError::InvalidResponse { .. }) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn diff0(o: &MouseOptions, w: &Want) -> Options0Change {
+    Options0Change {
+        report_rate_hz: w.rate_hz.filter(|&v| v != o.report_rate_hz),
+        debounce_ms: w.debounce_ms.filter(|&v| v != o.debounce_ms),
+        lift_cutoff: w.lift_cutoff.filter(|&v| v != o.lift_cutoff),
+        angle_snap: w.angle_snap.filter(|&v| v != o.angle_snap),
+        x_sensitivity: w.x_sensitivity.filter(|&v| v != o.x_sensitivity),
+        y_sensitivity: w.y_sensitivity.filter(|&v| v != o.y_sensitivity),
+    }
+}
+
+fn diff1(d: &DpiStages, w: &Want) -> Options1Change {
+    Options1Change {
+        active_stage: w.active_stage.filter(|&v| v != d.active),
+        stages: w.stages.clone().filter(|v| *v != d.stages),
+    }
+}
+
+/// Profili `slot` yuvasına uygular (bkz. modül notu): etkin yuva `slot` değilse önce yuvayı
+/// değiştirir, sonra yalnızca farklı alanları yazar, geri okuyup doğrular.
+pub fn apply(l: &dyn MouseLink, want: &Profile, slot: u8) -> Result<ApplyOutcome, MouseError> {
+    apply_want(l, slot, &Want::from_profile(want), SETTLE)
+}
+
+pub fn apply_want(
+    l: &dyn MouseLink,
+    slot: u8,
+    want: &Want,
+    settle: Duration,
+) -> Result<ApplyOutcome, MouseError> {
+    if slot > MAX_SLOT {
+        return Err(failed("yuva 0..=7 olmalı"));
+    }
+    want.validate()?;
+    let mut packets = 0u8;
+    let (mut raw211, mut o0) = read_211(l)?;
+    if o0.profile != slot {
+        // Yalnızca DPI alanları isteniyorsa 212 başka yuvadan da okunabilir: fark yoksa yuva
+        // değiştirilmez (yedekten geri yüklemede gereksiz iki geçişi önler).
+        if !want.has_options0() {
+            let (_, d) = read_212(l, slot)?;
+            if diff1(&d, want) == Options1Change::default() {
+                return Ok(ApplyOutcome::Unchanged);
+            }
+        }
+        send_set(l, &set_profile(slot).map_err(failed)?)?;
+        packets += 1;
+        std::thread::sleep(settle);
+        let (r, o) = read_211(l)?;
+        if o.profile != slot {
+            return Err(failed("doğrulanamadı: profil yuvası değişmedi"));
+        }
+        raw211 = r;
+        o0 = o;
+    }
+    let (raw212, d) = read_212(l, slot)?;
+    let ch0 = diff0(&o0, want);
+    let ch1 = diff1(&d, want);
+    let (empty0, empty1) = (
+        ch0 == Options0Change::default(),
+        ch1 == Options1Change::default(),
+    );
+    if empty0 && empty1 {
+        return Ok(if packets == 0 {
+            ApplyOutcome::Unchanged
+        } else {
+            ApplyOutcome::Written { packets }
+        });
+    }
+    // İki paket de gönderimden ÖNCE kurulur: kodlama hatası yarım yazma bırakmaz.
+    let p0 = if empty0 {
+        None
+    } else {
+        Some(set_options0(&raw211, &ch0).map_err(failed)?)
+    };
+    let p1 = if empty1 {
+        None
+    } else {
+        Some(set_options1(&raw212, &ch1).map_err(failed)?)
+    };
+    for p in [p0, p1].into_iter().flatten() {
+        send_set(l, &p)?;
+        packets += 1;
+        std::thread::sleep(settle);
+    }
+    // Geri okuma: yeniden deneme yok; uyuşmazlık hatadır.
+    let (_, o) = read_211(l)?;
+    let (_, d) = read_212(l, slot)?;
+    if o.profile != slot {
+        return Err(failed("doğrulanamadı: etkin yuva beklenenden farklı"));
+    }
+    let (rest0, rest1) = (diff0(&o, want), diff1(&d, want));
+    if rest0 != Options0Change::default() || rest1 != Options1Change::default() {
+        return Err(failed(format!(
+            "doğrulanamadı: geri okunan değerler istenenle uyuşmuyor ({rest0:?} {rest1:?})"
+        )));
+    }
+    Ok(ApplyOutcome::Written { packets })
+}
+
+/// Testlerde ortak sahte fare: yuva başına 211/212 durumu tutar, gerçek taşıyıcı gibi güvenlik
+/// süzgecini G/Ç'den önce uygular ve SET'lere `NotReady` döner.
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+    use apex_proto::{check, SafetyMode};
+    use std::cell::RefCell;
+
+    pub struct State {
+        pub active: u8,
+        pub o0: [[u8; 64]; 8],
+        pub o1: [[u8; 64]; 8],
+        pub log: Vec<(u8, SafetyMode)>,
+        pub asleep: bool,
+        pub ignore_writes: bool,
+        /// 128/143 yankısız (geçersiz) cevap versin.
+        pub bad_info: bool,
+    }
+
+    pub struct FakeMouse(pub RefCell<State>);
+
+    pub fn reply_211(hz: u32, debounce: u8, lift: u8, angle: bool) -> [u8; 64] {
+        let mut r = [0u8; 64];
+        r[0] = 0xD3;
+        r[9] = rate_code(hz).unwrap();
+        r[10] = debounce;
+        r[24] = 0x01;
+        r[40..46].copy_from_slice(&[0x14, 0x00, 0x00, 0x00, 0x2C, 0x01]);
+        r[50] = 100;
+        r[51] = 100;
+        r[52] = lift;
+        r[53] = u8::from(angle);
+        r
+    }
+
+    pub fn reply_212(stages: &[u32], active: u8) -> [u8; 64] {
+        let mut r = [0u8; 64];
+        r[0] = 0xD4;
+        r[2] = active;
+        r[3] = 8;
+        for (i, &v) in stages.iter().enumerate() {
+            let b = (v as u16).to_le_bytes();
+            r[8 + 2 * i..10 + 2 * i].copy_from_slice(&b);
+            r[24 + 2 * i..26 + 2 * i].copy_from_slice(&b);
+        }
+        r[40] = 0xFF;
+        r
+    }
+
+    impl FakeMouse {
+        /// Yuva 0 etkin: 1000 Hz, debounce 4, kaldırma 1, 800/1600/3200 DPI (etkin 0).
+        /// Yuva 1: 500 Hz, 1200/2400 DPI.
+        pub fn new() -> FakeMouse {
+            let mut o0 = [reply_211(1000, 4, 1, false); 8];
+            let mut o1 = [reply_212(&[800, 1600, 3200], 0); 8];
+            o0[1] = reply_211(500, 4, 1, false);
+            o1[1] = reply_212(&[1200, 2400], 0);
+            FakeMouse(RefCell::new(State {
+                active: 0,
+                o0,
+                o1,
+                log: Vec::new(),
+                asleep: false,
+                ignore_writes: false,
+                bad_info: false,
+            }))
+        }
+
+        /// Gönderilen SET komutları (bit 7 sıfır olanlar), sırayla.
+        pub fn sets(&self) -> Vec<u8> {
+            self.0
+                .borrow()
+                .log
+                .iter()
+                .map(|(c, _)| *c)
+                .filter(|c| c & 0x80 == 0)
+                .collect()
+        }
+
+        pub fn calls(&self) -> usize {
+            self.0.borrow().log.len()
+        }
+
+        pub fn set_asleep(&self, v: bool) {
+            self.0.borrow_mut().asleep = v;
+        }
+    }
+
+    impl MouseLink for std::rc::Rc<FakeMouse> {
+        fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
+            (**self).query(p, mode)
+        }
+    }
+
+    impl MouseLink for FakeMouse {
+        fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
+            check(p.cmd(), mode)?;
+            let mut s = self.0.borrow_mut();
+            s.log.push((p.cmd(), mode));
+            if s.asleep {
+                return Err(HidError::NotReady);
+            }
+            if p.cmd() & 0x80 == 0 {
+                // SET: sağlama doğru olmalı.
+                let sum = p.0[..7].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+                assert_eq!(p.0[7], 0xFF - sum, "SET {} sağlaması", p.cmd());
+            }
+            let a = usize::from(s.active);
+            match p.cmd() {
+                211 => {
+                    let mut r = s.o0[a];
+                    r[8] = s.active;
+                    Ok(r)
+                }
+                212 => {
+                    let slot = usize::from(p.0[1]);
+                    let mut r = s.o1[slot];
+                    r[1] = p.0[1];
+                    Ok(r)
+                }
+                208 | 209 => Err(HidError::InvalidResponse {
+                    expected: p.cmd(),
+                    got: 0x01,
+                    raw: Box::new({
+                        let mut r = [0u8; 64];
+                        r[0] = 0x01;
+                        r[2] = 0xF0;
+                        r
+                    }),
+                }),
+                128 | 143 if s.bad_info => Err(HidError::InvalidResponse {
+                    expected: p.cmd(),
+                    got: 0,
+                    raw: Box::new([0u8; 64]),
+                }),
+                128 | 143 => {
+                    let mut r = [0u8; 64];
+                    r[0] = p.cmd();
+                    r[1] = 0x07;
+                    Ok(r)
+                }
+                5 => {
+                    if !s.ignore_writes {
+                        s.active = p.0[1];
+                    }
+                    Err(HidError::NotReady)
+                }
+                83 => {
+                    if !s.ignore_writes {
+                        for (x, y) in [(8, 11), (12, 17), (24, 48), (50, 61)] {
+                            s.o0[a][x..y].copy_from_slice(&p.0[x..y]);
+                        }
+                    }
+                    Err(HidError::NotReady)
+                }
+                84 => {
+                    if !s.ignore_writes {
+                        let mut r = p.0;
+                        r[0] = 0xD4;
+                        s.o1[a] = r;
+                    }
+                    Err(HidError::NotReady)
+                }
+                c => Err(HidError::Hid(format!("sahte: bilinmeyen komut {c}"))),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::*;
+    use super::*;
+    use apex_proto::safety::WRITE_ALLOWED;
+
+    fn profile() -> Profile {
+        Profile {
+            name: "Oyun".into(),
+            dpi_stages: vec![800, 1600, 3200],
+            active_stage: 0,
+            report_rate_hz: 1000,
+            debounce_ms: 4,
+            lift_cutoff: 1,
+            angle_snap: false,
+        }
+    }
+
+    fn apply0(l: &FakeMouse, p: &Profile, slot: u8) -> Result<ApplyOutcome, MouseError> {
+        apply_want(l, slot, &Want::from_profile(p), Duration::ZERO)
+    }
+
+    #[test]
+    fn apply_same_settings_sends_nothing() {
+        let m = FakeMouse::new();
+        assert_eq!(apply0(&m, &profile(), 0), Ok(ApplyOutcome::Unchanged));
+        assert!(m.sets().is_empty());
+        assert!(m.calls() >= 2, "211 ve 212 okunmalı");
+        assert!(m
+            .0
+            .borrow()
+            .log
+            .iter()
+            .all(|(c, mode)| [211, 212].contains(c) && *mode == SafetyMode::ReadOnly));
+    }
+
+    #[test]
+    fn apply_dpi_change_sends_only_84() {
+        let m = FakeMouse::new();
+        let mut p = profile();
+        p.dpi_stages = vec![400, 800, 1600, 3200];
+        p.active_stage = 2;
+        assert_eq!(
+            apply0(&m, &p, 0),
+            Ok(ApplyOutcome::Written { packets: 1 })
+        );
+        assert_eq!(m.sets(), vec![84]);
+        let (back, _, _) = read_profile(&m).unwrap();
+        assert_eq!(back.dpi_stages, vec![400, 800, 1600, 3200]);
+        assert_eq!(back.active_stage, 2);
+    }
+
+    #[test]
+    fn apply_rate_change_sends_only_83() {
+        let m = FakeMouse::new();
+        let mut p = profile();
+        p.report_rate_hz = 4000;
+        p.debounce_ms = 8;
+        p.angle_snap = true;
+        assert_eq!(
+            apply0(&m, &p, 0),
+            Ok(ApplyOutcome::Written { packets: 1 })
+        );
+        assert_eq!(m.sets(), vec![83]);
+        let (back, _, _) = read_profile(&m).unwrap();
+        assert_eq!(
+            (back.report_rate_hz, back.debounce_ms, back.angle_snap),
+            (4000, 8, true)
+        );
+    }
+
+    #[test]
+    fn apply_verifies_readback() {
+        let m = FakeMouse::new();
+        m.0.borrow_mut().ignore_writes = true;
+        let mut p = profile();
+        p.report_rate_hz = 2000;
+        let e = apply0(&m, &p, 0).unwrap_err();
+        assert!(
+            matches!(&e, MouseError::Failed(s) if s.contains("doğrulanamadı")),
+            "{e}"
+        );
+        // Yeniden deneme yok: tek SET.
+        assert_eq!(m.sets(), vec![83]);
+    }
+
+    #[test]
+    fn apply_never_sends_outside_allowlist() {
+        let m = FakeMouse::new();
+        let mut p = profile();
+        p.report_rate_hz = 250;
+        p.debounce_ms = 10;
+        p.lift_cutoff = 2;
+        p.angle_snap = true;
+        p.dpi_stages = vec![500, 5000];
+        p.active_stage = 1;
+        // Yuva 1'e geç + her şeyi değiştir, sonra yuva 0'a dön.
+        apply0(&m, &p, 1).unwrap();
+        apply0(&m, &profile(), 0).unwrap();
+        let log = m.0.borrow().log.clone();
+        assert!(!log.is_empty());
+        for (c, mode) in log {
+            if c & 0x80 == 0 {
+                assert!(WRITE_ALLOWED.contains(&c), "SET {c} izin listesinde değil");
+                assert_eq!(mode, SafetyMode::Write);
+            } else {
+                assert!([211, 212].contains(&c), "beklenmeyen okuma {c}");
+                assert_eq!(mode, SafetyMode::ReadOnly);
+            }
+        }
+    }
+
+    #[test]
+    fn apply_switches_slot_first_and_back_is_single_set() {
+        let m = FakeMouse::new();
+        // Yuva 1'in kendi ayarı (500 Hz, 1200/2400) zaten istenen: yalnızca yuva değişir.
+        let want1 = Profile {
+            name: "Oyun".into(),
+            dpi_stages: vec![1200, 2400],
+            active_stage: 0,
+            report_rate_hz: 500,
+            debounce_ms: 4,
+            lift_cutoff: 1,
+            angle_snap: false,
+        };
+        assert_eq!(
+            apply0(&m, &want1, 1),
+            Ok(ApplyOutcome::Written { packets: 1 })
+        );
+        assert_eq!(m.sets(), vec![5]);
+        assert_eq!(m.0.borrow().active, 1);
+        // Varsayılana dönüş: tek set_profile(0).
+        assert_eq!(
+            apply0(&m, &profile(), 0),
+            Ok(ApplyOutcome::Written { packets: 1 })
+        );
+        assert_eq!(m.sets(), vec![5, 5]);
+        assert_eq!(m.0.borrow().active, 0);
+    }
+
+    #[test]
+    fn apply_clamps_lift_and_rejects_invalid_before_any_io() {
+        let m = FakeMouse::new();
+        let mut p = profile();
+        p.lift_cutoff = 99;
+        apply0(&m, &p, 0).unwrap();
+        assert_eq!(read_profile(&m).unwrap().0.lift_cutoff, 10);
+
+        let m = FakeMouse::new();
+        for bad in [
+            Profile {
+                dpi_stages: vec![],
+                ..profile()
+            },
+            Profile {
+                dpi_stages: vec![825],
+                ..profile()
+            },
+            Profile {
+                dpi_stages: vec![800; 9],
+                ..profile()
+            },
+            Profile {
+                active_stage: 3,
+                ..profile()
+            },
+            Profile {
+                report_rate_hz: 3000,
+                ..profile()
+            },
+        ] {
+            assert!(matches!(apply0(&m, &bad, 1), Err(MouseError::Failed(_))));
+        }
+        assert_eq!(m.calls(), 0, "geçersiz profil aygıta hiç dokunmamalı");
+    }
+
+    #[test]
+    fn apply_asleep_reports_asleep_without_writing() {
+        let m = FakeMouse::new();
+        m.set_asleep(true);
+        assert_eq!(apply0(&m, &profile(), 1), Err(MouseError::Asleep));
+        assert!(m.sets().is_empty());
+        assert_eq!(m.calls(), 1, "tek hızlı varlık sorgusu");
+    }
+
+    #[test]
+    fn read_212_rejects_wrong_slot_echo() {
+        let m = FakeMouse::new();
+        m.0.borrow_mut().o1[1] = reply_212(&[800], 0);
+        // Sahte cevabın [1]'ini isteğe göre yazar; elle bozmak için ham cevabı sabitleyen bağlantı.
+        struct Shifted(FakeMouse);
+        impl MouseLink for Shifted {
+            fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
+                let mut r = self.0.query(p, mode)?;
+                if p.cmd() == 212 {
+                    r[1] = 0;
+                }
+                Ok(r)
+            }
+        }
+        let e = read_212(&Shifted(m), 1).unwrap_err();
+        assert!(matches!(&e, MouseError::Failed(s) if s.contains("yanlış yuva")), "{e}");
+    }
+
+    #[test]
+    fn guard_blocks_every_set_when_driver_appears_mid_apply() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let inner = Rc::new(Cell::new(0u32));
+        let fake = Rc::new(FakeMouse::new());
+        // Her Write denetiminde sayaç artar; ikinci SET'te sürücü "açılır".
+        let c = inner.clone();
+        let link = GuardedLink::new(
+            Box::new(fake.clone()),
+            Box::new(move || {
+                c.set(c.get() + 1);
+                c.get() >= 2
+            }),
+        );
+        let mut p = profile();
+        p.report_rate_hz = 250;
+        p.dpi_stages = vec![500, 5000];
+        let r = apply_want(&link, 0, &Want::from_profile(&p), Duration::ZERO);
+        assert_eq!(r, Err(MouseError::Driver));
+        assert_eq!(inner.get(), 2, "ikinci SET denetimde durdu");
+        assert_eq!(fake.sets().len(), 1, "yalnızca ilk SET aygıta ulaştı");
+    }
+}

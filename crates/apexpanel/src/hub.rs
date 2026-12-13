@@ -193,8 +193,14 @@ impl Hub {
         if self.active_profile.as_deref() == Some(name.as_str()) {
             return;
         }
+        // Varsayılan profil cihazın 0. yuvasında, öteki hepsi 1. yuvada durur.
+        let slot = u8::from(name != self.cfg.default_profile);
         if let (Some(tx), Some(p)) = (&self.device_tx, self.cfg.profile(&name)) {
-            if tx.send(DeviceCmd::ApplyProfile(p.clone())).is_err() {
+            let cmd = DeviceCmd::ApplyProfile {
+                profile: p.clone(),
+                slot,
+            };
+            if tx.send(cmd).is_err() {
                 self.device_tx = None;
             }
         }
@@ -261,6 +267,17 @@ impl Hub {
             AppEvent::DriverConflict(c) => {
                 self.driver_conflict = c;
                 self.refresh_tray();
+            }
+            AppEvent::BackupSaved(path) => {
+                self.cfg.backup_path = Some(path);
+                self.save_config();
+            }
+            AppEvent::FirstProfile(mut p) => {
+                if self.cfg.profile(&self.cfg.default_profile).is_none() {
+                    p.name = self.cfg.default_profile.clone();
+                    self.cfg.profiles.insert(0, p);
+                    self.save_config();
+                }
             }
             AppEvent::Error(msg) => tray::notify(self.hwnd, "ApexPanel", &msg),
             // Boru istekleri Görev 6'da işlenecek.

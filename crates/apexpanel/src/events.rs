@@ -1,5 +1,5 @@
-//! Hub ile aygıt işçisi arasındaki iletiler. İşçi (Görev 5) ve boru (Görev 6) bu görevde
-//! henüz bağlı olmadığından bazı öğeler kullanılmıyor.
+//! Hub ile aygıt işçisi arasındaki iletiler. Boru (Görev 6) henüz bağlı olmadığından bazı
+//! öğeler kullanılmıyor.
 #![allow(dead_code)]
 
 use crate::config::Profile;
@@ -29,12 +29,18 @@ pub enum AppEvent {
     DpiStage(u8),
     ProfileApplied(String),
     DriverConflict(bool),
+    /// İlk yazmadan önce alınan yedeğin yolu; hub config'e kaydeder.
+    BackupSaved(String),
+    /// İlk çalıştırmada farenin o anki ayarları; hub varsayılan profil olarak kaydeder
+    /// (adı hub koyar).
+    FirstProfile(Profile),
     Error(String),
     Pipe(PipeRequest, mpsc::Sender<PipeResponse>),
 }
 
 pub enum DeviceCmd {
-    ApplyProfile(Profile),
+    /// Profili `slot` yuvasına uygula (varsayılan profil 0, öteki hepsi 1).
+    ApplyProfile { profile: Profile, slot: u8 },
     ReadSettings(mpsc::Sender<Result<Profile, String>>),
     RestoreBackup(mpsc::Sender<Result<(), String>>),
     Rescan,

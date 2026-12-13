@@ -1,0 +1,897 @@
+//! Aygıt işçisi: cihazla konuşan TEK parça. Tüm HID G/Ç'si (okuma, yazma, yedek, pil) bu
+//! iş parçacığında yapılır; hub hiç bloklanmaz. İş parçacıkları: işçi + DPI dinleyicisi.
+//!
+//! Döngü `recv_timeout` ile bir sonraki zamanlayıcıya kadar uyur (orijinal sürücü denetimi en
+//! geç 4 sn'de bir; pil 60 sn'de bir, F7 yalnızca alıcı; bağlı değilken 30 sn'de bir yeniden
+//! tarama). Fare uyuyorsa (212 okuması `NotReady`) yedek ve yazma ertelenir, bekleyen profil
+//! saklanır; fare yeniden görülünce (pil turu, DPI bildirimi, yeni komut) bir kez uygulanır.
+//! Orijinal sürücü her yazma yolunun başında taze denetlenir ve her SET'ten hemen önce
+//! `GuardedLink` ile yeniden denetlenir.
+
+pub mod backup;
+pub mod dpi_listener;
+pub mod mouse;
+
+use crate::config::{self, Profile};
+use crate::events::{AppEvent, DeviceCmd, DeviceStatus, EventSink};
+use apex_hid::{guard, DeviceInfo, DeviceKind, HidError, Transport};
+use apex_proto::decode_relay_status;
+use dpi_listener::Flags;
+use mouse::{ApplyOutcome, DongleLink, GuardedLink, MouseError, MouseLink, WiredLink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Orijinal sürücü denetim aralığı (en geç): bırakma süresi ≤ 5 sn kalsın diye 4 sn.
+const DRIVER_EVERY: Duration = Duration::from_secs(4);
+const BATTERY_EVERY: Duration = Duration::from_secs(60);
+const SCAN_EVERY: Duration = Duration::from_secs(30);
+/// Aygıt G/Ç'si koptuktan sonra yeniden bağlanma denemesi öncesi bekleme.
+const RECONNECT_AFTER: Duration = Duration::from_secs(5);
+/// Ardışık dinleyici hatalarında yeniden başlatma öncesi bekleme (hızlı döngüyü önler).
+const LISTENER_RETRY: Duration = Duration::from_secs(30);
+/// Bu kadar yaşayan dinleyici "sağlıklı" sayılır (hata sayacı sıfırlanır).
+const LISTENER_HEALTHY: Duration = Duration::from_secs(10);
+/// Bekleme alt sınırı (zamanlayıcılar geçmişteyse dönmeyi önler).
+const MIN_WAIT: Duration = Duration::from_millis(10);
+
+/// İşçinin başlangıç bilgisi (config'ten).
+pub struct WorkerInit {
+    /// Config'teki yedek yolu.
+    pub backup_path: Option<String>,
+    /// Config'te varsayılan profil yoksa farenin ayarları ilk çalıştırmada okunup bildirilir.
+    pub need_first_profile: bool,
+}
+
+/// Bekleyen profili ne zaman uygulayabileceğimizi söyleyen saf durum: yalnızca bağlı, fare
+/// uyanık ve orijinal sürücü yokken `ready`.
+#[derive(Default)]
+pub struct Gate {
+    pub pending: Option<(Profile, u8)>,
+    pub awake: bool,
+    pub conflict: bool,
+    pub connected: bool,
+}
+
+impl Gate {
+    /// Yeni istek eskisinin yerini alır (son istek kazanır).
+    pub fn set_pending(&mut self, p: Profile, slot: u8) {
+        self.pending = Some((p, slot));
+    }
+
+    pub fn ready(&self) -> bool {
+        self.connected && self.awake && !self.conflict
+    }
+}
+
+/// `run_pending` sonucu.
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    /// Yapılacak iş yok ya da kapı kapalı; aygıta dokunulmadı.
+    Idle,
+    Applied {
+        profile: Profile,
+        outcome: ApplyOutcome,
+    },
+    /// Fare uyuyor: bekleyen profil korundu.
+    Asleep,
+    /// Aygıt G/Ç'si koptu: bekleyen profil korundu, taşıyıcı yeniden açılmalı.
+    Dead(String),
+    /// Orijinal sürücü açık: yazma durdu, bekleyen profil korundu, tutamaçlar bırakılmalı.
+    Conflict,
+    /// Yedek alınamadı: yazma yapılmadı, bekleyen profil korundu.
+    BackupFailed(String),
+    /// Uygulama başarısız (geçersiz profil, doğrulama uyuşmazlığı): bekleyen profil atıldı.
+    Failed(String),
+}
+
+/// Yedek yoksa alır; yolu `backup`e yazar.
+fn ensure_backup(
+    l: &dyn MouseLink,
+    backup: &mut Option<String>,
+    dir: &Path,
+) -> Result<(), MouseError> {
+    if let Some(p) = backup::ensure_in(l, backup, dir)? {
+        *backup = Some(p.to_string_lossy().into_owned());
+    }
+    Ok(())
+}
+
+/// Bekleyen profili, kapı açıksa uygular: tek hızlı varlık sorgusu -> yedek -> `apply`.
+/// SET'lerden önceki taze sürücü denetimi `l`nin (`GuardedLink`) işidir.
+pub fn run_pending(
+    gate: &mut Gate,
+    l: &dyn MouseLink,
+    backup: &mut Option<String>,
+    dir: &Path,
+) -> Step {
+    if !gate.ready() || gate.pending.is_none() {
+        return Step::Idle;
+    }
+    let Some((profile, slot)) = gate.pending.take() else {
+        return Step::Idle;
+    };
+    // Yedek aşamasında (okuma) hata: profil korunur.
+    let early = |gate: &mut Gate, p: Profile, e: MouseError| {
+        gate.pending = Some((p, slot));
+        match e {
+            MouseError::Asleep => {
+                gate.awake = false;
+                Step::Asleep
+            }
+            MouseError::Dead(m) => Step::Dead(m),
+            MouseError::Driver => Step::Conflict,
+            MouseError::Failed(m) => Step::BackupFailed(m),
+        }
+    };
+    // Yavaş yedekten (~9 sn) önce tek hızlı varlık sorgusu.
+    if let Err(e) = mouse::read_211(l) {
+        return early(gate, profile, e);
+    }
+    if let Err(e) = ensure_backup(l, backup, dir) {
+        return early(gate, profile, e);
+    }
+    match mouse::apply(l, &profile, slot) {
+        Ok(outcome) => Step::Applied { profile, outcome },
+        Err(MouseError::Failed(m)) => Step::Failed(m),
+        // Uyku, kopma, sürücü: profil korunur (yeniden uygulama farkı yeniden çıkarır).
+        Err(e) => early(gate, profile, e),
+    }
+}
+
+/// İlk çalıştırma profili: yedekten sonra farenin o anki ayarları, YALNIZCA etkin yuva 0 ise
+/// (öteki yuvada "Varsayılan" yanlış yuvadan okunurdu); değilse `None` (ertelenir).
+pub fn first_profile(
+    l: &dyn MouseLink,
+    backup: &mut Option<String>,
+    dir: &Path,
+) -> Result<Option<Profile>, MouseError> {
+    ensure_backup(l, backup, dir)?;
+    let (p, r211, _) = mouse::read_profile(l)?;
+    Ok((r211[8] == 0).then_some(p))
+}
+
+struct Listener {
+    handle: JoinHandle<()>,
+    stop: Arc<AtomicBool>,
+    started: Instant,
+}
+
+struct Worker {
+    rx: Receiver<DeviceCmd>,
+    sink: EventSink,
+    flags: Arc<Flags>,
+    gate: Gate,
+    link: Option<Box<dyn MouseLink>>,
+    info: Option<DeviceInfo>,
+    listener: Option<Listener>,
+    listener_fails: u32,
+    backup_path: Option<String>,
+    need_first: bool,
+    status: DeviceStatus,
+    last_error: Option<String>,
+    next_driver: Instant,
+    next_scan: Instant,
+    next_battery: Instant,
+    next_listener: Instant,
+}
+
+/// İşçiyi başlatır; hub bu kanaldan komut yollar, sonuçlar `sink` ile gelir. İşçi kanalın
+/// göndericisini TUTMAZ: hub'ın göndericisi düşünce işçi kapanır.
+pub fn spawn(sink: EventSink, init: WorkerInit) -> Sender<DeviceCmd> {
+    let (tx, rx) = mpsc::channel();
+    // Worker (içindeki `dyn MouseLink` Send değil) iş parçacığının içinde kurulur.
+    let _ = std::thread::Builder::new()
+        .name("apexpanel-device".into())
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let now = Instant::now();
+            Worker {
+                rx,
+                sink,
+                flags: Arc::new(Flags::default()),
+                gate: Gate::default(),
+                link: None,
+                info: None,
+                listener: None,
+                listener_fails: 0,
+                backup_path: init.backup_path,
+                need_first: init.need_first_profile,
+                status: DeviceStatus::default(),
+                last_error: None,
+                next_driver: now,
+                next_scan: now,
+                next_battery: now,
+                next_listener: now,
+            }
+            .run();
+        });
+    tx
+}
+
+impl Worker {
+    fn run(mut self) {
+        self.check_driver();
+        if !self.gate.conflict {
+            self.connect();
+        }
+        loop {
+            match self.rx.recv_timeout(self.wait()) {
+                Ok(DeviceCmd::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(cmd) => self.handle(cmd),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            // Dinleyicinin bayrakları (DPI bildirimi, çıkarılma) her uyanışta işlenir.
+            if self.flags.rescan.swap(false, Ordering::SeqCst) {
+                self.handle(DeviceCmd::Rescan);
+            }
+            if self.flags.seen.swap(false, Ordering::SeqCst) {
+                self.on_mouse_seen();
+            }
+            self.periodic();
+        }
+        self.release();
+    }
+
+    /// Bir sonraki zamanlayıcıya kalan süre (sürücü denetimi her zaman en geç 4 sn'de).
+    fn wait(&self) -> Duration {
+        let mut next = self.next_driver;
+        if !self.gate.conflict {
+            next = next.min(if self.link.is_some() {
+                self.next_battery
+            } else {
+                self.next_scan
+            });
+        }
+        next.saturating_duration_since(Instant::now())
+            .clamp(MIN_WAIT, DRIVER_EVERY)
+    }
+
+    fn handle(&mut self, cmd: DeviceCmd) {
+        match cmd {
+            DeviceCmd::ApplyProfile { profile, slot } => {
+                self.gate.set_pending(profile, slot);
+                self.try_pending();
+            }
+            DeviceCmd::ReadSettings(reply) => {
+                let r = self.read_settings();
+                let _ = reply.send(r);
+            }
+            DeviceCmd::RestoreBackup(reply) => {
+                let r = self.restore_backup();
+                let _ = reply.send(r);
+            }
+            DeviceCmd::Rescan => {
+                self.check_driver();
+                if !self.gate.conflict {
+                    self.rescan();
+                }
+            }
+            DeviceCmd::Shutdown => {}
+        }
+    }
+
+    fn on_mouse_seen(&mut self) {
+        if self.gate.connected && !self.gate.awake && !self.gate.conflict {
+            self.wake_up();
+        }
+    }
+
+    fn periodic(&mut self) {
+        let now = Instant::now();
+        if now >= self.next_driver {
+            self.check_driver();
+        }
+        if self.gate.conflict {
+            return;
+        }
+        if self.link.is_none() {
+            if now >= self.next_scan {
+                self.rescan();
+            }
+            return;
+        }
+        if now >= self.next_battery {
+            self.battery_tick();
+        }
+        self.ensure_listener();
+    }
+
+    // ---- sürücü bekçisi ----
+
+    /// Orijinal sürücü durumunu TAZE denetler; değişimde tutamaçları bırakır ya da yeniden bağlanır.
+    fn check_driver(&mut self) {
+        self.next_driver = Instant::now() + DRIVER_EVERY;
+        let running = guard::original_driver_running();
+        if running == self.gate.conflict {
+            return;
+        }
+        self.gate.conflict = running;
+        self.sink.send(AppEvent::DriverConflict(running));
+        if running {
+            self.release();
+            self.emit_status();
+        } else {
+            self.connect();
+        }
+    }
+
+    /// Yazma yollarının başlangıcı: taze sürücü denetimi, sonra kapı açık mı (bağlı, çakışma yok).
+    fn write_allowed(&mut self) -> bool {
+        self.check_driver();
+        self.gate.connected && !self.gate.conflict
+    }
+
+    // ---- bağlantı ----
+
+    fn emit_status(&mut self) {
+        self.status.connected = self.gate.connected;
+        self.status.mouse_awake = self.gate.awake;
+        self.sink.send(AppEvent::Device(self.status.clone()));
+    }
+
+    /// Tüm tutamaçları bırakır: önce dinleyiciye dur denir, taşıyıcı kapatılır, sonra dinleyici
+    /// beklenir (okuma zaman aşımı 500 ms).
+    fn release(&mut self) {
+        let listener = self.listener.take();
+        if let Some(l) = &listener {
+            l.stop.store(true, Ordering::SeqCst);
+        }
+        self.link = None;
+        self.info = None;
+        if let Some(l) = listener {
+            let _ = l.handle.join();
+        }
+        self.gate.connected = false;
+        self.gate.awake = false;
+        self.status = DeviceStatus::default();
+    }
+
+    /// Aygıt G/Ç'si koptu: bırak, kısa süre sonra yeniden dene.
+    fn lost(&mut self) {
+        self.release();
+        self.next_scan = Instant::now() + RECONNECT_AFTER;
+        self.emit_status();
+    }
+
+    fn connect(&mut self) {
+        self.next_scan = Instant::now() + SCAN_EVERY;
+        if self.gate.conflict {
+            return;
+        }
+        let devs = apex_hid::list().unwrap_or_default();
+        let found = devs
+            .iter()
+            .find(|d| d.kind == DeviceKind::Dongle)
+            .or_else(|| devs.iter().find(|d| d.kind == DeviceKind::WiredMouse))
+            .cloned();
+        let opened = found.and_then(|info| Transport::open(&info).ok().map(|t| (info, t)));
+        let Some((info, t)) = opened else {
+            self.release();
+            self.emit_status();
+            return;
+        };
+        let inner: Box<dyn MouseLink> = match info.kind {
+            DeviceKind::Dongle => Box::new(DongleLink(t)),
+            DeviceKind::WiredMouse => Box::new(WiredLink(t)),
+        };
+        self.link = Some(Box::new(GuardedLink::new(
+            inner,
+            Box::new(guard::original_driver_running),
+        )));
+        self.info = Some(info);
+        self.gate.connected = true;
+        self.gate.awake = false;
+        self.next_battery = Instant::now();
+        self.next_listener = Instant::now();
+        self.listener_fails = 0;
+        self.ensure_listener();
+        self.wake_up();
+    }
+
+    /// Yeniden tarama: aygıt yolu hâlâ duruyorsa taşıyıcının sağlam olduğu hafif bir röle
+    /// sorgusuyla doğrulanır (aynı yola dönen stand'da ölü tutamaç yenilenir); yoksa bırakılıp
+    /// yeniden aranır.
+    fn rescan(&mut self) {
+        self.next_scan = Instant::now() + SCAN_EVERY;
+        let Some(cur) = self.info.clone() else {
+            self.connect();
+            return;
+        };
+        match apex_hid::list() {
+            Ok(devs) if devs.iter().any(|d| d.path == cur.path) => {
+                let dead = matches!(
+                    self.link.as_deref().and_then(|l| l.relay_status()),
+                    Some(Err(HidError::Timeout | HidError::Hid(_) | HidError::NotFound))
+                );
+                if dead {
+                    self.release();
+                    self.connect();
+                } else {
+                    self.ensure_listener();
+                }
+            }
+            Ok(_) => {
+                self.release();
+                self.connect();
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// DPI dinleyicisini sağlar. Biten dinleyici ilk seferde hemen, ardışık hatalarda 30 sn
+    /// gecikmeyle yeniden başlatılır.
+    fn ensure_listener(&mut self) {
+        let Some(info) = &self.info else { return };
+        if info.kind != DeviceKind::Dongle {
+            return;
+        }
+        if let Some(l) = &self.listener {
+            if !l.handle.is_finished() {
+                return;
+            }
+            if l.started.elapsed() >= LISTENER_HEALTHY {
+                self.listener_fails = 0;
+            } else {
+                self.listener_fails += 1;
+            }
+            self.next_listener = Instant::now()
+                + if self.listener_fails > 1 {
+                    LISTENER_RETRY
+                } else {
+                    Duration::ZERO
+                };
+            if let Some(old) = self.listener.take() {
+                let _ = old.handle.join();
+            }
+        }
+        if Instant::now() < self.next_listener {
+            return;
+        }
+        let Some(vi) = apex_hid::list_vendor_inputs()
+            .ok()
+            .and_then(|v| v.into_iter().find(dpi_listener::is_dpi_interface))
+        else {
+            self.listener_fails += 1;
+            self.next_listener = Instant::now() + LISTENER_RETRY;
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Ok(handle) =
+            dpi_listener::spawn(vi, stop.clone(), self.sink.clone(), self.flags.clone())
+        {
+            self.listener = Some(Listener {
+                handle,
+                stop,
+                started: Instant::now(),
+            });
+        }
+    }
+
+    // ---- fare varlığı ----
+
+    /// Etkin yuvayı okuyarak fareyi yoklar; durumu ve DPI kademelerini günceller.
+    fn probe(&mut self) -> bool {
+        let Some(link) = self.link.as_deref() else {
+            return false;
+        };
+        match mouse::read_profile(link) {
+            Ok((p, _, _)) => {
+                self.gate.awake = true;
+                self.status.dpi_stages = p.dpi_stages;
+                self.status.active_stage = p.active_stage;
+                true
+            }
+            Err(MouseError::Dead(_)) => {
+                self.lost();
+                false
+            }
+            Err(_) => {
+                self.gate.awake = false;
+                false
+            }
+        }
+    }
+
+    /// Fare uyanık mı diye bakar; uyanıksa durumu bildirir, ilk çalıştırmayı ve bekleyen
+    /// profili işler.
+    fn wake_up(&mut self) {
+        let awake = self.probe();
+        if !self.gate.connected {
+            return;
+        }
+        self.emit_status();
+        if awake {
+            self.first_run();
+            self.try_pending();
+        }
+    }
+
+    fn report(&mut self, msg: String) {
+        if self.last_error.as_ref() != Some(&msg) {
+            self.last_error = Some(msg.clone());
+            self.sink.send(AppEvent::Error(msg));
+        }
+    }
+
+    /// Yedek yolu değiştiyse hub'a bildirir.
+    fn note_backup(&mut self, before: &Option<String>) {
+        if &self.backup_path != before {
+            if let Some(p) = &self.backup_path {
+                self.sink.send(AppEvent::BackupSaved(p.clone()));
+            }
+        }
+    }
+
+    fn app_dir() -> PathBuf {
+        config::app_dir()
+    }
+
+    /// İlk çalıştırma: yedekten sonra farenin o anki ayarları "Varsayılan" profil olarak
+    /// bildirilir; yalnızca etkin yuva 0 iken (değilse sonraki uyanışta/pil turunda yeniden denenir).
+    fn first_run(&mut self) {
+        if !self.need_first || !self.gate.ready() || !self.write_allowed() {
+            return;
+        }
+        let before = self.backup_path.clone();
+        let Some(link) = self.link.as_deref() else {
+            return;
+        };
+        let r = first_profile(link, &mut self.backup_path, &Self::app_dir());
+        self.note_backup(&before);
+        match r {
+            Ok(Some(p)) => {
+                self.need_first = false;
+                self.sink.send(AppEvent::FirstProfile(p));
+            }
+            Ok(None) => {}
+            Err(e) => self.on_error(e, "Fare ayarları ilk kez okunamadı"),
+        }
+    }
+
+    /// Ortak hata işleme: uyku, kopma ve sürücü durumu günceller, geçersiz cevap bildirilir.
+    fn on_error(&mut self, e: MouseError, ctx: &str) {
+        match e {
+            MouseError::Asleep => {
+                self.gate.awake = false;
+                self.emit_status();
+            }
+            MouseError::Dead(_) => self.lost(),
+            MouseError::Driver => self.check_driver(),
+            MouseError::Failed(m) => self.report(format!("{ctx}: {m}")),
+        }
+    }
+
+    fn try_pending(&mut self) {
+        if self.gate.pending.is_none() || !self.write_allowed() {
+            return;
+        }
+        if !self.gate.awake {
+            // Tek hızlı varlık sorgusu; uyuyorsa profil bekler.
+            if !self.probe() {
+                if self.gate.connected {
+                    self.emit_status();
+                }
+                return;
+            }
+            self.emit_status();
+        }
+        self.first_run();
+        // İlk çalıştırma yedeği saniyeler sürebilir: yazmadan önce yeniden taze denetim.
+        if !self.write_allowed() || !self.gate.ready() {
+            return;
+        }
+        let before = self.backup_path.clone();
+        let Some(link) = self.link.as_deref() else {
+            return;
+        };
+        let step = run_pending(
+            &mut self.gate,
+            link,
+            &mut self.backup_path,
+            &Self::app_dir(),
+        );
+        self.note_backup(&before);
+        match step {
+            Step::Idle => {}
+            Step::Applied { profile, .. } => {
+                self.last_error = None;
+                self.status.dpi_stages = profile.dpi_stages.clone();
+                self.status.active_stage = profile.active_stage;
+                self.emit_status();
+                self.sink.send(AppEvent::ProfileApplied(profile.name));
+            }
+            Step::Asleep => self.emit_status(),
+            Step::Dead(_) => self.lost(),
+            Step::Conflict => self.check_driver(),
+            Step::BackupFailed(m) => {
+                self.report(format!("Yedek alınamadı, profil yazılmadı: {m}"));
+            }
+            Step::Failed(m) => self.report(format!("Profil uygulanamadı: {m}")),
+        }
+    }
+
+    // ---- pil ----
+
+    fn battery_tick(&mut self) {
+        self.next_battery = Instant::now() + BATTERY_EVERY;
+        if !self.gate.awake {
+            // Uyuyan fareyi pil turunda yoklarız: uyandıysa bekleyen profil uygulanır.
+            self.wake_up();
+            if !self.gate.connected {
+                return;
+            }
+        } else {
+            if self.need_first {
+                self.first_run();
+            }
+            if self.gate.pending.is_some() {
+                self.try_pending();
+            }
+            if !self.gate.connected {
+                return;
+            }
+        }
+        let pct = if self.gate.awake {
+            match self.link.as_deref().and_then(|l| l.relay_status()) {
+                Some(Ok(r)) => decode_relay_status(&r).ok().map(|s| s.battery_percent),
+                Some(Err(HidError::Timeout | HidError::Hid(_) | HidError::NotFound)) => {
+                    // Kopmuş ya da zehirlenmiş taşıyıcı: bırak, yeniden bağlan.
+                    self.lost();
+                    return;
+                }
+                _ => None,
+            }
+        } else {
+            // Fare kapalıyken F7[2]'nin anlamı bilinmiyor.
+            None
+        };
+        self.sink.send(AppEvent::Battery(pct));
+    }
+
+    // ---- hub komutları ----
+
+    fn usable(&self) -> Result<&dyn MouseLink, String> {
+        if self.gate.conflict {
+            return Err("Orijinal AJAZZ sürücüsü açık; aygıt bırakıldı".into());
+        }
+        self.link
+            .as_deref()
+            .ok_or_else(|| "Stand bağlı değil".to_string())
+    }
+
+    fn read_settings(&mut self) -> Result<Profile, String> {
+        let link = self.usable()?;
+        match mouse::read_profile(link) {
+            Ok((p, _, _)) => Ok(p),
+            Err(e) => {
+                let text = e.to_string();
+                self.on_error(e, "Ayarlar okunamadı");
+                Err(text)
+            }
+        }
+    }
+
+    fn restore_backup(&mut self) -> Result<(), String> {
+        if !self.write_allowed() {
+            return Err(self.usable().err().unwrap_or_else(|| "Stand bağlı değil".into()));
+        }
+        let path = self
+            .backup_path
+            .clone()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .ok_or_else(|| "Geri yüklenecek yedek yok".to_string())?;
+        // Yazma kapısı: yedek var (yukarıda doğrulandı); yazmadan önce tek hızlı varlık sorgusu.
+        let link = self.usable()?;
+        let r = mouse::read_211(link).and_then(|_| backup::restore_from(link, &path));
+        match r {
+            Ok(()) => {
+                // Geri yüklenen ayarların üstüne eski bekleyen profil yazılmasın.
+                self.gate.pending = None;
+                // Etkin yuva değişmiş olabilir: durumu yenile.
+                self.probe();
+                self.emit_status();
+                Ok(())
+            }
+            Err(e) => {
+                let text = e.to_string();
+                self.on_error(e, "Yedek geri yüklenemedi");
+                Err(text)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mouse::fake::*;
+    use super::*;
+
+    fn profile(name: &str, rate: u32) -> Profile {
+        Profile {
+            name: name.into(),
+            dpi_stages: vec![800, 1600, 3200],
+            active_stage: 0,
+            report_rate_hz: rate,
+            debounce_ms: 4,
+            lift_cutoff: 1,
+            angle_snap: false,
+        }
+    }
+
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new(tag: &str) -> Tmp {
+            let p = std::env::temp_dir().join(format!("apexpanel-dev-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Tmp(p)
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn ready_gate() -> Gate {
+        Gate {
+            connected: true,
+            awake: true,
+            ..Gate::default()
+        }
+    }
+
+    #[test]
+    fn pending_profile_applied_once_when_mouse_wakes() {
+        let t = Tmp::new("wake");
+        let m = FakeMouse::new();
+        let mut backup = None;
+        let mut gate = ready_gate();
+        gate.set_pending(profile("Oyun", 500), 1);
+
+        // Fare uyuyor: tek varlık sorgusu, yedek ve yazma yok, profil korunur.
+        m.set_asleep(true);
+        assert_eq!(run_pending(&mut gate, &m, &mut backup, &t.0), Step::Asleep);
+        assert_eq!(m.calls(), 1);
+        assert!(m.sets().is_empty());
+        assert!(!gate.awake && gate.pending.is_some());
+        assert!(std::fs::read_dir(&t.0).unwrap().next().is_none(), "yedek ertelendi");
+
+        // Uyanık görünene dek kapı kapalı: aygıta dokunulmaz.
+        assert_eq!(run_pending(&mut gate, &m, &mut backup, &t.0), Step::Idle);
+        assert_eq!(m.calls(), 1);
+
+        // Fare uyandı: bir kez uygulanır, sonra bir daha değil.
+        m.set_asleep(false);
+        gate.awake = true;
+        let step = run_pending(&mut gate, &m, &mut backup, &t.0);
+        assert!(
+            matches!(&step, Step::Applied { profile, .. } if profile.name == "Oyun"),
+            "{step:?}"
+        );
+        assert!(gate.pending.is_none());
+        assert!(backup.is_some(), "ilk yazmadan önce yedek alındı");
+        let sets = m.sets();
+        assert_eq!(sets[0], 5, "önce yuva değişir");
+        assert!(sets.iter().all(|c| [5, 83, 84].contains(c)));
+        let n = m.calls();
+        assert_eq!(run_pending(&mut gate, &m, &mut backup, &t.0), Step::Idle);
+        assert_eq!(m.calls(), n);
+    }
+
+    #[test]
+    fn driver_conflict_releases_and_blocks_writes() {
+        let t = Tmp::new("conflict");
+        let m = FakeMouse::new();
+        let mut backup = None;
+        let mut gate = ready_gate();
+        gate.conflict = true;
+        gate.set_pending(profile("Oyun", 500), 1);
+        assert!(!gate.ready());
+        assert_eq!(run_pending(&mut gate, &m, &mut backup, &t.0), Step::Idle);
+        assert_eq!(m.calls(), 0, "çakışmada aygıta hiç dokunulmaz");
+        assert!(gate.pending.is_some(), "profil bekletilir");
+
+        // Sürücü kapandı: bekleyen profil uygulanır.
+        gate.conflict = false;
+        assert!(matches!(
+            run_pending(&mut gate, &m, &mut backup, &t.0),
+            Step::Applied { .. }
+        ));
+        assert!(!m.sets().is_empty());
+    }
+
+    #[test]
+    fn newest_pending_wins() {
+        let mut gate = ready_gate();
+        gate.set_pending(profile("A", 500), 1);
+        gate.set_pending(profile("B", 250), 1);
+        assert_eq!(gate.pending.as_ref().unwrap().0.name, "B");
+    }
+
+    #[test]
+    fn apply_refused_without_backup() {
+        let t = Tmp::new("nobackup");
+        // Yedek klasörü oluşturulamaz (üst yol bir dosya): hiç SET gitmemeli.
+        let file = t.0.join("dosya");
+        std::fs::write(&file, "x").unwrap();
+        let m = FakeMouse::new();
+        let mut backup = None;
+        let mut gate = ready_gate();
+        gate.set_pending(profile("Oyun", 500), 1);
+        let step = run_pending(&mut gate, &m, &mut backup, &file.join("alt"));
+        assert!(matches!(step, Step::BackupFailed(_)), "{step:?}");
+        assert!(m.sets().is_empty(), "yedeksiz yazma yapılmaz");
+        assert!(backup.is_none());
+        assert!(gate.pending.is_some(), "profil korunur");
+    }
+
+    #[test]
+    fn existing_backup_is_not_retaken() {
+        let t = Tmp::new("have");
+        let m = FakeMouse::new();
+        let path = backup::ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        let reads = m.calls();
+        let mut backup = Some(path.to_string_lossy().into_owned());
+        let mut gate = ready_gate();
+        gate.set_pending(profile("Oyun", 500), 1);
+        run_pending(&mut gate, &m, &mut backup, &t.0);
+        // Yedek için 208/209/128/143 gibi okumalar tekrarlanmadı.
+        let log = m.0.borrow().log.clone();
+        assert!(log[reads..].iter().all(|(c, _)| ![208, 209, 128, 143].contains(c)));
+    }
+
+    #[test]
+    fn invalid_profile_is_dropped_not_retried() {
+        let t = Tmp::new("bad");
+        let m = FakeMouse::new();
+        let mut backup = None;
+        let mut gate = ready_gate();
+        let mut p = profile("Kötü", 500);
+        p.dpi_stages.clear();
+        gate.set_pending(p, 1);
+        let step = run_pending(&mut gate, &m, &mut backup, &t.0);
+        assert!(matches!(step, Step::Failed(_)), "{step:?}");
+        assert!(gate.pending.is_none());
+        assert!(m.sets().is_empty());
+    }
+
+    #[test]
+    fn driver_appearing_after_backup_blocks_set_and_keeps_pending() {
+        use std::rc::Rc;
+        let t = Tmp::new("guard");
+        let fake = Rc::new(FakeMouse::new());
+        let running = Rc::new(std::cell::Cell::new(false));
+        let r = running.clone();
+        let link = GuardedLink::new(Box::new(fake.clone()), Box::new(move || r.get()));
+        let mut gate = ready_gate();
+        gate.set_pending(profile("Oyun", 500), 1);
+        // Yedek alınırken sürücü yok; yedek bitince "açıldı" (yedek yalnızca okur).
+        let p = backup::ensure_in(&link, &None, &t.0).unwrap().unwrap();
+        let mut backup = Some(p.to_string_lossy().into_owned());
+        running.set(true);
+        let step = run_pending(&mut gate, &link, &mut backup, &t.0);
+        assert_eq!(step, Step::Conflict);
+        assert!(fake.sets().is_empty(), "sürücü açıkken hiç SET gitmemeli");
+        assert!(gate.pending.is_some(), "profil bekletilir");
+    }
+
+    #[test]
+    fn first_profile_only_when_slot_zero_is_active() {
+        let t = Tmp::new("first");
+        let m = FakeMouse::new();
+        let mut backup = None;
+        m.0.borrow_mut().active = 1;
+        assert_eq!(first_profile(&m, &mut backup, &t.0), Ok(None));
+        assert!(backup.is_some(), "yedek yine de alındı");
+        m.0.borrow_mut().active = 0;
+        let p = first_profile(&m, &mut backup, &t.0).unwrap().unwrap();
+        assert_eq!(p.dpi_stages, vec![800, 1600, 3200]);
+        assert!(m.sets().is_empty());
+    }
+}

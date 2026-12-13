@@ -6,6 +6,9 @@ edition = "2021"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+serde_json = "1"
+apex-proto = { path = "../apex-proto" }
+apex-hid = { path = "../apex-hid" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -13,6 +16,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_Graphics_Gdi",
     "Win32_UI_Accessibility",

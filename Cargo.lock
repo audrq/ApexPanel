@@ -78,7 +78,10 @@ version = "0.1.0"
 name = "apexpanel"
 version = "0.1.0"
 dependencies = [
+ "apex-hid",
+ "apex-proto",
  "serde",
+ "serde_json",
  "toml",
  "windows-sys",
 ]

@@ -2,6 +2,7 @@
 
 mod autostart;
 mod config;
+mod device;
 mod events;
 mod foreground;
 mod hub;
@@ -70,6 +71,11 @@ fn main() {
     if !exe.as_os_str().is_empty() && !matches!(outcome, config::LoadOutcome::Broken(_)) {
         let _ = autostart::set(cfg.autostart, &exe);
     }
-    // Aygıt işçisi Görev 5'te bağlanır.
-    hub::run(cfg, path, outcome, exe, |_sink| None);
+    let init = device::WorkerInit {
+        backup_path: cfg.backup_path.clone(),
+        need_first_profile: cfg.profile(&cfg.default_profile).is_none(),
+    };
+    hub::run(cfg, path, outcome, exe, move |sink| {
+        Some(device::spawn(sink, init))
+    });
 }
