@@ -3,6 +3,7 @@
 pub mod checksum;
 pub mod cmd;
 pub mod decode;
+pub mod encode;
 pub mod packet;
 pub mod safety;
 
@@ -10,7 +11,10 @@ pub use checksum::{apply_checksum, ChecksumAlgo, ChecksumPos};
 pub use decode::{
     decode_dongle_status, decode_dpi, decode_input_report, decode_options0, decode_relay_status,
     is_invalid_response, relay_ready, DecodeError, DongleStatus, DpiStages, InputEvent,
-    MouseOptions, RelayStatus,
+    MouseOptions, RelayStatus, SleepTimes,
+};
+pub use encode::{
+    rate_code, set_options0, set_options1, set_profile, EncodeError, Options0Change, Options1Change,
 };
 pub use packet::Packet;
-pub use safety::{check, SafetyError, SafetyMode, BLOCKED, DONGLE_RANGE_ALLOWED};
+pub use safety::{check, SafetyError, SafetyMode, BLOCKED, DONGLE_RANGE_ALLOWED, WRITE_ALLOWED};

@@ -3,12 +3,16 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SafetyMode {
     ReadOnly,
+    /// Okumalara ek olarak yalnızca `WRITE_ALLOWED` içindeki SET komutlarına izin verir.
+    Write,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SafetyError {
     Blocked(u8),
     NotARead(u8),
+    /// Yazma modunda bile izin listesinde olmayan SET komutu.
+    NotAllowedWrite(u8),
 }
 
 impl fmt::Display for SafetyError {
@@ -16,6 +20,9 @@ impl fmt::Display for SafetyError {
         match self {
             SafetyError::Blocked(c) => write!(f, "yasak komut: {c} (0x{c:02X})"),
             SafetyError::NotARead(c) => write!(f, "okuma komutu değil: {c} (0x{c:02X})"),
+            SafetyError::NotAllowedWrite(c) => {
+                write!(f, "yazma izin listesinde değil: {c} (0x{c:02X})")
+            }
         }
     }
 }
@@ -32,6 +39,11 @@ pub const BLOCKED: &[u8] = &[
 /// FC (röle oku), FD (alıcı durumu). Aralıktaki öteki her değer yasaktır.
 pub const DONGLE_RANGE_ALLOWED: &[u8] = &[0xF1, 0xF7, 0xFC, 0xFD];
 
+/// Yazma modunda GET'lere ek olarak izin verilen tek SET komutları: SET_PROFILE (5),
+/// MOUSE_SET_OPTIONPARAM0 (83), MOUSE_SET_OPTIONPARAM1 (84). Tuş matrisi dahil öteki SET yok.
+pub const WRITE_ALLOWED: &[u8] = &[5, 83, 84];
+
+/// Yasak liste ve alıcı aralığı denetimi moddan ÖNCE yapılır: hiçbir mod bunları açamaz.
 pub fn check(cmd: u8, mode: SafetyMode) -> Result<(), SafetyError> {
     if BLOCKED.contains(&cmd) || (cmd >= 0xF0 && !DONGLE_RANGE_ALLOWED.contains(&cmd)) {
         return Err(SafetyError::Blocked(cmd));
@@ -42,6 +54,13 @@ pub fn check(cmd: u8, mode: SafetyMode) -> Result<(), SafetyError> {
                 Err(SafetyError::NotARead(cmd))
             } else {
                 Ok(())
+            }
+        }
+        SafetyMode::Write => {
+            if cmd & 0x80 != 0 || WRITE_ALLOWED.contains(&cmd) {
+                Ok(())
+            } else {
+                Err(SafetyError::NotAllowedWrite(cmd))
             }
         }
     }
@@ -90,6 +109,50 @@ mod tests {
             } else {
                 assert_eq!(r, Err(SafetyError::Blocked(c)), "{c:02X}");
             }
+        }
+    }
+
+    #[test]
+    fn write_allows_only_allowlist() {
+        for c in [5u8, 83, 84, 211] {
+            assert!(check(c, SafetyMode::Write).is_ok(), "{c}");
+        }
+        for c in [80u8, 81, 37, 40, 9] {
+            assert_eq!(
+                check(c, SafetyMode::Write),
+                Err(SafetyError::NotAllowedWrite(c)),
+                "{c}"
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_rejected_in_write_mode() {
+        for &c in BLOCKED {
+            assert_eq!(
+                check(c, SafetyMode::Write),
+                Err(SafetyError::Blocked(c)),
+                "{c}"
+            );
+        }
+        for c in 0xF0u8..=0xFF {
+            let r = check(c, SafetyMode::Write);
+            if DONGLE_RANGE_ALLOWED.contains(&c) {
+                assert!(r.is_ok(), "{c:02X}");
+            } else {
+                assert_eq!(r, Err(SafetyError::Blocked(c)), "{c:02X}");
+            }
+        }
+    }
+
+    #[test]
+    fn readonly_still_rejects_writes() {
+        for c in WRITE_ALLOWED {
+            assert_eq!(
+                check(*c, SafetyMode::ReadOnly),
+                Err(SafetyError::NotARead(*c)),
+                "{c}"
+            );
         }
     }
 

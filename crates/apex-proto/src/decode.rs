@@ -154,25 +154,43 @@ pub fn decode_dpi(r: &[u8; 64]) -> Result<DpiStages, DecodeError> {
     })
 }
 
-/// Fare ayarları (MOUSE_GET_OPTIONPARAM0 cevabı); ışık ve uyku alt alanları çözülmedi.
+/// Alan aralıkları: hem çözücü hem kodlayıcı aynı sınırları kullanır.
+pub(crate) const PROFILE_MAX: u8 = 7;
+pub(crate) const DEBOUNCE_MAX: u8 = 50;
+pub(crate) const SENSITIVITY_RANGE: std::ops::RangeInclusive<u8> = 1..=200;
+pub(crate) const LIFT_MAX: u8 = 10;
+
+/// Uyku süreleri (saniye), `r[40..48]` 4 × u16 LE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SleepTimes {
+    pub bt_s: u16,
+    pub bt_deep_s: u16,
+    pub rf_s: u16,
+    pub rf_deep_s: u16,
+}
+
+/// Fare ayarları (MOUSE_GET_OPTIONPARAM0 cevabı); ışık alt alanları çözülmedi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MouseOptions {
     pub profile: u8,
-    /// Tarama hızı; tanınmayan kod için `None`.
-    pub report_rate_hz: Option<u32>,
+    /// Tarama hızı (Hz); tanınmayan kod `decode_options0` içinde hatadır.
+    pub report_rate_hz: u32,
+    /// `r[9]` ham tarama hızı kodu.
+    pub rate_code: u8,
     pub debounce_ms: u8,
     pub x_sensitivity: u8,
     pub y_sensitivity: u8,
     pub lift_cutoff: u8,
     pub angle_snap: bool,
+    /// `r[12..14]` u16 LE bayraklar (bit0 ışık kapalı, bit1 tekerlek ışığı kapalı, bit2 yumuşatma,
+    /// bit3 LED seçimi, bit4 güç tasarrufu).
+    pub flags: u16,
+    pub sleep: SleepTimes,
 }
 
-pub fn decode_options0(r: &[u8; 64]) -> Result<MouseOptions, DecodeError> {
-    expect_cmd(r, MOUSE_GET_OPTIONPARAM0)?;
-    if r[8..].iter().all(|&b| b == 0) {
-        return Err(DecodeError::OutOfRange("yalnızca komut yankısı, veri yok"));
-    }
-    let report_rate_hz = match r[9] {
+/// Tarama hızı kodu -> Hz; tanınmayan kod için `None`.
+pub(crate) fn rate_hz(code: u8) -> Option<u32> {
+    match code {
         1 => Some(1000),
         2 => Some(500),
         4 => Some(250),
@@ -181,15 +199,50 @@ pub fn decode_options0(r: &[u8; 64]) -> Result<MouseOptions, DecodeError> {
         0x82 => Some(4000),
         0x84 => Some(2000),
         _ => None,
-    };
+    }
+}
+
+fn le16(r: &[u8; 64], i: usize) -> u16 {
+    u16::from_le_bytes([r[i], r[i + 1]])
+}
+
+pub fn decode_options0(r: &[u8; 64]) -> Result<MouseOptions, DecodeError> {
+    expect_cmd(r, MOUSE_GET_OPTIONPARAM0)?;
+    if r[8..].iter().all(|&b| b == 0) {
+        return Err(DecodeError::OutOfRange("yalnızca komut yankısı, veri yok"));
+    }
+    let report_rate_hz = rate_hz(r[9]).ok_or(DecodeError::OutOfRange("tarama hızı"))?;
+    if r[8] > PROFILE_MAX {
+        return Err(DecodeError::OutOfRange("profil"));
+    }
+    if r[10] > DEBOUNCE_MAX {
+        return Err(DecodeError::OutOfRange("debounce"));
+    }
+    if !SENSITIVITY_RANGE.contains(&r[50]) || !SENSITIVITY_RANGE.contains(&r[51]) {
+        return Err(DecodeError::OutOfRange("x/y hassasiyeti"));
+    }
+    if r[52] > LIFT_MAX {
+        return Err(DecodeError::OutOfRange("kaldırma mesafesi"));
+    }
+    if r[53] > 1 {
+        return Err(DecodeError::OutOfRange("açı yakalama"));
+    }
     Ok(MouseOptions {
         profile: r[8],
         report_rate_hz,
+        rate_code: r[9],
         debounce_ms: r[10],
         x_sensitivity: r[50],
         y_sensitivity: r[51],
         lift_cutoff: r[52],
-        angle_snap: r[53] != 0,
+        angle_snap: r[53] == 1,
+        flags: le16(r, 12),
+        sleep: SleepTimes {
+            bt_s: le16(r, 40),
+            bt_deep_s: le16(r, 42),
+            rf_s: le16(r, 44),
+            rf_deep_s: le16(r, 46),
+        },
     })
 }
 
@@ -214,6 +267,40 @@ pub fn decode_input_report(b: &[u8]) -> Option<InputEvent> {
         };
     }
     Some(InputEvent::Other)
+}
+
+#[cfg(test)]
+pub(crate) mod fixtures {
+    //! docs/captures/mouse-relay.txt'teki gerçek röle cevapları (tam 64 bayt).
+
+    pub fn real_211() -> [u8; 64] {
+        let mut r = [0u8; 64];
+        let head: [u8; 16] = [
+            0xD3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x82, 0x04, 0x00, 0x04, 0x00,
+            0x0C, 0x01,
+        ];
+        r[..16].copy_from_slice(&head);
+        r[16] = 0x01;
+        r[24..32].copy_from_slice(&[0x01, 0x04, 0x04, 0x07, 0x00, 0xD4, 0xFF, 0x00]);
+        r[40..46].copy_from_slice(&[0x14, 0x00, 0x00, 0x00, 0x2C, 0x01]);
+        r[50] = 0x64;
+        r[51] = 0x64;
+        r[53] = 0x01;
+        r
+    }
+
+    pub fn real_212() -> [u8; 64] {
+        let mut r = [0u8; 64];
+        let v: [u8; 64] = [
+            0xD4, 0x00, 0x01, 0x08, 0x00, 0x00, 0x00, 0x2B, 0x90, 0x01, 0x20, 0x03, 0xB0, 0x04,
+            0x40, 0x06, 0x60, 0x09, 0x80, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x90, 0x01, 0x20, 0x03,
+            0xB0, 0x04, 0x40, 0x06, 0x60, 0x09, 0x80, 0x0C, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x3B,
+            0x30, 0x00, 0xD4, 0xFF, 0x34, 0xC7, 0x59, 0xFF, 0xCC, 0x00, 0xAF, 0x52, 0xDE, 0xFF,
+            0x95, 0x00, 0xFF, 0x2D, 0x55, 0xFF, 0xFF, 0xFF,
+        ];
+        r.copy_from_slice(&v);
+        r
+    }
 }
 
 #[cfg(test)]
@@ -269,24 +356,7 @@ mod tests {
         assert_eq!(decode_input_report(&[0x06, 0x0C, 0x01]), None);
     }
 
-    fn real_212() -> [u8; 64] {
-        resp(&[
-            0xD4, 0x00, 0x01, 0x08, 0x00, 0x00, 0x00, 0x2B, 0x90, 0x01, 0x20, 0x03, 0xB0, 0x04,
-            0x40, 0x06, 0x60, 0x09, 0x80, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x90, 0x01, 0x20, 0x03,
-            0xB0, 0x04, 0x40, 0x06, 0x60, 0x09, 0x80, 0x0C, 0x00, 0x00, 0x00, 0x00,
-        ])
-    }
-
-    fn real_211() -> [u8; 64] {
-        let mut r = resp(&[
-            0xD3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x82, 0x04, 0x00, 0x04, 0x00,
-            0x0C, 0x01, 0x01,
-        ]);
-        r[50] = 0x64;
-        r[51] = 0x64;
-        r[53] = 1;
-        r
-    }
+    use super::fixtures::{real_211, real_212};
 
     #[test]
     fn relay_status_real_answers() {
@@ -400,14 +470,22 @@ mod tests {
     #[test]
     fn options0_real_answer() {
         let o = decode_options0(&real_211()).unwrap();
-        assert_eq!(o.report_rate_hz, Some(4000));
+        assert_eq!(o.report_rate_hz, 4000);
+        assert_eq!(o.rate_code, 0x82);
+        assert_eq!(o.flags, 0x0004);
+        assert_eq!(
+            o.sleep,
+            SleepTimes {
+                bt_s: 20,
+                bt_deep_s: 0,
+                rf_s: 300,
+                rf_deep_s: 0
+            }
+        );
         assert_eq!(o.debounce_ms, 4);
         assert_eq!((o.profile, o.x_sensitivity, o.y_sensitivity), (0, 100, 100));
         assert_eq!(o.lift_cutoff, 0);
         assert!(o.angle_snap);
-        let mut r = real_211();
-        r[9] = 0x55;
-        assert_eq!(decode_options0(&r).unwrap().report_rate_hz, None);
         for (code, hz) in [
             (1u8, 1000u32),
             (2, 500),
@@ -418,12 +496,43 @@ mod tests {
         ] {
             let mut r = real_211();
             r[9] = code;
-            assert_eq!(decode_options0(&r).unwrap().report_rate_hz, Some(hz));
+            assert_eq!(decode_options0(&r).unwrap().report_rate_hz, hz);
         }
+        let mut r = real_211();
         r[0] = 0xD4;
         assert!(matches!(
             decode_options0(&r),
             Err(DecodeError::WrongCommand { .. })
         ));
+    }
+
+    #[test]
+    fn options0_ranges() {
+        let bad = |i: usize, v: u8, what: &'static str| {
+            let mut r = real_211();
+            r[i] = v;
+            assert_eq!(
+                decode_options0(&r),
+                Err(DecodeError::OutOfRange(what)),
+                "[{i}]={v}"
+            );
+        };
+        bad(9, 0x55, "tarama hızı");
+        bad(10, 51, "debounce");
+        bad(50, 0, "x/y hassasiyeti");
+        bad(50, 201, "x/y hassasiyeti");
+        bad(51, 0, "x/y hassasiyeti");
+        bad(51, 201, "x/y hassasiyeti");
+        bad(52, 11, "kaldırma mesafesi");
+        bad(53, 2, "açı yakalama");
+        bad(8, 8, "profil");
+        // Sınır değerleri geçerli.
+        let mut r = real_211();
+        r[8] = 7;
+        r[10] = 50;
+        r[50] = 200;
+        r[51] = 1;
+        r[52] = 10;
+        assert!(decode_options0(&r).is_ok());
     }
 }

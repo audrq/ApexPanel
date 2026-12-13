@@ -1,4 +1,4 @@
-//! apexprobe komutları: yalnızca okuma (GET) komutları gönderir.
+//! apexprobe komutları: okuma (GET) komutları ve `--yaz` ile korunan, doğrulamalı yazma komutları.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -9,13 +9,13 @@ use apex_hid::{
     list, list_vendor_inputs, DeviceInfo, DeviceKind, HidError, Transport, VendorInput,
 };
 use apex_proto::cmd::{
-    DONGLE_GET_STATUS, GET_BATTERY_CANDIDATES, MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1,
-    MOUSE_NO_ECHO, MOUSE_READ_COMMANDS, READ_COMMANDS, RELAY_STATUS,
+    DONGLE_GET_STATUS, GET_BATTERY_CANDIDATES, GET_PROFILE, MOUSE_GET_OPTIONPARAM0,
+    MOUSE_GET_OPTIONPARAM1, MOUSE_NO_ECHO, MOUSE_READ_COMMANDS, READ_COMMANDS, RELAY_STATUS,
 };
 use apex_proto::{
     apply_checksum, check, decode_dongle_status, decode_dpi, decode_input_report, decode_options0,
-    decode_relay_status, is_invalid_response, ChecksumAlgo, ChecksumPos, InputEvent, Packet,
-    SafetyMode,
+    decode_relay_status, is_invalid_response, rate_code, set_options0, set_options1, set_profile,
+    ChecksumAlgo, ChecksumPos, InputEvent, Options0Change, Options1Change, Packet, SafetyMode,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -180,10 +180,25 @@ pub enum Command {
     Listen(ListenArgs),
     /// Tüm okuma cevaplarını %APPDATA%\ApexPanel altına yedekle
     Backup(Common),
+    /// Ayarı değiştirmeden geri yaz (211 ya da 212) ve farkı doğrula; `--yaz` gerekir
+    WriteSame(WriteSameArgs),
+    /// DPI kademesini ve/ya da etkin kademeyi değiştir; `--yaz` gerekir
+    SetDpi(SetDpiArgs),
+    /// Tarama hızını değiştir; `--yaz` gerekir
+    SetRate(SetRateArgs),
+    /// Debounce süresini değiştir; `--yaz` gerekir
+    SetDebounce(SetDebounceArgs),
+    /// Etkin profili oku (133)
+    GetProfile,
+    /// Etkin profili değiştir; `--yaz` gerekir
+    SetProfile(SetProfileArgs),
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "apexprobe", about = "ApexPanel salt-okuma keşif aracı")]
+#[command(
+    name = "apexprobe",
+    about = "ApexPanel keşif aracı (okuma; yazma yalnızca --yaz ve yedekle)"
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -301,6 +316,12 @@ pub fn run() -> Result<(), ProbeError> {
         Command::Scan(a) => cmd_scan(&a),
         Command::Listen(a) => cmd_listen(&a),
         Command::Backup(a) => cmd_backup(&a),
+        Command::WriteSame(a) => cmd_write_same(&a),
+        Command::SetDpi(a) => cmd_set_dpi(&a),
+        Command::SetRate(a) => cmd_set_rate(&a),
+        Command::SetDebounce(a) => cmd_set_debounce(&a),
+        Command::GetProfile => cmd_get_profile(),
+        Command::SetProfile(a) => cmd_set_profile(&a),
     }
 }
 
@@ -709,6 +730,489 @@ fn cmd_listen(a: &ListenArgs) -> Result<(), ProbeError> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// Yazma komutları. Hepsi `--yaz` olmadan yalnızca GET okur ve kurulacak SET paketini basar;
+// `--yaz` ile de önce %APPDATA%\ApexPanel altında bir yedek aranır. Yalnızca alıcı + röle.
+// ---------------------------------------------------------------------------------------------
+
+/// Yazmadan sonra, geri okumadan önce beklenen süre.
+const WRITE_SETTLE: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Args)]
+pub struct WriteFlag {
+    /// Paketi gerçekten gönder (yoksa yalnızca kurulacak paket basılır)
+    #[arg(long)]
+    pub yaz: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct WriteSameArgs {
+    /// Okunacak ve değişiklik yapılmadan geri yazılacak ayar komutu: 211 ya da 212
+    #[arg(value_parser = parse_write_same_cmd)]
+    pub cmd: u8,
+    /// Profil (yalnızca 212; verilmezse etkin profil)
+    #[arg(long, value_parser = parse_profile)]
+    pub profile: Option<u8>,
+    #[command(flatten)]
+    pub flag: WriteFlag,
+}
+
+#[derive(Debug, Args)]
+pub struct SetDpiArgs {
+    /// Değiştirilecek kademe (0 tabanlı, mevcut kademelerden biri)
+    #[arg(long, requires = "value")]
+    pub stage: Option<usize>,
+    /// Kademenin yeni DPI değeri (50..=42000, 50'nin katı)
+    #[arg(long, requires = "stage")]
+    pub value: Option<u32>,
+    /// Etkin kademe (0 tabanlı)
+    #[arg(long, value_parser = parse_u8)]
+    pub active: Option<u8>,
+    /// Profil (0..=7; verilmezse etkin profil)
+    #[arg(long, value_parser = parse_profile)]
+    pub profile: Option<u8>,
+    #[command(flatten)]
+    pub flag: WriteFlag,
+}
+
+#[derive(Debug, Args)]
+pub struct SetRateArgs {
+    /// Tarama hızı (Hz): 125, 250, 500, 1000, 2000, 4000, 8000
+    pub hz: u32,
+    #[command(flatten)]
+    pub flag: WriteFlag,
+}
+
+#[derive(Debug, Args)]
+pub struct SetDebounceArgs {
+    /// Debounce (ms, 0..=50)
+    #[arg(value_parser = parse_u8)]
+    pub ms: u8,
+    #[command(flatten)]
+    pub flag: WriteFlag,
+}
+
+#[derive(Debug, Args)]
+pub struct SetProfileArgs {
+    /// Profil yuvası (0..=7)
+    #[arg(value_parser = parse_profile)]
+    pub slot: u8,
+    #[command(flatten)]
+    pub flag: WriteFlag,
+}
+
+fn parse_profile(s: &str) -> Result<u8, String> {
+    let n = parse_u8(s)?;
+    if n > 7 {
+        return Err(format!("profil 0..=7 olmalı: {n}"));
+    }
+    Ok(n)
+}
+
+fn parse_write_same_cmd(s: &str) -> Result<u8, String> {
+    match parse_u8(s)? {
+        c @ (MOUSE_GET_OPTIONPARAM0 | MOUSE_GET_OPTIONPARAM1) => Ok(c),
+        c => Err(format!("yalnızca 211 ya da 212 olabilir: {c}")),
+    }
+}
+
+fn err_text(e: impl std::fmt::Display) -> ProbeError {
+    ProbeError(e.to_string())
+}
+
+/// Kurulan SET paketi; `changed` false ise ayar zaten istenen değerde ve paket gönderilmez.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub packet: Packet,
+    pub changed: bool,
+}
+
+pub fn build_write_same(cmd: u8, reply: &[u8; 64]) -> Result<Plan, ProbeError> {
+    let packet = match cmd {
+        MOUSE_GET_OPTIONPARAM0 => {
+            decode_options0(reply).map_err(err_text)?;
+            set_options0(reply, &Options0Change::default()).map_err(err_text)?
+        }
+        MOUSE_GET_OPTIONPARAM1 => {
+            set_options1(reply, &Options1Change::default()).map_err(err_text)?
+        }
+        c => return Err(ProbeError(format!("write-same yalnızca 211/212: {c}"))),
+    };
+    // write-same bilerek değişiklikçi değildir: sınama amaçlı yine gönderilir.
+    Ok(Plan {
+        packet,
+        changed: true,
+    })
+}
+
+fn plan_options0(reply: &[u8; 64], ch: &Options0Change) -> Result<Plan, ProbeError> {
+    let packet = set_options0(reply, ch).map_err(err_text)?;
+    let changed = packet != set_options0(reply, &Options0Change::default()).map_err(err_text)?;
+    Ok(Plan { packet, changed })
+}
+
+pub fn build_set_rate(reply: &[u8; 64], hz: u32) -> Result<Plan, ProbeError> {
+    rate_code(hz).ok_or_else(|| {
+        ProbeError(format!(
+            "tarama hızı desteklenmiyor: {hz} (125, 250, 500, 1000, 2000, 4000, 8000)"
+        ))
+    })?;
+    plan_options0(
+        reply,
+        &Options0Change {
+            report_rate_hz: Some(hz),
+            ..Default::default()
+        },
+    )
+}
+
+pub fn build_set_debounce(reply: &[u8; 64], ms: u8) -> Result<Plan, ProbeError> {
+    if ms > 50 {
+        return Err(ProbeError(format!("debounce 0..=50 ms olmalı: {ms}")));
+    }
+    plan_options0(
+        reply,
+        &Options0Change {
+            debounce_ms: Some(ms),
+            ..Default::default()
+        },
+    )
+}
+
+/// 212 cevabından hedef kademe listesi ve etkin kademeyi hesaplar: (paket planı, kademeler, etkin).
+pub fn build_set_dpi(
+    reply: &[u8; 64],
+    stage: Option<(usize, u32)>,
+    active: Option<u8>,
+) -> Result<(Plan, Vec<u32>, u8), ProbeError> {
+    if stage.is_none() && active.is_none() {
+        return Err(ProbeError(
+            "--stage ile --value ya da --active verilmeli".into(),
+        ));
+    }
+    let cur = decode_dpi(reply).map_err(err_text)?;
+    let mut stages = cur.stages.clone();
+    if let Some((i, v)) = stage {
+        let slot = stages.get_mut(i).ok_or_else(|| {
+            ProbeError(format!(
+                "kademe {i} yok: mevcut kademe sayısı {} (0 tabanlı)",
+                cur.stages.len()
+            ))
+        })?;
+        *slot = v;
+    }
+    let want_active = active.unwrap_or(cur.active);
+    let packet = set_options1(
+        reply,
+        &Options1Change {
+            active_stage: active,
+            stages: stage.map(|_| stages.clone()),
+        },
+    )
+    .map_err(err_text)?;
+    let changed = stages != cur.stages || want_active != cur.active;
+    Ok((Plan { packet, changed }, stages, want_active))
+}
+
+pub fn build_set_profile(slot: u8, current: u8) -> Result<Plan, ProbeError> {
+    if slot > 7 {
+        return Err(ProbeError(format!("profil 0..=7 olmalı: {slot}")));
+    }
+    Ok(Plan {
+        packet: set_profile(slot).map_err(err_text)?,
+        changed: slot != current,
+    })
+}
+
+/// `[8..64]` farkı: "aynı" ya da fark eden baytlar.
+pub fn diff_report(before: &[u8; 64], after: &[u8; 64]) -> String {
+    let diffs: Vec<String> = (8..64)
+        .filter(|&i| before[i] != after[i])
+        .map(|i| format!("[{i}] {:02X} -> {:02X}", before[i], after[i]))
+        .collect();
+    if diffs.is_empty() {
+        "aynı".to_string()
+    } else {
+        format!("fark: {}", diffs.join(", "))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteAction {
+    /// Ayar zaten istenen değerde: paket gönderilmez.
+    NoChange,
+    /// `--yaz` yok: paket yalnızca basılır.
+    DryRun,
+    Send,
+}
+
+pub fn decide_write(yaz: bool, changed: bool) -> WriteAction {
+    if !changed {
+        WriteAction::NoChange
+    } else if !yaz {
+        WriteAction::DryRun
+    } else {
+        WriteAction::Send
+    }
+}
+
+/// `%APPDATA%\ApexPanel` klasörü.
+fn app_dir() -> Result<PathBuf, ProbeError> {
+    let appdata =
+        std::env::var("APPDATA").map_err(|_| ProbeError("APPDATA ortam değişkeni yok".into()))?;
+    Ok(PathBuf::from(appdata).join("ApexPanel"))
+}
+
+/// `backup-YYYYMMDD-HHMMSS.json` deseni (rakamlar tam 8 + 6 hane).
+fn is_backup_name(n: &str) -> bool {
+    let Some(mid) = n
+        .strip_prefix("backup-")
+        .and_then(|r| r.strip_suffix(".json"))
+    else {
+        return false;
+    };
+    let Some((d, t)) = mid.split_once('-') else {
+        return false;
+    };
+    d.len() == 8
+        && t.len() == 6
+        && d.bytes().all(|b| b.is_ascii_digit())
+        && t.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_valid_backup(e: &std::fs::DirEntry) -> bool {
+    let name = e.file_name();
+    if !is_backup_name(&name.to_string_lossy()) {
+        return false;
+    }
+    let path = e.path();
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return false;
+    }
+    std::fs::read(&path).is_ok_and(|b| serde_json::from_slice::<serde_json::Value>(&b).is_ok())
+}
+
+/// Klasörde geçerli bir yedek var mı? Ad `backup-YYYYMMDD-HHMMSS.json` desenine uymalı; dosya
+/// (klasör değil) olmalı, boş olmamalı ve JSON olarak çözülebilmeli.
+pub fn require_backup(dir: &std::path::Path) -> Result<(), ProbeError> {
+    let found = std::fs::read_dir(dir)
+        .is_ok_and(|rd| rd.filter_map(Result::ok).any(|e| is_valid_backup(&e)));
+    if found {
+        Ok(())
+    } else {
+        Err(ProbeError(format!(
+            "yedek yok: {} altında geçerli bir backup-YYYYMMDD-HHMMSS.json bulunamadı; önce \
+             `apexprobe backup` çalıştırın, yazma yapılmadı",
+            dir.display()
+        )))
+    }
+}
+
+/// Röle üzerinden okur ve cevabın geçerli olduğunu doğrular.
+fn read_mouse(t: &Transport, req: &Packet) -> Result<[u8; 64], ProbeError> {
+    let r = t.exchange_mouse(req, SafetyMode::ReadOnly)?;
+    if validity(req, &r) != "geçerli" {
+        return Err(ProbeError(format!(
+            "geçersiz cevap (bayat tampon ya da boş):\n{}",
+            hexdump(&r)
+        )));
+    }
+    Ok(r)
+}
+
+fn current_profile(t: &Transport) -> Result<u8, ProbeError> {
+    let r = read_mouse(t, &build_mouse_request(MOUSE_GET_OPTIONPARAM0, &[])?)?;
+    Ok(decode_options0(&r).map_err(err_text)?.profile)
+}
+
+/// SET'i `SafetyMode::Write` ile gönderir; ack'i ham basar. `NotReady` hata sayılmaz.
+fn send_set(t: &Transport, p: &Packet) -> Result<(), ProbeError> {
+    match t.exchange_mouse(p, SafetyMode::Write) {
+        Ok(r) => println!("ack:\n{}", hexdump(&r)),
+        Err(HidError::NotReady) => println!("ack yok (röle hazır olmadı)"),
+        Err(HidError::InvalidResponse { raw, .. }) => {
+            println!("ack (ham, komut yankısı yok):\n{}", hexdump(&*raw));
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+/// Ortak yazma akışı: (yedek denetimi) -> GET oku -> SET kur -> bas -> gönder -> bekle -> geri oku.
+/// `verify(önce, sonra)` false dönerse hata verir.
+fn do_write(
+    flag: &WriteFlag,
+    t: &Transport,
+    get_req: &Packet,
+    plan: impl Fn(&[u8; 64]) -> Result<Plan, ProbeError>,
+    verify: impl Fn(&[u8; 64], &[u8; 64]) -> bool,
+) -> Result<(), ProbeError> {
+    let before = read_mouse(t, get_req)?;
+    let plan = plan(&before)?;
+    println!("kurulacak paket:\n{}", hexdump(&plan.packet.0));
+    match decide_write(flag.yaz, plan.changed) {
+        WriteAction::NoChange => {
+            println!("değişiklik yok: paket gönderilmedi");
+            return Ok(());
+        }
+        WriteAction::DryRun => {
+            println!("--yaz yok: paket gönderilmedi");
+            return Ok(());
+        }
+        WriteAction::Send => {}
+    }
+    send_set(t, &plan.packet)?;
+    sleep(WRITE_SETTLE);
+    let after = read_mouse(t, get_req)?;
+    println!("geri okuma [8..64]: {}", diff_report(&before, &after));
+    if verify(&before, &after) {
+        println!("doğrulandı");
+        Ok(())
+    } else {
+        Err(ProbeError(
+            "DOĞRULANAMADI: geri okunan değer istenenle uyuşmuyor".into(),
+        ))
+    }
+}
+
+/// Yazma komutlarının ortak başlangıcı: `--yaz` varsa yedek denetimi, sonra alıcıyı aç.
+fn open_for_write(flag: &WriteFlag) -> Result<Transport, ProbeError> {
+    if flag.yaz {
+        require_backup(&app_dir()?)?;
+    }
+    let info = pick_device(DeviceArg::Dongle)?;
+    Ok(Transport::open(&info)?)
+}
+
+fn cmd_write_same(a: &WriteSameArgs) -> Result<(), ProbeError> {
+    if a.profile.is_some() && a.cmd != MOUSE_GET_OPTIONPARAM1 {
+        return Err(ProbeError("--profile yalnızca 212 için geçerli".into()));
+    }
+    let t = open_for_write(&a.flag)?;
+    let bytes: Vec<(usize, u8)> = if a.cmd == MOUSE_GET_OPTIONPARAM1 {
+        vec![(1, a.profile.map_or_else(|| current_profile(&t), Ok)?)]
+    } else {
+        Vec::new()
+    };
+    let get_req = build_mouse_request(a.cmd, &bytes)?;
+    let cmd = a.cmd;
+    do_write(
+        &a.flag,
+        &t,
+        &get_req,
+        |r| build_write_same(cmd, r),
+        |b, r| b[8..64] == r[8..64],
+    )
+}
+
+fn cmd_set_dpi(a: &SetDpiArgs) -> Result<(), ProbeError> {
+    let t = open_for_write(&a.flag)?;
+    let profile = a.profile.map_or_else(|| current_profile(&t), Ok)?;
+    let get_req = build_mouse_request(MOUSE_GET_OPTIONPARAM1, &[(1, profile)])?;
+    let stage = a.stage.zip(a.value);
+    let want: std::cell::RefCell<Option<(Vec<u32>, u8)>> = std::cell::RefCell::new(None);
+    do_write(
+        &a.flag,
+        &t,
+        &get_req,
+        |r| {
+            let (plan, stages, active) = build_set_dpi(r, stage, a.active)?;
+            *want.borrow_mut() = Some((stages, active));
+            Ok(plan)
+        },
+        |_, r| match (decode_dpi(r), want.borrow().as_ref()) {
+            (Ok(d), Some((s, act))) => d.stages == *s && d.active == *act,
+            _ => false,
+        },
+    )
+}
+
+fn cmd_set_rate(a: &SetRateArgs) -> Result<(), ProbeError> {
+    let code = rate_code(a.hz).ok_or_else(|| {
+        ProbeError(format!(
+            "tarama hızı desteklenmiyor: {} (125, 250, 500, 1000, 2000, 4000, 8000)",
+            a.hz
+        ))
+    })?;
+    let t = open_for_write(&a.flag)?;
+    let get_req = build_mouse_request(MOUSE_GET_OPTIONPARAM0, &[])?;
+    do_write(
+        &a.flag,
+        &t,
+        &get_req,
+        |r| build_set_rate(r, a.hz),
+        |_, r| decode_options0(r).is_ok_and(|o| o.rate_code == code),
+    )
+}
+
+fn cmd_set_debounce(a: &SetDebounceArgs) -> Result<(), ProbeError> {
+    let t = open_for_write(&a.flag)?;
+    let get_req = build_mouse_request(MOUSE_GET_OPTIONPARAM0, &[])?;
+    do_write(
+        &a.flag,
+        &t,
+        &get_req,
+        |r| build_set_debounce(r, a.ms),
+        |_, r| decode_options0(r).is_ok_and(|o| o.debounce_ms == a.ms),
+    )
+}
+
+/// 133 (GET_PROFILE) cevabı: yankılıysa `[1]`; yankısızsa ham cevabın `[1]`'i (doğrulanmamış).
+fn read_profile_133(t: &Transport) -> Result<(u8, [u8; 64]), ProbeError> {
+    let req = build_mouse_request(GET_PROFILE, &[])?;
+    match t.exchange_mouse(&req, SafetyMode::ReadOnly) {
+        Ok(r) => Ok((r[1], r)),
+        Err(HidError::InvalidResponse { raw, .. }) => Ok((raw[1], *raw)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn cmd_get_profile() -> Result<(), ProbeError> {
+    let info = pick_device(DeviceArg::Dongle)?;
+    let t = Transport::open(&info)?;
+    let (p, raw) = read_profile_133(&t)?;
+    println!("cevap:\n{}", hexdump(&raw));
+    println!("profil ([1]): {p}");
+    Ok(())
+}
+
+fn cmd_set_profile(a: &SetProfileArgs) -> Result<(), ProbeError> {
+    let t = open_for_write(&a.flag)?;
+    let current = current_profile(&t)?;
+    let plan = build_set_profile(a.slot, current)?;
+    println!("kurulacak paket:\n{}", hexdump(&plan.packet.0));
+    match decide_write(a.flag.yaz, plan.changed) {
+        WriteAction::NoChange => {
+            println!("değişiklik yok (profil zaten {current}): paket gönderilmedi");
+            return Ok(());
+        }
+        WriteAction::DryRun => {
+            println!("--yaz yok: paket gönderilmedi");
+            return Ok(());
+        }
+        WriteAction::Send => {}
+    }
+    send_set(&t, &plan.packet)?;
+    sleep(WRITE_SETTLE);
+    let (p133, _) = read_profile_133(&t)?;
+    let p211 = current_profile(&t)?;
+    println!("geri okuma: 133 [1] = {p133}, 211 [8] = {p211}");
+    if p133 != a.slot {
+        println!("uyarı: 133 [1] istenen profille uyuşmuyor (133 cevap biçimi doğrulanmamış)");
+    }
+    if p211 == a.slot {
+        println!("doğrulandı");
+        Ok(())
+    } else {
+        Err(ProbeError(
+            "DOĞRULANAMADI: 211 [8] istenen profile geçmedi".into(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -905,5 +1409,191 @@ mod tests {
         assert_eq!(lines.len(), 4);
         assert!(lines[1].starts_with("10: AB AB"));
         assert!(lines[3].starts_with("30:"));
+    }
+
+    fn reply_211() -> [u8; 64] {
+        let mut r = [0u8; 64];
+        r[..12].copy_from_slice(&[0xD3, 0, 0, 0, 0, 0, 0, 0x2C, 0x00, 0x82, 0x04, 0x00]);
+        r[12] = 0x04;
+        r[14] = 0x0C;
+        r[15] = 1;
+        r[16] = 1;
+        r[40] = 0x14;
+        r[44..46].copy_from_slice(&[0x2C, 0x01]);
+        r[50] = 100;
+        r[51] = 100;
+        r[53] = 1;
+        r
+    }
+
+    fn reply_212() -> [u8; 64] {
+        let mut r = [0u8; 64];
+        r[..8].copy_from_slice(&[0xD4, 0, 1, 8, 0, 0, 0, 0x2B]);
+        for (i, v) in [400u16, 800, 1200, 1600, 2400, 3200].iter().enumerate() {
+            r[8 + 2 * i..10 + 2 * i].copy_from_slice(&v.to_le_bytes());
+            r[24 + 2 * i..26 + 2 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        r[40..64].fill(0x55);
+        r
+    }
+
+    #[test]
+    fn write_commands_parse_and_yaz_defaults_off() {
+        let c = Cli::try_parse_from(["apexprobe", "write-same", "212", "--profile", "1"]).unwrap();
+        let Command::WriteSame(a) = c.command else {
+            panic!()
+        };
+        assert_eq!((a.cmd, a.profile, a.flag.yaz), (212, Some(1), false));
+        assert!(Cli::try_parse_from(["apexprobe", "write-same", "133"]).is_err());
+        let c = Cli::try_parse_from([
+            "apexprobe",
+            "set-dpi",
+            "--stage",
+            "1",
+            "--value",
+            "1000",
+            "--yaz",
+        ])
+        .unwrap();
+        let Command::SetDpi(a) = c.command else {
+            panic!()
+        };
+        assert_eq!((a.stage, a.value, a.flag.yaz), (Some(1), Some(1000), true));
+        assert!(Cli::try_parse_from(["apexprobe", "set-dpi", "--stage", "1"]).is_err());
+        let c = Cli::try_parse_from(["apexprobe", "set-rate", "1000"]).unwrap();
+        let Command::SetRate(a) = c.command else {
+            panic!()
+        };
+        assert!(!a.flag.yaz);
+        assert!(matches!(
+            Cli::try_parse_from(["apexprobe", "get-profile"])
+                .unwrap()
+                .command,
+            Command::GetProfile
+        ));
+    }
+
+    #[test]
+    fn decide_write_never_sends_without_yaz() {
+        assert_eq!(decide_write(false, true), WriteAction::DryRun);
+        assert_eq!(decide_write(true, true), WriteAction::Send);
+        assert_eq!(decide_write(true, false), WriteAction::NoChange);
+        assert_eq!(decide_write(false, false), WriteAction::NoChange);
+    }
+
+    #[test]
+    fn backup_required_for_writes() {
+        let dir = std::env::temp_dir().join(format!("apexprobe-yedek-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Klasör yok.
+        assert!(require_backup(&dir).unwrap_err().0.contains("yedek yok"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), "x").unwrap();
+        std::fs::write(dir.join("backup-20261213-101010.txt"), "{}").unwrap();
+        // Desene uymayan ad.
+        std::fs::write(dir.join("backup-x.json"), "{}").unwrap();
+        std::fs::write(dir.join("backup-2026121-101010.json"), "{}").unwrap();
+        // Klasör (adı desene uyuyor).
+        std::fs::create_dir(dir.join("backup-20261213-101011.json")).unwrap();
+        // Boş dosya ve bozuk JSON.
+        std::fs::write(dir.join("backup-20261213-101012.json"), "").unwrap();
+        std::fs::write(dir.join("backup-20261213-101013.json"), "{bozuk").unwrap();
+        assert!(require_backup(&dir).is_err());
+        std::fs::write(dir.join("backup-20261213-101014.json"), "{}").unwrap();
+        assert!(require_backup(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_args_limited_to_0_7() {
+        assert!(Cli::try_parse_from(["apexprobe", "set-profile", "8"]).is_err());
+        assert!(Cli::try_parse_from(["apexprobe", "set-profile", "7"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["apexprobe", "set-dpi", "--active", "0", "--profile", "8"])
+                .is_err()
+        );
+        assert!(Cli::try_parse_from(["apexprobe", "write-same", "212", "--profile", "9"]).is_err());
+    }
+
+    #[test]
+    fn write_same_builds_unchanged_packets() {
+        let r = reply_211();
+        let p = build_write_same(211, &r).unwrap().packet;
+        assert_eq!(p, set_options0(&r, &Options0Change::default()).unwrap());
+        assert_eq!(p.0[0], 83);
+        let r = reply_212();
+        let p = build_write_same(212, &r).unwrap().packet;
+        assert_eq!(p.0[0], 84);
+        assert_eq!(p.0[8..64], r[8..64]);
+        assert!(build_write_same(133, &r).is_err());
+    }
+
+    #[test]
+    fn set_rate_and_debounce_plans() {
+        let r = reply_211();
+        let plan = build_set_rate(&r, 1000).unwrap();
+        assert!(plan.changed);
+        assert_eq!((plan.packet.0[0], plan.packet.0[9]), (83, 1));
+        // Mevcut hız (4000 Hz) tekrar istenirse gönderilmez.
+        assert!(!build_set_rate(&r, 4000).unwrap().changed);
+        assert!(build_set_rate(&r, 3000)
+            .unwrap_err()
+            .0
+            .contains("desteklenmiyor"));
+        let plan = build_set_debounce(&r, 8).unwrap();
+        assert!(plan.changed);
+        assert_eq!(plan.packet.0[10], 8);
+        assert!(!build_set_debounce(&r, 4).unwrap().changed);
+        assert!(build_set_debounce(&r, 51).is_err());
+        // Bozuk dayanak cevap (aralık dışı hız kodu) yazmaya izin vermez.
+        let mut bad = reply_211();
+        bad[9] = 0x55;
+        assert!(build_set_rate(&bad, 1000).is_err());
+    }
+
+    #[test]
+    fn set_dpi_plan() {
+        let r = reply_212();
+        let (plan, stages, active) = build_set_dpi(&r, Some((1, 1000)), None).unwrap();
+        assert!(plan.changed);
+        assert_eq!(stages, vec![400, 1000, 1200, 1600, 2400, 3200]);
+        assert_eq!(active, 1);
+        assert_eq!(plan.packet.0[10..12], 1000u16.to_le_bytes());
+        assert_eq!(plan.packet.0[26..28], 1000u16.to_le_bytes());
+        let (plan, _, active) = build_set_dpi(&r, None, Some(3)).unwrap();
+        assert!(plan.changed && active == 3 && plan.packet.0[2] == 3);
+        // Aynı değer: gönderilmez.
+        let (plan, _, _) = build_set_dpi(&r, Some((0, 400)), Some(1)).unwrap();
+        assert!(!plan.changed);
+        assert!(build_set_dpi(&r, Some((6, 400)), None)
+            .unwrap_err()
+            .0
+            .contains("kademe 6 yok"));
+        assert!(build_set_dpi(&r, Some((0, 42050)), None).is_err());
+        assert!(build_set_dpi(&r, None, Some(6)).is_err());
+        assert!(build_set_dpi(&r, None, None).is_err());
+    }
+
+    #[test]
+    fn set_profile_plan() {
+        let p = build_set_profile(1, 0).unwrap();
+        assert!(p.changed);
+        assert_eq!((p.packet.0[0], p.packet.0[1]), (5, 1));
+        assert!(!build_set_profile(1, 1).unwrap().changed);
+        assert!(build_set_profile(8, 0).is_err());
+    }
+
+    #[test]
+    fn diff_report_text() {
+        let a = reply_211();
+        assert_eq!(diff_report(&a, &a), "aynı");
+        let mut b = a;
+        b[9] = 0x01;
+        b[10] = 0x08;
+        assert_eq!(diff_report(&a, &b), "fark: [9] 82 -> 01, [10] 04 -> 08");
+        // [0..8] farkı (komut yankısı/sağlama) raporlanmaz.
+        let mut c = a;
+        c[7] = 0;
+        assert_eq!(diff_report(&a, &c), "aynı");
     }
 }
