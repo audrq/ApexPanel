@@ -132,6 +132,7 @@ mod tests {
 
     #[test]
     fn classify_rejects_others() {
+        assert_eq!(classify(0x3151, 0x5007, 0xFEFF, 2), None);
         assert_eq!(classify(0x3151, 0x5007, 0x0001, 2), None);
         assert_eq!(classify(0x3151, 0x5007, 0xFF00, 1), None);
         assert_eq!(classify(0x258A, 0x0049, 0xFF00, 2), None);

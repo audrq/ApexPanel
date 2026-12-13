@@ -7,46 +7,68 @@ pub fn is_original_driver_name(name: &str) -> bool {
     lower.starts_with("ajazz driver") || lower == "iot_driver.exe"
 }
 
-/// Orijinal sürücü süreçlerinden biri çalışıyor mu?
-#[cfg(windows)]
+/// Sürücü süreçlerinden biri çalışıyor mu?
 pub fn original_driver_running() -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    any_process(is_original_driver_name)
+}
+
+/// ToolHelp32 tutamacı; düşünce kapanır.
+#[cfg(windows)]
+struct Snapshot(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        // SAFETY: tutamaç geçerli ve yalnızca burada bir kez kapatılıyor.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// Çalışan süreçlerden (exe adı) biri `pred`i sağlıyor mu?
+///
+/// Güvenli taraf: süreç listesi alınamazsa (anlık görüntü ya da ilk kayıt başarısız)
+/// `true` döner, yani "çalışıyor" sayılır ve aygıt açılmaz.
+#[cfg(windows)]
+pub fn any_process(pred: impl Fn(&str) -> bool) -> bool {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
 
-    // SAFETY: Win32 çağrıları; yapı sıfırlanıp dwSize ayarlanıyor, tutamaç her yolda kapatılıyor.
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            // Süreçler listelenemiyorsa güvenli tarafta kal: çalışıyor say.
+    // SAFETY: parametresiz değerli Win32 çağrısı.
+    let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if handle == INVALID_HANDLE_VALUE {
+        return true;
+    }
+    let snap = Snapshot(handle);
+    // SAFETY: PROCESSENTRY32W düz veri yapısı; sıfır geçerli bir başlangıç değeridir.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: snap geçerli tutamaç, entry dwSize ayarlı ve yazılabilir.
+    if unsafe { Process32FirstW(snap.0, &mut entry) } == 0 {
+        return true;
+    }
+    loop {
+        let len = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        if pred(&String::from_utf16_lossy(&entry.szExeFile[..len])) {
             return true;
         }
-        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = false;
-        let mut ok = Process32FirstW(snap, &mut entry);
-        while ok != 0 {
-            let len = entry
-                .szExeFile
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            if is_original_driver_name(&name) {
-                found = true;
-                break;
-            }
-            ok = Process32NextW(snap, &mut entry);
+        // SAFETY: yukarıdakiyle aynı.
+        if unsafe { Process32NextW(snap.0, &mut entry) } == 0 {
+            return false;
         }
-        CloseHandle(snap);
-        found
     }
 }
 
 #[cfg(not(windows))]
-pub fn original_driver_running() -> bool {
+pub fn any_process(_pred: impl Fn(&str) -> bool) -> bool {
     false
 }
 
@@ -69,5 +91,15 @@ mod tests {
         assert!(!is_original_driver_name("my_iot_driver.exe"));
         assert!(!is_original_driver_name("iot_driver.exe.bak"));
         assert!(!is_original_driver_name(""));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn any_process_finds_current_exe() {
+        let exe = std::env::current_exe().unwrap();
+        let me = exe.file_name().unwrap().to_string_lossy().to_lowercase();
+        assert!(any_process(|n| n.to_lowercase() == me));
+        // Liste gerçekten okunuyor: hiçbir şeyle eşleşmeyen süzgeç false vermeli.
+        assert!(!any_process(|_| false));
     }
 }

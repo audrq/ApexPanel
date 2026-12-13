@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-/// Bir alışverişin (gönder + bekle + oku) toplam üst sınırı.
+/// Aygıt G/Ç'si için tanınan süre. Çağıran, istenen `delay` üstüne bunu bekler
+/// (toplam bütçe `delay + EXCHANGE_TIMEOUT`); böylece 500 ms'lik bir gecikme tek başına
+/// zaman aşımı üretmez.
 pub const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
@@ -61,23 +63,33 @@ struct HidIo(Mutex<hidapi::HidDevice>);
 
 impl FeatureIo for HidIo {
     fn send(&self, report: &[u8]) -> Result<(), HidError> {
-        self.0.lock().unwrap().send_feature_report(report)?;
+        lock_dev(&self.0)?.send_feature_report(report)?;
         Ok(())
     }
     fn recv(&self, buf: &mut [u8]) -> Result<usize, HidError> {
-        Ok(self.0.lock().unwrap().get_feature_report(buf)?)
+        Ok(lock_dev(&self.0)?.get_feature_report(buf)?)
     }
+}
+
+fn lock_dev(
+    m: &Mutex<hidapi::HidDevice>,
+) -> Result<std::sync::MutexGuard<'_, hidapi::HidDevice>, HidError> {
+    m.lock()
+        .map_err(|_| HidError::Hid("aygıt kilidi bozuldu".into()))
 }
 
 /// Salt-okuma feature report taşıyıcısı.
 ///
 /// hidapi çağrıları Windows'ta zaman aşımsız bloke olabilir; bu yüzden her alışveriş
-/// bir işçi iş parçacığında koşar ve çağıran en çok `EXCHANGE_TIMEOUT` bekler. Zaman
-/// aşımında işçi sızdırılabilir (takılı kalan çağrı sonlandırılamaz) ve taşıyıcı
+/// bir işçi iş parçacığında koşar ve çağıran en çok `delay + EXCHANGE_TIMEOUT` bekler.
+/// Alışverişler birbirine karışmaz: tek bir kilit gönder, bekle, oku boyunca tutulur.
+/// Zaman aşımında işçi sızdırılabilir (takılı kalan çağrı sonlandırılamaz) ve taşıyıcı
 /// bozulmuş sayılır: sonraki çağrılar aygıta dokunmadan hemen `Timeout` döner.
 pub struct Transport {
     io: Arc<dyn FeatureIo>,
-    poisoned: AtomicBool,
+    /// Alışverişleri sıraya dizer (komut/cevap iç içe geçmesin).
+    lock: Mutex<()>,
+    poisoned: Arc<AtomicBool>,
 }
 
 impl Transport {
@@ -97,7 +109,8 @@ impl Transport {
     pub fn with_io(io: Arc<dyn FeatureIo>) -> Transport {
         Transport {
             io,
-            poisoned: AtomicBool::new(false),
+            lock: Mutex::new(()),
+            poisoned: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -110,18 +123,28 @@ impl Transport {
         delay: Duration,
     ) -> Result<[u8; 64], HidError> {
         check(p.cmd(), mode)?;
+        // Kilit, başka bir çağıranın zaman aşımı bayrağını görebilmemiz için bayraktan önce alınır.
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.poisoned.load(Ordering::SeqCst) {
             return Err(HidError::Timeout);
         }
         let report = p.to_report();
         let io = Arc::clone(&self.io);
+        let poisoned = Arc::clone(&self.poisoned);
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("apex-hid-exchange".into())
             .spawn(move || {
                 let r = (|| {
                     io.send(&report)?;
+                    // Çağıran vazgeçtiyse aygıttan cevap okumaya kalkma.
+                    if poisoned.load(Ordering::SeqCst) {
+                        return Err(HidError::Timeout);
+                    }
                     std::thread::sleep(delay);
+                    if poisoned.load(Ordering::SeqCst) {
+                        return Err(HidError::Timeout);
+                    }
                     let mut buf = [0u8; 65];
                     let n = io.recv(&mut buf)?;
                     if n < 65 {
@@ -134,12 +157,15 @@ impl Transport {
                 let _ = tx.send(r);
             })
             .map_err(|e| HidError::Hid(e.to_string()))?;
-        match rx.recv_timeout(EXCHANGE_TIMEOUT) {
+        match rx.recv_timeout(delay + EXCHANGE_TIMEOUT) {
             Ok(r) => r,
-            Err(_) => {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.poisoned.store(true, Ordering::SeqCst);
                 Err(HidError::Timeout)
             }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(HidError::Hid(
+                "işçi iş parçacığı beklenmedik biçimde sonlandı".into(),
+            )),
         }
     }
 }
@@ -148,15 +174,17 @@ impl Transport {
 mod tests {
     use super::*;
     use apex_proto::{Packet, SafetyError, SafetyMode};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
 
     #[derive(Default)]
     struct Fake {
         sends: AtomicUsize,
         recvs: AtomicUsize,
-        sleep: Duration,
+        send_sleep: Duration,
+        recv_sleep: Duration,
+        short: AtomicBool,
+        panic_recv: bool,
     }
 
     impl FeatureIo for Fake {
@@ -164,27 +192,34 @@ mod tests {
             self.sends.fetch_add(1, Ordering::SeqCst);
             assert_eq!(b.len(), 65);
             assert_eq!(b[0], 0);
+            assert_eq!(&b[1..], &Packet::new(0x8F).0[..]);
+            std::thread::sleep(self.send_sleep);
             Ok(())
         }
         fn recv(&self, b: &mut [u8]) -> Result<usize, HidError> {
             self.recvs.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(self.sleep);
+            assert!(!self.panic_recv, "sahte işçi çöktü");
+            std::thread::sleep(self.recv_sleep);
             b[0] = 0;
             for (i, x) in b.iter_mut().enumerate().skip(1) {
                 *x = i as u8;
             }
-            Ok(b.len())
+            Ok(if self.short.load(Ordering::SeqCst) {
+                10
+            } else {
+                b.len()
+            })
         }
     }
 
-    fn transport(fake: Arc<Fake>) -> Transport {
-        Transport::with_io(fake)
+    fn get() -> Packet {
+        Packet::new(0x8F)
     }
 
     #[test]
     fn blocked_and_set_commands_never_touch_io() {
         let fake = Arc::new(Fake::default());
-        let t = transport(fake.clone());
+        let t = Transport::with_io(fake.clone());
         let r = t.exchange(&Packet::new(44), SafetyMode::ReadOnly, Duration::ZERO);
         assert!(matches!(
             r,
@@ -202,13 +237,9 @@ mod tests {
     #[test]
     fn valid_get_returns_payload_without_report_id() {
         let fake = Arc::new(Fake::default());
-        let t = transport(fake.clone());
+        let t = Transport::with_io(fake.clone());
         let out = t
-            .exchange(
-                &Packet::new(0x8F),
-                SafetyMode::ReadOnly,
-                Duration::from_millis(1),
-            )
+            .exchange(&get(), SafetyMode::ReadOnly, Duration::from_millis(1))
             .unwrap();
         assert_eq!(out.len(), 64);
         assert_eq!(out[0], 1);
@@ -218,21 +249,65 @@ mod tests {
     }
 
     #[test]
+    fn delay_is_not_part_of_io_budget() {
+        let t = Transport::with_io(Arc::new(Fake::default()));
+        let r = t.exchange(&get(), SafetyMode::ReadOnly, Duration::from_millis(1100));
+        assert!(r.is_ok());
+    }
+
+    #[test]
     fn slow_device_times_out_and_poisons_transport() {
         let fake = Arc::new(Fake {
-            sleep: Duration::from_millis(1500),
+            recv_sleep: Duration::from_millis(1500),
             ..Default::default()
         });
-        let t = transport(fake.clone());
+        let t = Transport::with_io(fake.clone());
         let start = Instant::now();
-        let r = t.exchange(&Packet::new(0x8F), SafetyMode::ReadOnly, Duration::ZERO);
+        let r = t.exchange(&get(), SafetyMode::ReadOnly, Duration::ZERO);
         assert!(matches!(r, Err(HidError::Timeout)));
         assert!(start.elapsed() < Duration::from_millis(1300));
         // Sonraki çağrı hemen başarısız olmalı, aygıta dokunmamalı.
         let start = Instant::now();
-        let r = t.exchange(&Packet::new(0x8F), SafetyMode::ReadOnly, Duration::ZERO);
+        let r = t.exchange(&get(), SafetyMode::ReadOnly, Duration::ZERO);
         assert!(matches!(r, Err(HidError::Timeout)));
         assert!(start.elapsed() < Duration::from_millis(50));
         assert_eq!(fake.sends.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn worker_skips_recv_after_caller_gave_up() {
+        let fake = Arc::new(Fake {
+            send_sleep: Duration::from_millis(1200),
+            ..Default::default()
+        });
+        let t = Transport::with_io(fake.clone());
+        let r = t.exchange(&get(), SafetyMode::ReadOnly, Duration::ZERO);
+        assert!(matches!(r, Err(HidError::Timeout)));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(fake.recvs.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn short_response_is_hid_error_and_does_not_poison() {
+        let fake = Arc::new(Fake::default());
+        fake.short.store(true, Ordering::SeqCst);
+        let t = Transport::with_io(fake.clone());
+        let r = t.exchange(&get(), SafetyMode::ReadOnly, Duration::ZERO);
+        assert!(matches!(r, Err(HidError::Hid(_))));
+        fake.short.store(false, Ordering::SeqCst);
+        assert!(t
+            .exchange(&get(), SafetyMode::ReadOnly, Duration::ZERO)
+            .is_ok());
+    }
+
+    #[test]
+    fn panicking_worker_is_hid_error_not_timeout() {
+        let fake = Arc::new(Fake {
+            panic_recv: true,
+            ..Default::default()
+        });
+        let t = Transport::with_io(fake);
+        let r = t.exchange(&get(), SafetyMode::ReadOnly, Duration::ZERO);
+        assert!(matches!(r, Err(HidError::Hid(_))));
     }
 }
