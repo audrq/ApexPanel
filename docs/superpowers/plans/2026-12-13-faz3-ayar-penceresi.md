@@ -45,10 +45,10 @@
 |---|---|---|---|
 | 1 Slint iskeleti + bellek ölçümü | K2 | kidemli-muhendis | 2 ile paralel |
 | 2 Keşif aracı yedek denetimi | K3 | muhendis | 1 ile paralel |
-| 3 Boru istemcisi + köprü | K3 | muhendis | 1'den sonra; 4 ile paralel |
+| 3 Boru istemcisi + köprü | K3 | muhendis | 1'den sonra; 5 ile paralel |
 | 4 Tepsiden açma + `last_error` | K3 | muhendis | 3 ile paralel |
-| 5 Tuş matrisi protokolü (okuma, keşif, yazma) | K1 | kidemli-muhendis (5 saatlik kota %60'ı geçtiği için opus yerine), inceleme `agy gemini-4-neon-xhigh` | 3/4 bittikten sonra |
-| 6 Fare sayfası | K2 | kidemli-muhendis | 5 ile paralel (farklı dosyalar) |
+| 5 Tuş matrisi protokolü (okuma, keşif, yazma) | K1 | kidemli-muhendis (5 saatlik kota %60'ı geçtiği için opus yerine), inceleme `agy gemini-4-neon-xhigh` | 3 ile paralel |
+| 6 Fare sayfası + uyku süresi | K2 | kidemli-muhendis | 5'ten sonra (config.rs/mouse.rs ortak) |
 | 7 Profiller ve oyun bağları sayfası | K2 | kidemli-muhendis | 6'dan sonra |
 | 8 Pil/gösterge + yedek sayfası | K3 | muhendis | 7'den sonra |
 | 9 Tuşlar sayfası | K2 | kidemli-muhendis | 5 ve 8'den sonra |
@@ -113,21 +113,51 @@
 - [ ] Tepsi: `WM_LBUTTONUP` (sol tık) ve menüdeki "Ayarlar…" pencereyi açar; sağ tık menüsü değişmeden kalır.
 - [ ] Testler, clippy. Commit: `feat(app): tepsiden ayar penceresini açma, durumda son hata`.
 
+### Fare ayar seçenekleri bulguları (orijinal JS, 2026-12-13)
+
+- Debounce kaydırıcısı 2–10 ms, adım 1 (`_l.deBounceUiMin:2`, üst 10); 83 `[10]`'a doğrudan yazılır.
+- Kaldırma mesafesi üç seçenek: 0 Düşük, 1 Orta (varsayılan), 2 Yüksek (`Silentheight3`); 83 `[52]`.
+- Açı yakalama 83 `[53]` 0/1. "Dalgalanma düzeltmesi" (smooth) 83 `[12]` bit 2.
+- Uyku: farede saniye girilir; 2.4G `[44..46]` u16 LE (0–3600 s, 0 = uyumaz), Bluetooth `[40..42]`; derin uyku alanları 0. v1'de yalnızca 2.4G uyku süresi sunulur.
+- Tarama hızı: kablolu 125–1000 Hz, 2.4G 125–8000 Hz.
+- XY hassasiyeti bu farede arayüzde gizli (`banXY`); sunulmaz.
+
+### Tuş matrisi bulguları (orijinal JS, 2026-12-13; cihazda doğrulanacak)
+
+- 208 GET: `[0]=0xD0`, `[1]` yuva; tek istek, cevap 64 bayt = 16 × 4 baytlık giriş, yankısız.
+- Varsayılan matris (`sra`): 0 `01 00 F0 00` sol, 1 `01 00 F1 00` sağ, 2 `01 00 F2 00` orta, 3 `01 00 F4 00` ileri, 4 `01 00 F3 00` geri, 5 `14 00 00 00` DPI döngüsü (DPI tuşu), 6–11 boş, 12 `01 00 F9 01`, 13 `01 00 F9 FF`, 14 `01 00 F5 01`, 15 `01 00 F5 FF` (tekerlek girişleri; arayüzde gösterilmez, yazılmaz).
+- 80 SET: `[1]` yuva, `[2]` giriş indeksi, `[8..12]` 4 baytlık kod; bir pakette bir tuş. BIT7, röle.
+- Kodlar: `[0,0,0,0]` devre dışı; `[1,0,F0..F4,0]` fare tuşları (sol, sağ, orta, geri F3, ileri F4); `[1,0,F5,01]` / `[1,0,F5,FF]` tekerlek yukarı/aşağı; `[20,0,n,0]` DPI: 0 döngü, 1 artır, 2 azalt, 4 geçici (sniper); `[0,mod,k1,k2]` klavye: mod bir değiştiricinin HID kodu (0 yok, 224 Ctrl, 225 Shift, 226 Alt, 227 Win), k1/k2 HID kullanım kodları (ör. Win+E = `[0,0,227,8]`); `[3,lo,hi,0]` tüketici (medya) kodu u16 LE: önceki 182, sonraki 181, durdur 183, oynat/duraklat 205, sessiz 226, ses− 234, ses+ 233, hesap makinesi 0x192, posta 0x18A, bilgisayarım 0x194, ara 0x221, giriş 0x223, geri 0x224, yenile 0x227, parlaklık− 112, parlaklık+ 111.
+- Kapsam dışı: makro `[9,..]`, ateşleme `[11,..]`, yerleşik profil işlevleri `[8,..]` (programın profilleriyle çakışır), Fn katmanı (209 `FF FF`: bu farede yok).
+
 ### Görev 5: Tuş matrisi protokolü (K1)
 
-(Araştırma sonucuna göre aşağıda doldurulur: bkz. "Tuş matrisi bulguları".)
+**Dosyalar:** Oluştur `crates/apex-proto/src/keys.rs`, `crates/apexpanel/src/device/keys.rs`. Değiştir `apex-proto/src/{lib.rs,safety.rs}` (80'i `WRITE_ALLOWED`'a ekle), `apexpanel/src/config.rs` (`Profile.keys`), `device/{mod.rs,mouse.rs,backup.rs}`, `ipc.rs`, `hub.rs` (yalnızca `on_pipe`), `tools/apexprobe/src/cmds.rs` (keşif alt komutları), `docs/protocol.md`.
+
+**Arayüzler:**
+- Üretir (`apex_proto::keys`): `pub enum KeyAction { Disabled, Mouse(MouseButton), WheelUp, WheelDown, Dpi(DpiFn), Key { modifier: u8, key: u8, key2: u8 }, Consumer(u16), Raw([u8; 4]) }`; `MouseButton { Left, Right, Middle, Back, Forward }`; `DpiFn { Loop, Up, Down, Sniper }`; `impl KeyAction { pub fn from_bytes(b: [u8; 4]) -> KeyAction; pub fn to_bytes(&self) -> [u8; 4] }` (gidiş-dönüş kayıpsız; tanınmayan → `Raw`); `pub const USER_KEYS: usize = 6` (indeks 0–5); `pub fn build_get_keymatrix(slot: u8) -> Packet`, `pub fn build_set_key(slot: u8, index: u8, code: [u8; 4]) -> Result<Packet, ProtoError>` (indeks < 16).
+- `config::Profile.keys: Vec<String>` — `#[serde(default)]`, boş = tuşlara dokunma; doluysa tam 6 eleman, her biri `"01 00 F0 00"` biçiminde hex. `sanitize`: hatalı uzunluk/hex → alan boşaltılır ve uyarı; sol tık (`01 00 F0 00`) hiçbir girişte yoksa alan boşaltılır ve uyarı ("Sol tık atanmamış; tuş atamaları uygulanmadı").
+- `ipc::PipeRequest::ReadKeys` → cevap `{"keys": ["01 00 F0 00", …]}` (etkin yuvanın 16 girişinin ilk 6'sı).
+- Aygıt: profil uygulanırken `keys` doluysa önce 208 okunur, yalnızca farklı girişler 80 ile yazılır, sonra 208 yeniden okunup her giriş doğrulanır (uyuşmazsa `MouseError` → `AppEvent::Error`). Yedekten geri yükleme 208 kaydındaki ilk 6 girişi de geri yazar.
+
+- [ ] **Keşif (önce, yalnızca okuma):** `apexprobe keys [--yuva N]` → 208'i yuva 0 ve 1 için oku, 16 girişi çözülmüş adlarla bas. Gerçek cihazda çalıştır, `docs/captures/keymatrix.txt`'ye kaydet. Orijinal sürücü kapalı olmalı.
+- [ ] **Keşif (yazma, `--yaz` ve geçerli yedek şart):** `apexprobe set-key --yuva 0 --indeks 3 --kod "01 00 F4 00"` (değişikliksiz geri yazma) → geri oku; sonra indeks 3'e `01 00 F3 00` yaz, geri oku, eski değere geri yaz, geri oku. Sonuç `docs/captures/keymatrix.txt`'ye. 80 `[1]`'in yok sayılıp etkin yuvaya mı yazıldığı (84 gibi) da denenir. Beklenmeyen bir sonuçta dur ve raporla.
+- [ ] Testler (`apex-proto`): `keyaction_roundtrip_all_variants`, `default_matrix_decodes_to_expected_names`, `unknown_code_is_raw`, `set_key_packet_layout` (`[0]=0x50`, `[1]` yuva, `[2]` indeks, `[7]` BIT7, `[8..12]` kod), `set_key_index_out_of_range`, `keymatrix_write_allowed_and_blocklist_untouched`.
+- [ ] Testler (`apexpanel`): `keys_sanitize_rejects_bad_hex_and_length`, `left_click_must_remain`, `apply_keys_writes_only_changed_entries`, `apply_keys_verifies_by_readback` (sahte fare yazmayı yok sayınca hata), `restore_backup_restores_keys`, `read_keys_pipe_shape`.
+- [ ] `docs/protocol.md`: tuş matrisi bölümü (doğrulanan/doğrulanmayan etiketleriyle).
+- [ ] Testler, clippy. Commit: `feat(proto,app): tuş matrisi okuma ve doğrulamalı yazma`.
 
 ### Görev 6: Fare sayfası (K2)
 
-**Dosyalar:** `ui/pages/mouse.slint`, `src/ui/mod.rs`, `src/ui/model.rs`.
+**Dosyalar:** `ui/pages/mouse.slint`, `src/ui/mod.rs`, `src/ui/model.rs`; uyku için `config.rs` (`Profile.sleep_s: Option<u16>`, `None` = dokunma, 0–3600), `device/mouse.rs` (`Want`/`diff0`: 83 `[44..46]`, geri okumayla).
 
 **Arayüzler:**
 - Tüketir: `Bridge` (Görev 3), `Config`/`Profile` (`config.rs`).
 - Üretir (`model.rs`): `pub struct EditState { pub cfg: Config, pub selected: String, pub dirty: bool }`; `pub fn add_stage(p: &mut Profile) -> Result<(), String>` (en fazla 8, yeni değer son kademe + 400 kırpılmış), `pub fn remove_stage(p: &mut Profile, i: usize) -> Result<(), String>` (en az 1; `active_stage` geçerli kalır), `pub fn set_stage(p: &mut Profile, i: usize, dpi: u32)` (50'ye yuvarla, 50..=42000).
 
-- [ ] Sayfa: düzenlenen profil seçici; DPI kademeleri (her kademe kaydırıcı + sayı kutusu, ekle/sil, etkin kademe seçimi); tarama hızı (açılır liste, Hz); debounce (ms); kaldırma mesafesi; açı yakalama (anahtar). Değer aralıkları "Fare ayar seçenekleri bulguları" bölümündeki gibi. Alt çubuk: "Kaydet ve uygula", "Geri al", "Fareden oku" (`read_mouse` → seçili profile doldurur, `dirty`).
+- [ ] Sayfa: düzenlenen profil seçici; DPI kademeleri (her kademe kaydırıcı + sayı kutusu, ekle/sil, etkin kademe seçimi); tarama hızı (açılır liste, Hz); debounce (2–10 ms); kaldırma mesafesi (Düşük/Orta/Yüksek = 0/1/2); açı yakalama (anahtar); uyku süresi (2.4G, saniye, 0 = uyumaz). Değer aralıkları "Fare ayar seçenekleri bulguları" bölümündeki gibi. Alt çubuk: "Kaydet ve uygula", "Geri al", "Fareden oku" (`read_mouse` → seçili profile doldurur, `dirty`).
 - [ ] Açılışta `get_config`; kaydetmede `set_config` ve dönen `warnings` gösterilir; dönen `config` yerel kopyanın yerini alır.
-- [ ] Testler (`model.rs`): `add_stage_caps_at_eight`, `remove_stage_keeps_active_valid`, `set_stage_rounds_and_clamps`. Elle: release pencerede değer değiştir → kaydet → `apexprobe` ile değil tepsi/OSD ile ya da `read_mouse` ile doğrula.
+- [ ] Testler (`model.rs`): `sleep_written_and_verified` (mouse.rs, sahte fare), `add_stage_caps_at_eight`, `remove_stage_keeps_active_valid`, `set_stage_rounds_and_clamps`. Elle: release pencerede değer değiştir → kaydet → `apexprobe` ile değil tepsi/OSD ile ya da `read_mouse` ile doğrula.
 - [ ] Testler, clippy, pencere açık bellek yeniden ölçülür. Commit: `feat(ui): fare ayarları sayfası`.
 
 ### Görev 7: Profiller ve oyun bağları (K2)
