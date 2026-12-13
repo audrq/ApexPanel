@@ -1,0 +1,628 @@
+//! Arka plan hub'ı: gizli pencere, ileti döngüsü ve tüm durum (`Hub`).
+//!
+//! Aygıt G/Ç'si hub'da yapılmaz; işçi `EventSink` ile olay yollar, hub `DeviceCmd` gönderir.
+//! Pencere prosedürü duruma `GWLP_USERDATA` ile ulaşır. Aygıt ya da menü gibi bloklayan
+//! çağrılar sırasında ödünç tutulmaz; durum `RefCell` içindedir ve yeniden girişte
+//! `try_borrow_mut` başarısızsa ileti ertelenir. Gönderilen (sent) iletilerden `TaskbarCreated`
+//! ve `WM_DEVICECHANGE` duruma hiç dokunmaz.
+
+use crate::autostart;
+use crate::config::{Config, LoadOutcome};
+use crate::events::{AppEvent, DeviceCmd, DeviceStatus, EventSink, WM_APP_EVENT};
+use crate::icon::battery_icon;
+use crate::logic::battery::BatteryAlerter;
+use crate::logic::profile_select::select;
+use crate::{foreground, osd, tray};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use windows_sys::core::GUID;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW,
+    GetMessageW, IsWindow, GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterDeviceNotificationW, RegisterWindowMessageW, SetTimer,
+    SetWindowLongPtrW, TranslateMessage, UnregisterDeviceNotification, DBT_DEVICEARRIVAL,
+    DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE,
+    DEV_BROADCAST_DEVICEINTERFACE_W, GWLP_USERDATA, HICON, MSG, WM_APP, WM_DEVICECHANGE,
+    WM_CLOSE, WM_DESTROY, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+};
+
+const ID_RESCAN: usize = 2;
+const ID_TRAY_RETRY: usize = 3;
+/// Aygıt değişikliği ileti sağanağını tek `Rescan`'a indirger.
+const RESCAN_DELAY_MS: u32 = 300;
+const TRAY_RETRY_MS: u32 = 2000;
+const TRAY_RETRY_MAX: u32 = 30;
+/// TaskbarCreated geldi: simgeyi yeniden ekle (duruma yalnızca ileti döngüsünde dokunulur).
+const WM_APP_READD: u32 = WM_APP + 3;
+
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+/// Menü açıkken ikinci menü açılmasın.
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// HID arayüz sınıfı GUID'i `{4D1E55B2-F16F-11CF-88CB-001111000030}`.
+const HID_CLASS: GUID = GUID {
+    data1: 0x4D1E_55B2,
+    data2: 0xF16F,
+    data3: 0x11CF,
+    data4: [0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30],
+};
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Pil, ayarlı en yüksek uyarı eşiğinin altına indi mi (simge kırmızı olur).
+fn is_warn(pct: Option<u8>, thresholds: &[u8]) -> bool {
+    match (pct, thresholds.iter().max()) {
+        (Some(p), Some(&t)) => p <= t,
+        _ => false,
+    }
+}
+
+struct Hub {
+    hwnd: HWND,
+    cfg: Config,
+    cfg_path: PathBuf,
+    exe: PathBuf,
+    /// Ayar dosyası bozuk: asla kaydetme.
+    config_broken: bool,
+    rx: Receiver<AppEvent>,
+    device_tx: Option<Sender<DeviceCmd>>,
+    alerter: BatteryAlerter,
+    /// İşçiden henüz durum gelmediyse None.
+    device: Option<DeviceStatus>,
+    battery: Option<u8>,
+    driver_conflict: bool,
+    /// Son seçilen (uygulanması istenen) profil.
+    active_profile: Option<String>,
+    icon: HICON,
+    icon_key: (Option<u8>, bool),
+    tray_ok: bool,
+    tray_retries: u32,
+    /// Simge eklenince gösterilecek açılış bildirimi.
+    pending_notice: Option<(String, String)>,
+}
+
+impl Hub {
+    fn warn(&self) -> bool {
+        is_warn(self.battery, &self.cfg.battery.thresholds)
+    }
+
+    fn profile_label(&self) -> String {
+        match &self.active_profile {
+            Some(p) => p.clone(),
+            None => self.cfg.default_profile.clone(),
+        }
+    }
+
+    fn tip(&self) -> String {
+        let connected = self.device.as_ref().map(|d| d.connected).unwrap_or(true);
+        tray::tooltip(
+            self.driver_conflict,
+            connected,
+            self.battery,
+            &self.profile_label(),
+            self.config_broken,
+        )
+    }
+
+    /// Güncel pil/uyarı durumuna göre simgeyi yeniler; tepsiye bağlı olabilecek eski simgeyi
+    /// (çağıran tepsiyi güncelledikten sonra bırakması için) döndürür, değişmediyse null.
+    fn swap_icon(&mut self) -> HICON {
+        let key = (self.battery, self.warn());
+        if key == self.icon_key {
+            return null_mut();
+        }
+        let new = battery_icon(key.0, key.1);
+        if new.is_null() {
+            return null_mut();
+        }
+        self.icon_key = key;
+        std::mem::replace(&mut self.icon, new)
+    }
+
+    fn try_add_tray(&mut self) {
+        if self.tray_ok {
+            return;
+        }
+        // Tepsi henüz yokken gelen pil olayları da simgeye yansısın.
+        let old = self.swap_icon();
+        if !old.is_null() {
+            // SAFETY: eski simge tepsiye hiç eklenmemişti ya da kaldırıldı; başka yerde tutulmuyor.
+            unsafe {
+                DestroyIcon(old);
+            }
+        }
+        if tray::add(self.hwnd, self.icon, &self.tip()) {
+            self.tray_ok = true;
+            // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
+            unsafe {
+                KillTimer(self.hwnd, ID_TRAY_RETRY);
+            }
+            if let Some((t, m)) = self.pending_notice.take() {
+                tray::notify(self.hwnd, &t, &m);
+            }
+        } else if self.tray_retries < TRAY_RETRY_MAX {
+            // Açılışta Explorer henüz hazır olmayabilir.
+            self.tray_retries += 1;
+            // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
+            unsafe {
+                SetTimer(self.hwnd, ID_TRAY_RETRY, TRAY_RETRY_MS, None);
+            }
+        } else {
+            // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
+            unsafe {
+                KillTimer(self.hwnd, ID_TRAY_RETRY);
+            }
+        }
+    }
+
+    /// Simge ve ipucunu duruma göre günceller.
+    fn refresh_tray(&mut self) {
+        if !self.tray_ok {
+            return;
+        }
+        let old = self.swap_icon();
+        tray::modify(self.hwnd, self.icon, &self.tip());
+        if !old.is_null() {
+            // SAFETY: eski simge artık tepsiye bağlı değil ve başka yerde tutulmuyor.
+            unsafe {
+                DestroyIcon(old);
+            }
+        }
+    }
+
+    fn save_config(&mut self) {
+        if self.config_broken {
+            return;
+        }
+        if let Err(e) = self.cfg.save(&self.cfg_path) {
+            tray::notify(self.hwnd, "Ayarlar kaydedilemedi", &e.to_string());
+        }
+    }
+
+    /// Öne gelen pencereye göre profili seçer; etkinden farklıysa işçiye iletir.
+    fn evaluate_foreground(&mut self) {
+        let exe = foreground::foreground_exe();
+        let name = select(&self.cfg, exe.as_deref()).to_string();
+        if self.active_profile.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        if let (Some(tx), Some(p)) = (&self.device_tx, self.cfg.profile(&name)) {
+            if tx.send(DeviceCmd::ApplyProfile(p.clone())).is_err() {
+                self.device_tx = None;
+            }
+        }
+        self.active_profile = Some(name);
+        self.refresh_tray();
+    }
+
+    fn send_cmd(&mut self, cmd: DeviceCmd) {
+        if let Some(tx) = &self.device_tx {
+            if tx.send(cmd).is_err() {
+                self.device_tx = None;
+            }
+        }
+    }
+
+    fn on_event(&mut self, ev: AppEvent) {
+        match ev {
+            AppEvent::Device(st) => {
+                if !st.connected {
+                    self.battery = None;
+                }
+                self.device = Some(st);
+                self.refresh_tray();
+            }
+            AppEvent::Battery(pct) => {
+                self.battery = pct;
+                if let (Some(p), true) = (pct, self.cfg.battery.notify) {
+                    if self.alerter.update(p).is_some() {
+                        tray::notify(
+                            self.hwnd,
+                            "Fare pili azaldı",
+                            &format!("Pil %{p}. Fareyi şarja takın."),
+                        );
+                    }
+                }
+                self.refresh_tray();
+            }
+            AppEvent::DpiStage(i) => {
+                let dpi = self
+                    .device
+                    .as_ref()
+                    .and_then(|d| d.dpi_stages.get(i as usize).map(|&v| (v, d.dpi_stages.len())));
+                if let Some((dpi, n)) = dpi {
+                    osd::show(&format!("{dpi} DPI"), Some((i, n as u8)), &self.cfg.osd);
+                }
+            }
+            AppEvent::ProfileApplied(name) => {
+                let line = self.cfg.profile(&name).and_then(|p| {
+                    p.dpi_stages
+                        .get(p.active_stage as usize)
+                        .map(|&v| (v, p.active_stage, p.dpi_stages.len() as u8))
+                });
+                match line {
+                    Some((dpi, active, n)) => osd::show(
+                        &format!("{name}\n{dpi} DPI"),
+                        Some((active, n)),
+                        &self.cfg.osd,
+                    ),
+                    None => osd::show(&name, None, &self.cfg.osd),
+                }
+                self.active_profile = Some(name);
+                self.refresh_tray();
+            }
+            AppEvent::DriverConflict(c) => {
+                self.driver_conflict = c;
+                self.refresh_tray();
+            }
+            AppEvent::Error(msg) => tray::notify(self.hwnd, "ApexPanel", &msg),
+            // Boru istekleri Görev 6'da işlenecek.
+            AppEvent::Pipe(..) => {}
+        }
+    }
+
+    fn on_menu(&mut self, choice: tray::MenuChoice) {
+        match choice {
+            tray::MenuChoice::Profile(i) => {
+                if let Some(p) = self.cfg.profiles.get(i) {
+                    self.cfg.pinned_profile = Some(p.name.clone());
+                    self.save_config();
+                    self.evaluate_foreground();
+                }
+            }
+            tray::MenuChoice::Auto => {
+                self.cfg.pinned_profile = None;
+                self.save_config();
+                self.evaluate_foreground();
+            }
+            tray::MenuChoice::Autostart => {
+                let want = !self.cfg.autostart;
+                if self.exe.as_os_str().is_empty() {
+                    tray::notify(
+                        self.hwnd,
+                        "Açılışta başlatma ayarlanamadı",
+                        "Uygulama yolu bulunamadı.",
+                    );
+                } else if let Err(e) = autostart::set(want, &self.exe) {
+                    tray::notify(self.hwnd, "Açılışta başlatma ayarlanamadı", &e.to_string());
+                } else {
+                    self.cfg.autostart = want;
+                    self.save_config();
+                }
+            }
+            tray::MenuChoice::Exit => {
+                // SAFETY: yalnızca ileti döngüsüne WM_QUIT kuyruklar.
+                unsafe {
+                    PostQuitMessage(0);
+                }
+            }
+        }
+    }
+}
+
+/// Pencereye bağlı durumu ödünç alıp `f`'i çalıştırır. Ödünç alınamazsa (yeniden giriş) ya da
+/// durum henüz/artık yoksa `None`; `f` içinde bloklayan menü çağrısı yapılmaz.
+fn with_hub<R>(hwnd: HWND, f: impl FnOnce(&mut Hub) -> R) -> Option<R> {
+    // SAFETY: GWLP_USERDATA ya sıfır ya da `run` içinde `Box::into_raw` ile verilen, döngü
+    // bitene dek yaşayan bir `RefCell<Hub>`'ı gösterir; yalnızca paylaşılan başvuru alınır.
+    let cell = unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<Hub>).as_ref()? };
+    let mut guard = cell.try_borrow_mut().ok()?;
+    Some(f(&mut guard))
+}
+
+fn show_menu(hwnd: HWND) {
+    if MENU_OPEN.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let snap = with_hub(hwnd, |h| {
+        let names: Vec<String> = h.cfg.profiles.iter().map(|p| p.name.clone()).collect();
+        (names, h.cfg.pinned_profile.clone(), h.cfg.autostart)
+    });
+    if let Some((names, pinned, autostart)) = snap {
+        // Ödünç bırakıldı; menü (bloklayıcı) sırasında olaylar işlenebilir.
+        if let Some(c) = tray::show_menu(hwnd, &names, pinned.as_deref(), autostart) {
+            with_hub(hwnd, |h| h.on_menu(c));
+        }
+    }
+    MENU_OPEN.store(false, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let tb = TASKBAR_CREATED.load(Ordering::Relaxed);
+    if tb != 0 && msg == tb {
+        // Gönderilen ileti olabilir: duruma dokunma, döngüye bırak.
+        // SAFETY: PostMessageW her zaman güvenlidir.
+        unsafe {
+            PostMessageW(hwnd, WM_APP_READD, 0, 0);
+        }
+        return 0;
+    }
+    match msg {
+        WM_APP_EVENT => {
+            let done = with_hub(hwnd, |h| {
+                while let Ok(ev) = h.rx.try_recv() {
+                    h.on_event(ev);
+                }
+            });
+            if done.is_none() && has_state(hwnd) {
+                // Yeniden giriş: olaylar kaybolmasın, sonra tekrar dene.
+                // SAFETY: PostMessageW her zaman güvenlidir.
+                unsafe {
+                    PostMessageW(hwnd, WM_APP_EVENT, 0, 0);
+                }
+            }
+            0
+        }
+        WM_APP_READD => {
+            let done = with_hub(hwnd, |h| {
+                h.tray_ok = false;
+                h.tray_retries = 0;
+                h.try_add_tray();
+            });
+            if done.is_none() && has_state(hwnd) {
+                // SAFETY: PostMessageW her zaman güvenlidir.
+                unsafe {
+                    PostMessageW(hwnd, WM_APP_READD, 0, 0);
+                }
+            }
+            0
+        }
+        tray::WM_TRAY => {
+            if (lp & 0xFFFF) as u32 == WM_RBUTTONUP {
+                show_menu(hwnd);
+            }
+            0
+        }
+        // Zamanlayıcılar ödünç alınamazsa kurulu kalır ve yeniden tetiklenir.
+        WM_TIMER => {
+            match wp {
+                foreground::ID_SWITCH => {
+                    with_hub(hwnd, |h| {
+                        // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
+                        unsafe {
+                            KillTimer(hwnd, foreground::ID_SWITCH);
+                        }
+                        h.evaluate_foreground();
+                    });
+                }
+                ID_RESCAN => {
+                    with_hub(hwnd, |h| {
+                        // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
+                        unsafe {
+                            KillTimer(hwnd, ID_RESCAN);
+                        }
+                        h.send_cmd(DeviceCmd::Rescan);
+                    });
+                }
+                ID_TRAY_RETRY => {
+                    with_hub(hwnd, |h| {
+                        // try_add_tray gerekirse yeniden kurar.
+                        // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
+                        unsafe {
+                            KillTimer(hwnd, ID_TRAY_RETRY);
+                        }
+                        h.try_add_tray();
+                    });
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_DEVICECHANGE => {
+            let w = wp as u32;
+            if w == DBT_DEVICEARRIVAL || w == DBT_DEVICEREMOVECOMPLETE {
+                // Duruma dokunmadan yalnızca (sıfırlanan) zamanlayıcıyı kurar.
+                // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
+                unsafe {
+                    SetTimer(hwnd, ID_RESCAN, RESCAN_DELAY_MS, None);
+                }
+            }
+            1
+        }
+        // Dışarıdan kapatma: döngüden çık, temizlik `run` sonunda aynı yoldan yapılır.
+        WM_CLOSE | WM_DESTROY => {
+            // SAFETY: yalnızca ileti döngüsüne WM_QUIT kuyruklar.
+            unsafe {
+                PostQuitMessage(0);
+            }
+            0
+        }
+        // SAFETY: iletiyi olduğu gibi varsayılan işleyiciye aktarır.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+fn has_state(hwnd: HWND) -> bool {
+    // SAFETY: yalnızca pencere verisini okur.
+    unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 }
+}
+
+/// Hub'ı kurar ve ileti döngüsünü çalıştırır; "Çıkış" seçilince döner.
+/// `start_worker`, pencere hazır olunca aygıt işçisini başlatıp komut kanalını verir
+/// (işçi henüz yoksa `None` döner).
+pub fn run(
+    cfg: Config,
+    cfg_path: PathBuf,
+    outcome: LoadOutcome,
+    exe: PathBuf,
+    start_worker: impl FnOnce(EventSink) -> Option<Sender<DeviceCmd>>,
+) {
+    let class = wide("ApexPanelHub");
+    // SAFETY: sınıf adı sıfır sonlandırmalı ve çağrı süresince yaşar. Pencere gösterilmez;
+    // ileti-yalnız pencere olmaz çünkü yayın iletileri (TaskbarCreated, aygıt) gerekir.
+    let hwnd = unsafe {
+        let hinst = GetModuleHandleW(null());
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: null_mut(),
+            hCursor: null_mut(),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: class.as_ptr(),
+        };
+        RegisterClassW(&wc);
+        TASKBAR_CREATED.store(
+            RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+            Ordering::Relaxed,
+        );
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            hinst,
+            null(),
+        )
+    };
+    if hwnd.is_null() {
+        return;
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let (config_broken, pending_notice) = match &outcome {
+        LoadOutcome::Missing => (false, None),
+        LoadOutcome::Broken(_) => (
+            true,
+            Some((
+                "Ayar dosyası bozuk".to_string(),
+                "Varsayılan ayarlar kullanılıyor; dosya değiştirilmedi.".to_string(),
+            )),
+        ),
+        LoadOutcome::Loaded(w) if w.is_empty() => (false, None),
+        LoadOutcome::Loaded(w) => {
+            let mut text = w[0].clone();
+            if w.len() > 1 {
+                text.push_str(&format!(" (+{} düzeltme daha)", w.len() - 1));
+            }
+            (false, Some(("Ayar dosyası düzeltildi".to_string(), text)))
+        }
+    };
+
+    let mut state = Hub {
+        hwnd,
+        alerter: BatteryAlerter::new(&cfg.battery.thresholds),
+        cfg,
+        cfg_path,
+        exe,
+        config_broken,
+        rx,
+        device_tx: None,
+        device: None,
+        battery: None,
+        driver_conflict: false,
+        active_profile: None,
+        icon: battery_icon(None, false),
+        icon_key: (None, false),
+        tray_ok: false,
+        tray_retries: 0,
+        pending_notice,
+    };
+    let delay = state.cfg.switch_delay_ms;
+
+    // Başlangıç çağrıları pencereye durum bağlanmadan önce yapılır: bu sırada (Shell_NotifyIconW
+    // vb.) gelebilecek gönderilmiş iletiler duruma ulaşamaz.
+    state.device_tx = start_worker(EventSink::new(tx, hwnd as isize));
+    state.try_add_tray();
+    state.evaluate_foreground();
+
+    let raw = Box::into_raw(Box::new(RefCell::new(state)));
+    // SAFETY: raw geçerli bir RefCell<Hub>'dır; döngü bitip USERDATA sıfırlanana dek serbest
+    // bırakılmaz.
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw as isize);
+    }
+
+    let hook = foreground::install(hwnd, delay);
+    let filter = DEV_BROADCAST_DEVICEINTERFACE_W {
+        dbcc_size: std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
+        dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE,
+        dbcc_reserved: 0,
+        dbcc_classguid: HID_CLASS,
+        dbcc_name: [0],
+    };
+    // SAFETY: filter çağrı süresince yaşar; pencere tutamacı geçerlidir.
+    let notif = unsafe {
+        RegisterDeviceNotificationW(
+            hwnd,
+            &filter as *const _ as *const core::ffi::c_void,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        )
+    };
+
+    // SAFETY: MSG yerel ve sıfırlanmıştır; standart ileti döngüsü. Çıkış "Çıkış" menüsünden ya da
+    // dışarıdan WM_CLOSE/WM_DESTROY ile gelen WM_QUIT'tir.
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    // Temizlik: kanca ve bildirimi bırak, işçiyi durdur, simgeyi kaldır.
+    foreground::uninstall(hook);
+    if !notif.is_null() {
+        // SAFETY: notif Register çağrısından döndü ve bir kez bırakılır.
+        unsafe {
+            UnregisterDeviceNotification(notif);
+        }
+    }
+    // SAFETY: USERDATA, durum geri alınmadan önce sıfırlanır; wndproc artık duruma ulaşamaz.
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    }
+    // SAFETY: döngü bitti; raw tek sahibidir ve burada geri alınır.
+    let h = unsafe { Box::from_raw(raw) }.into_inner();
+    if let Some(tx) = &h.device_tx {
+        let _ = tx.send(DeviceCmd::Shutdown);
+    }
+    if h.tray_ok {
+        tray::delete(hwnd);
+    }
+    // SAFETY: simge hub'a aittir ve tepsiden kaldırıldı.
+    unsafe {
+        DestroyIcon(h.icon);
+    }
+    osd::destroy();
+    // SAFETY: pencere dışarıdan zaten yok edilmiş olabilir (WM_CLOSE/WM_DESTROY).
+    unsafe {
+        if IsWindow(hwnd) != 0 {
+            DestroyWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warn_when_at_or_below_highest_threshold() {
+        assert!(is_warn(Some(20), &[10, 20]));
+        assert!(is_warn(Some(5), &[20, 10]));
+        assert!(!is_warn(Some(21), &[20, 10]));
+    }
+
+    #[test]
+    fn no_warn_without_battery_or_thresholds() {
+        assert!(!is_warn(None, &[20]));
+        assert!(!is_warn(Some(1), &[]));
+    }
+}

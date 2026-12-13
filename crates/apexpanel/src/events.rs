@@ -1,0 +1,66 @@
+//! Hub ile aygıt işçisi arasındaki iletiler. İşçi (Görev 5) ve boru (Görev 6) bu görevde
+//! henüz bağlı olmadığından bazı öğeler kullanılmıyor.
+#![allow(dead_code)]
+
+use crate::config::Profile;
+use std::sync::mpsc;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+/// Hub penceresine "kuyrukta olay var" haberi.
+pub const WM_APP_EVENT: u32 = WM_APP + 1;
+
+/// Görev 6'da tanımlanacak; şimdilik yer tutucu.
+pub enum PipeRequest {}
+/// Görev 6'da tanımlanacak; şimdilik yer tutucu.
+pub enum PipeResponse {}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeviceStatus {
+    pub connected: bool,
+    pub mouse_awake: bool,
+    pub dpi_stages: Vec<u32>,
+    pub active_stage: u8,
+}
+
+pub enum AppEvent {
+    Device(DeviceStatus),
+    Battery(Option<u8>),
+    DpiStage(u8),
+    ProfileApplied(String),
+    DriverConflict(bool),
+    Error(String),
+    Pipe(PipeRequest, mpsc::Sender<PipeResponse>),
+}
+
+pub enum DeviceCmd {
+    ApplyProfile(Profile),
+    ReadSettings(mpsc::Sender<Result<Profile, String>>),
+    RestoreBackup(mpsc::Sender<Result<(), String>>),
+    Rescan,
+    Shutdown,
+}
+
+/// İşçi ve dinleyici iş parçacıklarının hub'a olay göndermesi için kopyalanabilir uç.
+#[derive(Clone)]
+pub struct EventSink {
+    tx: mpsc::Sender<AppEvent>,
+    hwnd: isize,
+}
+
+impl EventSink {
+    pub fn new(tx: mpsc::Sender<AppEvent>, hwnd: isize) -> Self {
+        Self { tx, hwnd }
+    }
+
+    /// Olayı kuyruğa koyar ve hub penceresini uyandırır. Hub kapandıysa sessizce vazgeçer.
+    pub fn send(&self, ev: AppEvent) {
+        if self.tx.send(ev).is_ok() {
+            // SAFETY: PostMessageW herhangi bir iş parçacığından çağrılabilir; pencere
+            // kapanmışsa çağrı yalnızca başarısız olur.
+            unsafe {
+                PostMessageW(self.hwnd as HWND, WM_APP_EVENT, 0, 0);
+            }
+        }
+    }
+}

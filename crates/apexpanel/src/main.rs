@@ -1,17 +1,60 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[allow(dead_code)]
 mod autostart;
-#[allow(dead_code)]
 mod config;
-#[allow(dead_code)]
+mod events;
+mod foreground;
+mod hub;
+mod icon;
 mod logic;
+mod osd;
+mod tray;
 
 use std::ptr::null;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+
+/// Geçici tanı: OSD'yi "1600 DPI" ve 4/6 nokta ile gösterir, 3 sn sonra çıkar.
+#[cfg(debug_assertions)]
+fn osd_test() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, SetTimer, TranslateMessage, MSG, WM_TIMER,
+    };
+    let cfg = config::OsdCfg {
+        duration_ms: 3000,
+        ..Default::default()
+    };
+    osd::show("1600 DPI", Some((3, 6)), &cfg);
+    // SAFETY: yerel MSG ile standart ileti döngüsü; iş parçacığı zamanlayıcısı 3,5 sn sonra bitirir.
+    unsafe {
+        SetTimer(std::ptr::null_mut(), 0, 3500, None);
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if msg.message == WM_TIMER && msg.hwnd.is_null() {
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    osd::destroy();
+}
 
 fn main() {
+    // SAFETY: süreç başında, hiçbir pencere yaratılmadan çağrılır; başarısızlık zararsızdır.
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
+    #[cfg(debug_assertions)]
+    if std::env::args().any(|a| a == "--osd-test") {
+        osd_test();
+        return;
+    }
+
     let name: Vec<u16> = "Local\\ApexPanel-Arka\0".encode_utf16().collect();
     // SAFETY: ad sıfır sonlandırmalı; tutamaç süreç sonuna dek bilerek açık tutulur.
     let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
@@ -21,8 +64,12 @@ fn main() {
     }
 
     let path = config::app_dir().join("config.toml");
-    let (cfg, _outcome) = config::Config::load(&path);
-    if let Ok(exe) = std::env::current_exe() {
+    let (cfg, outcome) = config::Config::load(&path);
+    let exe = std::env::current_exe().unwrap_or_default();
+    // Bozuk ayar dosyasında varsayılan değerler kayıt defterine yansıtılmaz.
+    if !exe.as_os_str().is_empty() && !matches!(outcome, config::LoadOutcome::Broken(_)) {
         let _ = autostart::set(cfg.autostart, &exe);
     }
+    // Aygıt işçisi Görev 5'te bağlanır.
+    hub::run(cfg, path, outcome, exe, |_sink| None);
 }
