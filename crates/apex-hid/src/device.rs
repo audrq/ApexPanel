@@ -13,6 +13,16 @@ pub enum DeviceKind {
     WiredMouse,
 }
 
+impl DeviceKind {
+    /// Bu türün USB PID'i.
+    pub fn pid(self) -> u16 {
+        match self {
+            DeviceKind::Dongle => PID_DONGLE,
+            DeviceKind::WiredMouse => PID_WIRED,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub kind: DeviceKind,
@@ -137,6 +147,13 @@ mod tests {
         assert_eq!(classify(0x3151, 0x5007, 0xFF00, 1), None);
         assert_eq!(classify(0x258A, 0x0049, 0xFF00, 2), None);
         assert_eq!(classify(0x3151, 0x9999, 0xFF00, 2), None);
+    }
+
+    #[test]
+    fn kind_pid_roundtrip() {
+        for k in [DeviceKind::Dongle, DeviceKind::WiredMouse] {
+            assert_eq!(classify(VID, k.pid(), 0xFF00, 2), Some(k));
+        }
     }
 
     #[test]

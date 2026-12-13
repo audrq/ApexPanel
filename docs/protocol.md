@@ -43,6 +43,8 @@ Ek bayt ya da sarma yok. Doğrulandı (2026-12-13), orijinal programın trafiği
 3. `FC` (NONE) + `GetFeature` = fare cevabı; geçerlilik `cevap[0] == fare komutu`.
 
 ## Fare cevapları
+Yankılı cevaplarda `[0..8]` isteğin başlığının yankısıdır: `[7]` isteğin BIT7 sağlamasıdır (212 için `2B`, 211 için `2C`); cevap verisi için ayrı bir sağlama görülmedi. Doğrulandı (2026-12-13), `mouse-relay.txt`.
+
 | Komut | Düzen | Durum |
 |---|---|---|
 | 128 GET_REV | `80 00 03 00…` | Doğrulandı (2026-12-13) |
@@ -90,6 +92,7 @@ MI_01 COL04 giriş raporu: `05 0C <kademe> 00` (kademe 0 tabanlı), ardından `0
 ## Yasak komutlar (asla gönderilmez)
 0 SET_REV, 1 SET_WIRELESS_SYNC, 2 SET_RESERT, 44/172 FLASHCHIPERASSE, 48/176 OLED_BOOT, 49/177 OLED_BOOTSTART,
 başka ailelerden 64, 65, 67, 68, 127, 192, 193, 195, 196. Ek olarak 0xFE (uzunluk bildirimi) ve F6 gönderilmez.
+Alıcının kendi komut alanı (0xF0-0xFF) GET = SET | 0x80 kuralına uymaz (`FE 40`, `F6 05` ayar komutları). Güvenlik süzgeci bu aralıkta yalnızca F1, F7, FC, FD'ye izin verir; aralıktaki öteki her değer yasaktır (`safety::DONGLE_RANGE_ALLOWED`).
 
 ## Kaynaklar
 - Orijinal sürücü 2.1.94: `%LOCALAPPDATA%\Programs\AJAZZ Driver（R）\resources\app\dist\static\js\main_ace02afb.js`

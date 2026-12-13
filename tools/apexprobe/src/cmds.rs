@@ -10,7 +10,7 @@ use apex_hid::{
 };
 use apex_proto::cmd::{
     DONGLE_GET_STATUS, GET_BATTERY_CANDIDATES, MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1,
-    MOUSE_READ_COMMANDS, READ_COMMANDS, RELAY_STATUS,
+    MOUSE_NO_ECHO, MOUSE_READ_COMMANDS, READ_COMMANDS, RELAY_STATUS,
 };
 use apex_proto::{
     apply_checksum, check, decode_dongle_status, decode_dpi, decode_input_report, decode_options0,
@@ -266,10 +266,22 @@ fn validity(req: &Packet, r: &[u8; 64]) -> &'static str {
             "geçersiz cevap (bayat tampon ya da boş)"
         };
     }
-    if is_invalid_response(req, r) {
+    // 212 cevabı istenen profili taşımalı (geç gelen başka profil cevabı geçerli sayılmaz).
+    if is_invalid_response(req, r) || (req.cmd() == MOUSE_GET_OPTIONPARAM1 && r[1] != req.0[1]) {
         "geçersiz cevap (bayat tampon ya da boş)"
     } else {
         "geçerli"
+    }
+}
+
+/// Röle (F7/FC) yalnızca alıcıda var; kablolu fareye röle komutu gönderilmez.
+fn require_dongle(d: DeviceArg) -> Result<(), ProbeError> {
+    if d == DeviceArg::Dongle {
+        Ok(())
+    } else {
+        Err(ProbeError(
+            "röle komutları yalnızca alıcıyla çalışır; kablolu farede röle yok".into(),
+        ))
     }
 }
 
@@ -329,12 +341,15 @@ fn build_mouse_request(cmd: u8, bytes: &[(usize, u8)]) -> Result<Packet, ProbeEr
 }
 
 fn cmd_mget(a: &MgetArgs) -> Result<(), ProbeError> {
+    require_dongle(a.device)?;
     let req = build_mouse_request(a.cmd, &a.bytes)?;
     let info = pick_device(a.device)?;
     let t = Transport::open(&info)?;
     let resp = match t.exchange_mouse(&req, SafetyMode::ReadOnly) {
         Ok(r) => r,
-        Err(HidError::InvalidResponse { expected, got, raw }) => {
+        Err(HidError::InvalidResponse { expected, got, raw })
+            if MOUSE_NO_ECHO.contains(&expected) =>
+        {
             println!(
                 "istek:\n{}\ncevap (ham):\n{}",
                 hexdump(&req.0),
@@ -372,6 +387,7 @@ fn cmd_mget(a: &MgetArgs) -> Result<(), ProbeError> {
 }
 
 fn cmd_status(a: &StatusArgs) -> Result<(), ProbeError> {
+    require_dongle(a.device)?;
     let info = pick_device(a.device)?;
     let t = Transport::open(&info)?;
     let resp = t.exchange(
@@ -390,7 +406,10 @@ fn cmd_status(a: &StatusArgs) -> Result<(), ProbeError> {
 
 /// Probe hatası: komut yankısı olmayan ham cevap ayrı tutulur (veri içerebilir).
 enum ProbeFail {
+    /// Yankısız olduğu bilinen komutun (208, 209) ham cevabı.
     NoEcho([u8; 64]),
+    /// Yankısı beklenen komutta ilk bayt komut değil (bayat ya da yabancı tampon).
+    Invalid([u8; 64]),
     Other(String),
 }
 
@@ -398,6 +417,7 @@ impl std::fmt::Display for ProbeFail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ProbeFail::NoEcho(r) => write!(f, "komut yankısı yok: {}", hex_flat(r)),
+            ProbeFail::Invalid(r) => write!(f, "geçersiz cevap: {}", hex_flat(r)),
             ProbeFail::Other(e) => f.write_str(e),
         }
     }
@@ -519,6 +539,7 @@ fn backup_answers(probes: &[Probe]) -> (serde_json::Map<String, serde_json::Valu
             }
             (Ok(r), _) => format!("GEÇERSİZ: {}", hex_flat(r)),
             (Err(ProbeFail::NoEcho(r)), _) => format!("YANKISIZ: {}", hex_flat(r)),
+            (Err(ProbeFail::Invalid(r)), _) => format!("GEÇERSİZ: {}", hex_flat(r)),
             (Err(e), _) => format!("HATA: {e}"),
         };
         map.insert(p.key.clone(), serde_json::Value::String(v));
@@ -557,16 +578,10 @@ fn probe_mouse(info: &DeviceInfo, gap: Duration) -> Result<Vec<Probe>, ProbeErro
             Err(e) => (None, Err(ProbeFail::Other(e.0))),
             Ok(p) => {
                 let r = t.exchange_mouse(&p, SafetyMode::ReadOnly);
-                let r = match r {
-                    Ok(r) => Ok(r),
-                    Err(HidError::Timeout) => {
-                        t = Transport::open(info)?;
-                        Err(ProbeFail::Other("TIMEOUT".to_string()))
-                    }
-                    Err(HidError::InvalidResponse { raw, .. }) => Err(ProbeFail::NoEcho(*raw)),
-                    Err(e) => Err(ProbeFail::Other(e.to_string())),
-                };
-                (Some(p), r)
+                if matches!(r, Err(HidError::Timeout)) {
+                    t = Transport::open(info)?;
+                }
+                (Some(p), r.map_err(mouse_fail))
             }
         };
         out.push(Probe {
@@ -578,6 +593,18 @@ fn probe_mouse(info: &DeviceInfo, gap: Duration) -> Result<Vec<Probe>, ProbeErro
         });
     }
     Ok(out)
+}
+
+/// Röle hatasını yedek kaydına çevirir: "YANKISIZ" yalnızca yankısız olduğu bilinen komutlar için.
+fn mouse_fail(e: HidError) -> ProbeFail {
+    match e {
+        HidError::InvalidResponse { expected, raw, .. } if MOUSE_NO_ECHO.contains(&expected) => {
+            ProbeFail::NoEcho(*raw)
+        }
+        HidError::InvalidResponse { raw, .. } => ProbeFail::Invalid(*raw),
+        HidError::Timeout => ProbeFail::Other("TIMEOUT".to_string()),
+        e => ProbeFail::Other(e.to_string()),
+    }
 }
 
 fn relay_status_hex(info: &DeviceInfo) -> String {
@@ -632,7 +659,8 @@ fn cmd_backup(c: &Common) -> Result<(), ProbeError> {
 
 fn cmd_listen(a: &ListenArgs) -> Result<(), ProbeError> {
     let mut inputs: Vec<(String, VendorInput)> = Vec::new();
-    for info in list_vendor_inputs()? {
+    let pid = a.device.kind().pid();
+    for info in list_vendor_inputs()?.into_iter().filter(|i| i.pid == pid) {
         let label = format!(
             "{:04X}/{:04X}/{:04X}/{}",
             info.pid, info.usage_page, info.usage, info.interface_number
@@ -706,6 +734,77 @@ mod tests {
         let Command::Get(a) = c.command else { panic!() };
         let e = build_get(&a).unwrap_err();
         assert!(e.0.contains("yasak komut"), "{e}");
+    }
+
+    #[test]
+    fn dongle_range_commands_rejected_before_send() {
+        for cmd in ["0xF6", "246", "0xFE", "0xF0", "0xFF"] {
+            let c = Cli::try_parse_from(["apexprobe", "get", cmd]).unwrap();
+            let Command::Get(a) = c.command else { panic!() };
+            assert!(
+                build_get(&a).unwrap_err().0.contains("yasak komut"),
+                "{cmd}"
+            );
+            assert!(build_mouse_request(a.cmd, &[]).is_err(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn relay_commands_require_dongle() {
+        assert!(require_dongle(DeviceArg::Dongle).is_ok());
+        let e = require_dongle(DeviceArg::Wired).unwrap_err();
+        assert!(e.0.contains("kablolu"), "{e}");
+        let c = Cli::try_parse_from(["apexprobe", "mget", "212", "--device", "wired"]).unwrap();
+        let Command::Mget(a) = c.command else {
+            panic!()
+        };
+        assert!(cmd_mget(&a).unwrap_err().0.contains("kablolu"));
+        let c = Cli::try_parse_from(["apexprobe", "status", "--device", "wired"]).unwrap();
+        let Command::Status(a) = c.command else {
+            panic!()
+        };
+        assert!(cmd_status(&a).unwrap_err().0.contains("kablolu"));
+    }
+
+    #[test]
+    fn invalid_mouse_reply_is_no_echo_only_for_208_209() {
+        let mut raw = [0u8; 64];
+        raw[..4].copy_from_slice(&[0x01, 0x00, 0xF0, 0x00]);
+        let err = |exp: u8| HidError::InvalidResponse {
+            expected: exp,
+            got: raw[0],
+            raw: Box::new(raw),
+        };
+        assert!(matches!(mouse_fail(err(208)), ProbeFail::NoEcho(_)));
+        assert!(matches!(mouse_fail(err(209)), ProbeFail::NoEcho(_)));
+        let f = mouse_fail(err(133));
+        assert!(matches!(f, ProbeFail::Invalid(_)));
+        let probes = [Probe {
+            key: "133".into(),
+            name: String::new(),
+            value: 133,
+            request: Some(Packet::new(133)),
+            result: Err(f),
+        }];
+        let (m, n) = backup_answers(&probes);
+        assert_eq!(n, 0);
+        assert!(m["133"]
+            .as_str()
+            .unwrap()
+            .starts_with("GEÇERSİZ: 01 00 F0 00"));
+    }
+
+    #[test]
+    fn profile_mismatch_on_212_is_invalid() {
+        let mut req = Packet::new(MOUSE_GET_OPTIONPARAM1);
+        req.0[1] = 1;
+        let mut r = [0u8; 64];
+        r[0] = MOUSE_GET_OPTIONPARAM1;
+        r[1] = 0;
+        r[3] = 8;
+        assert_ne!(validity(&req, &r), "geçerli");
+        r[1] = 1;
+        assert_eq!(validity(&req, &r), "geçerli");
     }
 
     #[test]

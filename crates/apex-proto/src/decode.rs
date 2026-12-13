@@ -94,6 +94,12 @@ pub fn decode_relay_status(r: &[u8; 64]) -> Result<RelayStatus, DecodeError> {
     })
 }
 
+/// Röle hazır mı? Yalnızca biçimi doğru bir F7 cevabı (`decode_relay_status`) ve `[0] == 1`.
+/// Bayat ya da yabancı tampon (ör. 208 cevabı `01 00 F0 00 ..`) hazır sayılmaz.
+pub fn relay_ready(r: &[u8; 64]) -> bool {
+    decode_relay_status(r).is_ok_and(|s| s.ready)
+}
+
 fn expect_cmd(r: &[u8; 64], cmd: u8) -> Result<(), DecodeError> {
     if r[0] != cmd {
         return Err(DecodeError::WrongCommand {
@@ -133,6 +139,9 @@ pub fn decode_dpi(r: &[u8; 64]) -> Result<DpiStages, DecodeError> {
             return Err(DecodeError::OutOfRange("DPI değeri"));
         }
         stages.push(v);
+    }
+    if stages.len() > usize::from(r[3]) {
+        return Err(DecodeError::OutOfRange("kademe sayısı üst sınırı aşıyor"));
     }
     if usize::from(r[2]) >= stages.len() {
         return Err(DecodeError::OutOfRange("etkin DPI kademesi"));
@@ -296,6 +305,21 @@ mod tests {
     }
 
     #[test]
+    fn relay_ready_only_for_well_formed_status() {
+        assert!(relay_ready(&resp(&[
+            0x01, 0x00, 0x58, 0x01, 0x00, 0x01, 0x02
+        ])));
+        assert!(!relay_ready(&resp(&[
+            0x00, 0x00, 0x58, 0x01, 0x00, 0x00, 0x02
+        ])));
+        // Bayat 208 tamponu `01 00 F0 00 ..` ile başlar: hazır sayılmamalı.
+        assert!(!relay_ready(&resp(&[
+            0x01, 0x00, 0xF0, 0x00, 0x01, 0x00, 0xF1
+        ])));
+        assert!(!relay_ready(&[0u8; 64]));
+    }
+
+    #[test]
     fn relay_status_rejects_foreign_buffers() {
         assert!(decode_relay_status(&[0u8; 64]).is_err());
         assert!(decode_relay_status(&resp(&[0x80, 0x00, 0x03])).is_err());
@@ -320,7 +344,12 @@ mod tests {
         assert!(decode_dpi(&with(&[400, 0, 800], 0, 8)).is_err());
         assert!(decode_dpi(&with(&[400, 800], 0, 0)).is_err());
         assert!(decode_dpi(&with(&[400, 800], 0, 9)).is_err());
-        assert!(decode_dpi(&with(&[400, 800], 0, 1)).is_ok());
+        // Kademe sayısı üst sınırı aşamaz.
+        assert_eq!(
+            decode_dpi(&with(&[400, 800], 0, 1)),
+            Err(DecodeError::OutOfRange("kademe sayısı üst sınırı aşıyor"))
+        );
+        assert!(decode_dpi(&with(&[400, 800], 0, 2)).is_ok());
         assert!(decode_dpi(&with(&[50, 42000], 1, 8)).is_ok());
         assert!(decode_dpi(&with(&[42050], 0, 8)).is_err());
         assert!(decode_dpi(&with(&[25], 0, 8)).is_err());

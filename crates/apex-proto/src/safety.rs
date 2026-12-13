@@ -27,8 +27,13 @@ pub const BLOCKED: &[u8] = &[
     0, 1, 2, 44, 48, 49, 64, 65, 67, 68, 127, 172, 176, 177, 192, 193, 195, 196, 254,
 ];
 
+/// Alıcının kendi komut alanı (0xF0-0xFF) GET = SET | 0x80 kuralına uymaz (`FE 40`, `F6 05`
+/// ayar komutlarıdır). Bu aralıkta yalnızca doğrulanmış okumalar geçer: F1, F7 (röle durumu),
+/// FC (röle oku), FD (alıcı durumu). Aralıktaki öteki her değer yasaktır.
+pub const DONGLE_RANGE_ALLOWED: &[u8] = &[0xF1, 0xF7, 0xFC, 0xFD];
+
 pub fn check(cmd: u8, mode: SafetyMode) -> Result<(), SafetyError> {
-    if BLOCKED.contains(&cmd) {
+    if BLOCKED.contains(&cmd) || (cmd >= 0xF0 && !DONGLE_RANGE_ALLOWED.contains(&cmd)) {
         return Err(SafetyError::Blocked(cmd));
     }
     match mode {
@@ -65,6 +70,26 @@ mod tests {
             0u8, 1, 2, 44, 48, 49, 64, 65, 67, 68, 127, 172, 176, 177, 192, 193, 195, 196, 254,
         ] {
             assert!(check(c, SafetyMode::ReadOnly).is_err(), "{c}");
+        }
+    }
+
+    #[test]
+    fn dongle_range_f6_blocked() {
+        assert_eq!(
+            check(246, SafetyMode::ReadOnly),
+            Err(SafetyError::Blocked(246))
+        );
+    }
+
+    #[test]
+    fn dongle_range_only_allowlist_passes() {
+        for c in 0xF0u8..=0xFF {
+            let r = check(c, SafetyMode::ReadOnly);
+            if [0xF1, 0xF7, 0xFC, 0xFD].contains(&c) {
+                assert!(r.is_ok(), "{c:02X}");
+            } else {
+                assert_eq!(r, Err(SafetyError::Blocked(c)), "{c:02X}");
+            }
         }
     }
 

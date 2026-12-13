@@ -84,7 +84,10 @@ pub const MOUSE_READ_COMMANDS: &[(&str, u8)] = &[
     ("GET_CONTROLRECOIL", GET_CONTROLRECOIL),
 ];
 
-/// Güvenle okunabilen GET komutları (yasak listedekiler hariç), artan sırada.
+/// Gerçek cihazda komut yankısı OLMADAN (veri bayt 0'dan) cevap veren fare komutları.
+pub const MOUSE_NO_ECHO: &[u8] = &[MOUSE_GET_KEYMATRIX, MOUSE_GET_FNMATRIX];
+
+/// Güvenle okunabilen GET komutları (yasak listedekiler ve başka ailelerin komutları hariç), artan sırada.
 pub const READ_COMMANDS: &[(&str, u8)] = &[
     ("GET_REV", GET_REV),
     ("GET_REPORT", GET_REPORT),
@@ -102,7 +105,6 @@ pub const READ_COMMANDS: &[(&str, u8)] = &[
     ("GET_SCREEN_24BITDATA", GET_SCREEN_24BITDATA),
     ("GET_OLEDEFFECT", GET_OLEDEFFECT),
     ("GETOLED_VERSION", GETOLED_VERSION),
-    ("GETTFTFLASHDATA", GETTFTFLASHDATA),
     ("MOUSE_GET_KEYMATRIX", MOUSE_GET_KEYMATRIX),
     ("MOUSE_GET_FNMATRIX", MOUSE_GET_FNMATRIX),
     ("MOUSE_GET_USERPIC", MOUSE_GET_USERPIC),

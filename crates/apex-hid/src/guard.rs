@@ -34,7 +34,7 @@ impl Drop for Snapshot {
 /// `true` döner, yani "çalışıyor" sayılır ve aygıt açılmaz.
 #[cfg(windows)]
 pub fn any_process(pred: impl Fn(&str) -> bool) -> bool {
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
@@ -64,7 +64,9 @@ pub fn any_process(pred: impl Fn(&str) -> bool) -> bool {
         }
         // SAFETY: yukarıdakiyle aynı.
         if unsafe { Process32NextW(snap.0, &mut entry) } == 0 {
-            return false;
+            // Yalnızca "liste bitti" güvenli sonuçtur; başka her hata "çalışıyor" sayılır.
+            // SAFETY: parametresiz Win32 çağrısı.
+            return unsafe { GetLastError() } != ERROR_NO_MORE_FILES;
         }
     }
 }
