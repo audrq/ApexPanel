@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 /// Aygıtın desteklediği tarama hızları (Hz).
 const REPORT_RATES: [u32; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
-const MAX_STAGES: usize = 8;
+pub const MAX_STAGES: usize = 8;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "kebab-case", default)]
@@ -56,6 +56,9 @@ pub struct Profile {
     pub debounce_ms: u8,
     pub lift_cutoff: u8,
     pub angle_snap: bool,
+    /// 2.4G uyku süresi (saniye, 0 = uyumaz); `None` = farenin değerine dokunma.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sleep_s: Option<u16>,
     /// Tuş atamaları (fare girişleri 0..=5): boş = tuşlara dokunma; doluysa tam 6 eleman, her biri
     /// `"01 00 F0 00"` biçiminde hex. Doğrulama `sanitize`da.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -114,6 +117,7 @@ impl Default for Profile {
             debounce_ms: 4,
             lift_cutoff: 1,
             angle_snap: false,
+            sleep_s: None,
             keys: Vec::new(),
         }
     }
@@ -158,6 +162,9 @@ fn sanitize_keys(name: &str, keys: &mut Vec<String>) -> Option<String> {
     *keys = codes.into_iter().map(code_to_hex).collect();
     None
 }
+
+/// Uyku süresi üst sınırı (saniye).
+pub const SLEEP_MAX_S: u16 = 3600;
 
 /// 50'nin katına en yakına yuvarlar (eşitlikte aşağı), sonra 50..=42000'e kırpar.
 fn clamp_dpi(v: u32) -> u32 {
@@ -290,6 +297,12 @@ impl Config {
                     p.debounce_ms, db
                 ));
                 p.debounce_ms = db;
+            }
+            if let Some(s) = p.sleep_s.filter(|&s| s > SLEEP_MAX_S) {
+                w.push(format!(
+                    "Profil '{name}': uyku süresi {s} sn değeri {SLEEP_MAX_S} sn yapıldı"
+                ));
+                p.sleep_s = Some(SLEEP_MAX_S);
             }
         }
 
@@ -460,6 +473,36 @@ mod tests {
         let mut empty = Config::default();
         empty.sanitize();
         assert!(empty.profiles.is_empty());
+    }
+
+    #[test]
+    fn sleep_is_clamped_and_optional() {
+        let mut cfg = Config {
+            profiles: vec![
+                Profile {
+                    sleep_s: Some(5000),
+                    ..Profile::default()
+                },
+                Profile {
+                    name: "B".into(),
+                    sleep_s: Some(0),
+                    ..Profile::default()
+                },
+                Profile {
+                    name: "C".into(),
+                    ..Profile::default()
+                },
+            ],
+            ..Config::default()
+        };
+        let w = cfg.sanitize();
+        assert_eq!(cfg.profiles[0].sleep_s, Some(3600));
+        assert_eq!(cfg.profiles[1].sleep_s, Some(0));
+        assert_eq!(cfg.profiles[2].sleep_s, None);
+        assert!(w.iter().any(|m| m.contains("uyku süresi")), "{w:?}");
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.profiles, cfg.profiles);
     }
 
     fn keys_profile(keys: &[&str]) -> Config {

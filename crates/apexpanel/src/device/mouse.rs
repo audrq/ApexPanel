@@ -6,7 +6,7 @@
 //! yuvayı değiştirir ve her yuvanın kendi ayarları vardır. SET'lere fare ack vermez (röle
 //! `NotReady` döner); bu hata sayılmaz, geri okuma doğrular.
 
-use crate::config::Profile;
+use crate::config::{Profile, SLEEP_MAX_S};
 use apex_hid::{HidError, Transport};
 use apex_proto::cmd::{MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1, RELAY_STATUS};
 use apex_proto::{
@@ -169,6 +169,8 @@ pub struct Want {
     pub angle_snap: Option<bool>,
     pub x_sensitivity: Option<u8>,
     pub y_sensitivity: Option<u8>,
+    /// 2.4G uyku süresi (saniye); 83 `[44..46]` u16 LE. Öteki uyku alanları aynen korunur.
+    pub sleep_s: Option<u16>,
     pub stages: Option<Vec<u32>>,
     pub active_stage: Option<u8>,
 }
@@ -183,6 +185,7 @@ impl Want {
             angle_snap: Some(p.angle_snap),
             x_sensitivity: None,
             y_sensitivity: None,
+            sleep_s: p.sleep_s,
             stages: Some(p.dpi_stages.clone()),
             active_stage: Some(p.active_stage),
         }
@@ -195,6 +198,7 @@ impl Want {
             || self.angle_snap.is_some()
             || self.x_sensitivity.is_some()
             || self.y_sensitivity.is_some()
+            || self.sleep_s.is_some()
     }
 
     /// Aygıta hiçbir şey gönderilmeden önce değerlerin kodlayıcıya güvenli olduğunu doğrular;
@@ -215,6 +219,9 @@ impl Want {
             .any(|v| !(1..=200).contains(&v))
         {
             return Err(failed("x/y hassasiyeti 1..=200 olmalı"));
+        }
+        if self.sleep_s.is_some_and(|v| v > SLEEP_MAX_S) {
+            return Err(failed("uyku süresi 0..=3600 sn olmalı"));
         }
         if let Some(s) = &self.stages {
             if s.is_empty() || s.len() > 8 {
@@ -291,6 +298,7 @@ pub fn read_profile(l: &dyn MouseLink) -> Result<(Profile, [u8; 64], [u8; 64]), 
         debounce_ms: o.debounce_ms,
         lift_cutoff: o.lift_cutoff,
         angle_snap: o.angle_snap,
+        sleep_s: Some(o.sleep.rf_s),
         keys: Vec::new(),
     };
     Ok((p, r211, r212))
@@ -313,6 +321,25 @@ fn diff0(o: &MouseOptions, w: &Want) -> Options0Change {
         x_sensitivity: w.x_sensitivity.filter(|&v| v != o.x_sensitivity),
         y_sensitivity: w.y_sensitivity.filter(|&v| v != o.y_sensitivity),
     }
+}
+
+/// 83'ün `[44..46]` alanı (2.4G uyku, u16 LE); `apex-proto` kodlayıcısı bu alanı cevaptan
+/// kopyalar, istenen değer paket kurulduktan sonra yazılıp sağlama yeniden hesaplanır.
+fn diff_sleep(o: &MouseOptions, w: &Want) -> Option<u16> {
+    w.sleep_s.filter(|&v| v != o.sleep.rf_s)
+}
+
+fn build_set0(
+    raw211: &[u8; 64],
+    ch: &Options0Change,
+    sleep_s: Option<u16>,
+) -> Result<Packet, MouseError> {
+    let mut p = set_options0(raw211, ch).map_err(failed)?;
+    if let Some(v) = sleep_s {
+        p.0[44..46].copy_from_slice(&v.to_le_bytes());
+        apply_checksum(&mut p, ChecksumPos::Bit7, ChecksumAlgo::InvertedSum);
+    }
+    Ok(p)
 }
 
 fn diff1(d: &DpiStages, w: &Want) -> Options1Change {
@@ -409,9 +436,10 @@ pub fn apply_want(
     }
     let (raw212, d) = read_212(l, slot)?;
     let ch0 = diff0(&o0, want);
+    let sl0 = diff_sleep(&o0, want);
     let ch1 = diff1(&d, want);
     let (empty0, empty1) = (
-        ch0 == Options0Change::default(),
+        ch0 == Options0Change::default() && sl0.is_none(),
         ch1 == Options1Change::default(),
     );
     if empty0 && empty1 {
@@ -425,7 +453,7 @@ pub fn apply_want(
     let p0 = if empty0 {
         None
     } else {
-        Some(set_options0(&raw211, &ch0).map_err(failed)?)
+        Some(build_set0(&raw211, &ch0, sl0)?)
     };
     let p1 = if empty1 {
         None
@@ -444,9 +472,13 @@ pub fn apply_want(
         return Err(failed("doğrulanamadı: etkin yuva beklenenden farklı"));
     }
     let (rest0, rest1) = (diff0(&o, want), diff1(&d, want));
-    if rest0 != Options0Change::default() || rest1 != Options1Change::default() {
+    let rest_sleep = diff_sleep(&o, want);
+    if rest0 != Options0Change::default()
+        || rest_sleep.is_some()
+        || rest1 != Options1Change::default()
+    {
         return Err(failed(format!(
-            "doğrulanamadı: geri okunan değerler istenenle uyuşmuyor ({rest0:?} {rest1:?})"
+            "doğrulanamadı: geri okunan değerler istenenle uyuşmuyor ({rest0:?} {rest_sleep:?} {rest1:?})"
         )));
     }
     Ok(ApplyOutcome::Written { packets })
@@ -703,6 +735,7 @@ mod tests {
             debounce_ms: 4,
             lift_cutoff: 1,
             angle_snap: false,
+            sleep_s: None,
             keys: Vec::new(),
         }
     }
@@ -798,6 +831,51 @@ mod tests {
     }
 
     #[test]
+    fn sleep_written_and_verified() {
+        let m = FakeMouse::new();
+        let before = m.0.borrow().o0[0];
+        let mut p = profile();
+        p.sleep_s = Some(90);
+        assert_eq!(apply0(&m, &p, 0), Ok(ApplyOutcome::Written { packets: 1 }));
+        assert_eq!(m.sets(), vec![83]);
+        let (back, raw, _) = read_profile(&m).unwrap();
+        assert_eq!(back.sleep_s, Some(90));
+        assert_eq!(raw[44..46], 90u16.to_le_bytes());
+        // Öteki uyku alanları ve bilinen baytlar okunan değerden aynen korunur.
+        for i in (8..44).chain(46..61) {
+            assert_eq!(raw[i], before[i], "[{i}]");
+        }
+        // Aynı değer tekrar: SET yok.
+        assert_eq!(apply0(&m, &p, 0), Ok(ApplyOutcome::Unchanged));
+        assert_eq!(m.sets(), vec![83]);
+        // Tavan aşımı hiçbir şey göndermeden reddedilir.
+        let m = FakeMouse::new();
+        p.sleep_s = Some(3601);
+        assert!(matches!(apply0(&m, &p, 0), Err(MouseError::Failed(_))));
+        assert_eq!(m.calls(), 0);
+        // Yazma yutulursa geri okuma hatası verir.
+        let m = FakeMouse::new();
+        m.0.borrow_mut().ignore_writes = true;
+        p.sleep_s = Some(60);
+        assert!(
+            matches!(apply0(&m, &p, 0), Err(MouseError::Failed(s)) if s.contains("doğrulanamadı"))
+        );
+    }
+
+    #[test]
+    fn sleep_none_leaves_sleep_bytes_untouched() {
+        let m = FakeMouse::new();
+        let before = m.0.borrow().o0[0];
+        let mut p = profile();
+        p.report_rate_hz = 2000;
+        assert_eq!(p.sleep_s, None);
+        assert_eq!(apply0(&m, &p, 0), Ok(ApplyOutcome::Written { packets: 1 }));
+        let raw = m.0.borrow().o0[0];
+        assert_eq!(raw[40..48], before[40..48]);
+        assert_eq!(read_profile(&m).unwrap().0.sleep_s, Some(300));
+    }
+
+    #[test]
     fn apply_verifies_readback() {
         let m = FakeMouse::new();
         m.0.borrow_mut().ignore_writes = true;
@@ -850,6 +928,7 @@ mod tests {
             debounce_ms: 4,
             lift_cutoff: 1,
             angle_snap: false,
+            sleep_s: None,
             keys: Vec::new(),
         };
         assert_eq!(

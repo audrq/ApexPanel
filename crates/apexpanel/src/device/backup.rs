@@ -346,6 +346,7 @@ fn restore_with(
                 w.angle_snap = Some(o.angle_snap);
                 w.x_sensitivity = Some(o.x_sensitivity);
                 w.y_sensitivity = Some(o.y_sensitivity);
+                w.sleep_s = Some(o.sleep.rf_s).filter(|&v| v <= crate::config::SLEEP_MAX_S);
             }
             (*s, w)
         })
@@ -366,6 +367,7 @@ fn restore_with(
             angle_snap: Some(o.angle_snap),
             x_sensitivity: Some(o.x_sensitivity),
             y_sensitivity: Some(o.y_sensitivity),
+            sleep_s: Some(o.sleep.rf_s).filter(|&v| v <= crate::config::SLEEP_MAX_S),
             stages: Some(own.stages.clone()),
             active_stage: Some(own.active),
         },

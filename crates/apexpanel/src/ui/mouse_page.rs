@@ -1,0 +1,204 @@
+//! "Fare" sayfasının Slint ↔ `EditState` bağlantısı. Sonraki sayfalar (profiller, pil, tuşlar)
+//! aynı kalıbı ayrı dosyalarda izler: `install` geri çağrıları bağlar, `refresh` durumu arayüze yazar.
+
+use super::{model, AppWindow, MouseState, Shell, StageRow};
+use crate::config::{Profile, SLEEP_MAX_S};
+use crate::ipc::PipeRequest;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::rc::Rc;
+
+/// Açılır listedeki tarama hızları (sıra, `rate-index`).
+const RATES: [u32; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
+const DEBOUNCE_RANGE: (u8, u8) = (2, 10);
+const LIFT_LAST: u8 = 2;
+
+/// Seçili profili `f` ile değiştirir; değişiklik varsa `dirty` işaretler. Her durumda arayüz
+/// durumdan yeniden yazılır (yuvarlanan değerler kutulara geri döner).
+fn change(sh: &Shell, f: impl FnOnce(&mut Profile)) {
+    {
+        let mut st = sh.state.borrow_mut();
+        if let Some(cur) = st.profile() {
+            let mut next = cur.clone();
+            f(&mut next);
+            if next != *cur {
+                st.edit(|p| *p = next);
+            }
+        }
+    }
+    sh.refresh_all();
+}
+
+/// `read_mouse` cevabını (profil JSON'u) seçili profile işler; ad ve tuş atamalarına dokunmaz.
+fn fill_from_mouse(p: &mut Profile, m: Profile) {
+    p.dpi_stages = m.dpi_stages;
+    p.active_stage = m.active_stage;
+    p.report_rate_hz = m.report_rate_hz;
+    p.debounce_ms = m.debounce_ms;
+    p.lift_cutoff = m.lift_cutoff;
+    p.angle_snap = m.angle_snap;
+    p.sleep_s = m.sleep_s;
+}
+
+pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
+    let g = win.global::<MouseState>();
+    g.set_stages(ModelRc::new(VecModel::<StageRow>::default()));
+
+    let s = sh.clone();
+    g.on_profile_selected(move |i| {
+        {
+            let mut st = s.state.borrow_mut();
+            if let Some(name) = st
+                .cfg
+                .profiles
+                .get(i.max(0) as usize)
+                .map(|p| p.name.clone())
+            {
+                st.selected = name;
+            }
+        }
+        s.refresh_all();
+    });
+    let s = sh.clone();
+    g.on_stage_changed(move |i, v| {
+        change(&s, |p| {
+            model::set_stage(p, i.max(0) as usize, v.max(0) as u32)
+        });
+    });
+    let s = sh.clone();
+    g.on_stage_activated(move |i| {
+        change(&s, |p| {
+            if (i.max(0) as usize) < p.dpi_stages.len() {
+                p.active_stage = i as u8;
+            }
+        });
+    });
+    let s = sh.clone();
+    g.on_stage_added(move || {
+        let mut err = None;
+        change(&s, |p| err = model::add_stage(p).err());
+        if let Some(e) = err {
+            s.info(e, true);
+        }
+    });
+    let s = sh.clone();
+    g.on_stage_removed(move |i| {
+        let mut err = None;
+        change(&s, |p| {
+            err = model::remove_stage(p, i.max(0) as usize).err()
+        });
+        if let Some(e) = err {
+            s.info(e, true);
+        }
+    });
+    let s = sh.clone();
+    g.on_rate_selected(move |i| {
+        change(&s, |p| {
+            if let Some(&hz) = RATES.get(i.max(0) as usize) {
+                p.report_rate_hz = hz;
+            }
+        });
+    });
+    let s = sh.clone();
+    g.on_debounce_changed(move |v| {
+        let (lo, hi) = DEBOUNCE_RANGE;
+        change(&s, |p| {
+            p.debounce_ms = v.clamp(i32::from(lo), i32::from(hi)) as u8
+        });
+    });
+    let s = sh.clone();
+    g.on_lift_selected(move |i| {
+        change(&s, |p| {
+            p.lift_cutoff = i.clamp(0, i32::from(LIFT_LAST)) as u8
+        });
+    });
+    let s = sh.clone();
+    g.on_angle_toggled(move |on| change(&s, |p| p.angle_snap = on));
+    let s = sh.clone();
+    g.on_sleep_changed(move |v| {
+        change(&s, |p| {
+            p.sleep_s = Some(v.clamp(0, i32::from(SLEEP_MAX_S)) as u16)
+        });
+    });
+    let s = sh.clone();
+    g.on_sleep_cleared(move || change(&s, |p| p.sleep_s = None));
+
+    let s = sh.clone();
+    g.on_read_clicked(move || {
+        let Some(win) = s.win.upgrade() else { return };
+        win.global::<MouseState>().set_reading(true);
+        s.request(PipeRequest::ReadMouse, |sh, res| {
+            if let Some(win) = sh.win.upgrade() {
+                win.global::<MouseState>().set_reading(false);
+            }
+            match Shell::ok_data(res).and_then(|d| {
+                serde_json::from_value::<Profile>(d).map_err(|e| format!("Beklenmeyen cevap: {e}"))
+            }) {
+                Ok(m) => {
+                    change(sh, |p| fill_from_mouse(p, m));
+                    sh.info(
+                        "Fare ayarları okundu; kaydetmek için \"Kaydet ve uygula\".",
+                        false,
+                    );
+                }
+                Err(e) => sh.info(format!("Fareden okunamadı: {e}"), true),
+            }
+        });
+    });
+}
+
+/// Durumu arayüze yazar (yalnızca değişen değerler dokunulur).
+pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Profile>) {
+    let g = win.global::<MouseState>();
+    g.set_ready(p.is_some());
+
+    let shared: Vec<SharedString> = names.iter().map(|n| n.as_str().into()).collect();
+    let current: Vec<SharedString> = g.get_profile_names().iter().collect();
+    if current != shared {
+        g.set_profile_names(ModelRc::new(VecModel::from(shared)));
+    }
+    g.set_profile_index(
+        names
+            .iter()
+            .position(|n| n == selected)
+            .map_or(-1, |i| i as i32),
+    );
+
+    let default = Profile::default();
+    let p = p.unwrap_or(&default);
+    let stages: &[u32] = if names.is_empty() { &[] } else { &p.dpi_stages };
+
+    let rows = g.get_stages();
+    if let Some(vm) = rows.as_any().downcast_ref::<VecModel<StageRow>>() {
+        for (i, &d) in stages.iter().enumerate() {
+            let row = StageRow {
+                dpi: d as i32,
+                dpi_f: d as f32,
+            };
+            if i >= vm.row_count() {
+                vm.push(row);
+            } else if vm.row_data(i).as_ref() != Some(&row) {
+                vm.set_row_data(i, row);
+            }
+        }
+        while vm.row_count() > stages.len() {
+            vm.remove(vm.row_count() - 1);
+        }
+    }
+    g.set_active_stage(i32::from(p.active_stage));
+    g.set_can_add_stage(stages.len() < crate::config::MAX_STAGES);
+    g.set_can_remove_stage(stages.len() > 1);
+    g.set_rate_index(
+        RATES
+            .iter()
+            .position(|&r| r == p.report_rate_hz)
+            .map_or(3, |i| i as i32),
+    );
+    let (lo, hi) = DEBOUNCE_RANGE;
+    let db = i32::from(p.debounce_ms.clamp(lo, hi));
+    g.set_debounce(db);
+    g.set_debounce_f(db as f32);
+    g.set_lift_index(i32::from(p.lift_cutoff.min(LIFT_LAST)));
+    g.set_angle_snap(p.angle_snap);
+    g.set_sleep_set(p.sleep_s.is_some());
+    g.set_sleep_s(i32::from(p.sleep_s.unwrap_or(0)));
+}

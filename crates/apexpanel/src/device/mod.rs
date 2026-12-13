@@ -796,6 +796,7 @@ mod tests {
             debounce_ms: 4,
             lift_cutoff: 1,
             angle_snap: false,
+            sleep_s: None,
             keys: Vec::new(),
         }
     }
