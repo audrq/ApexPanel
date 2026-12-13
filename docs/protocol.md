@@ -83,7 +83,7 @@ Yazma modu yalnızca 5 SET_PROFILE, 83 MOUSE_SET_OPTIONPARAM0 ve 84 MOUSE_SET_OP
 | Yuva sayısı: 212 `[1]=0..7` hepsi geçerli cevap veriyor; yalnızca 0 ve 1'e geçiş denendi | Kısmen doğrulandı |
 
 ## Pil
-Pil yüzdesi alıcının F7 cevabında `[2]` baytında (gözlenen 0x57-0x5B = 87-91, yavaşça değişiyor); orijinal program pili bu yolla okuyor. Kullanıcı teyidi (2026-12-13, ikinci kayıt): orijinal program pili yüzde değil çubuk olarak gösteriyor; kullanıcı ~%75–90 okudu, aynı anda F7[2] = 0x56 = 86 → tutarlı. Fare kapalıyken davranışı doğrulanmadı (Faz 2). Durum (şarj/dolu) baytı bilinmiyor.
+Pil yüzdesi alıcının F7 cevabında `[2]` baytında (gözlenen 0x57-0x5B = 87-91, yavaşça değişiyor); orijinal program pili bu yolla okuyor. Kullanıcı teyidi (2026-12-13, ikinci kayıt): orijinal program pili yüzde değil çubuk olarak gösteriyor; kullanıcı ~%75–90 okudu, aynı anda F7[2] = 0x56 = 86 → tutarlı. Fare uykudayken (röle hazır olmuyor) F7[2] geçerli görünen bir değer döndürüyor (2026-12-13: uyanıkken 85, uykudayken 93); bu yüzden program fare uykudayken pili 'bilinmiyor' gösterir. Fare tamamen kapalıyken de aynı: röle hazır olmuyor ve F7[2] son bilinen değeri döndürüyor (2026-12-13, kullanıcı fareyi kapattı: 92). Doğrulandı. Durum (şarj/dolu) baytı bilinmiyor.
 JS'teki GET_BATTERY (130/131; `[1]` yüzde, `[2]` durum, `[3]` batteryLp) bu farede kullanılmıyor (fare boş cevap veriyor); JS'ten, doğrulanmadı.
 
 ## DPI bildirimi
