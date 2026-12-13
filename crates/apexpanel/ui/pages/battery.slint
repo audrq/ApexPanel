@@ -1,0 +1,16 @@
+import { VerticalBox } from "std-widgets.slint";
+
+// "Pil ve gösterge" sayfası (yer tutucu).
+export component BatteryPage inherits VerticalBox {
+    alignment: start;
+    padding: 24px;
+    Text {
+        text: "Pil ve gösterge";
+        font-size: 24px;
+        font-weight: 600;
+    }
+    Text {
+        text: "Hazırlanıyor";
+        opacity: 0.7;
+    }
+}

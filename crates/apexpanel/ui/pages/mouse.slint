@@ -1,0 +1,16 @@
+import { VerticalBox } from "std-widgets.slint";
+
+// "Fare" sayfası (yer tutucu).
+export component MousePage inherits VerticalBox {
+    alignment: start;
+    padding: 24px;
+    Text {
+        text: "Fare";
+        font-size: 24px;
+        font-weight: 600;
+    }
+    Text {
+        text: "Hazırlanıyor";
+        opacity: 0.7;
+    }
+}

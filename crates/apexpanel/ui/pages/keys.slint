@@ -1,0 +1,16 @@
+import { VerticalBox } from "std-widgets.slint";
+
+// "Tuşlar" sayfası (yer tutucu).
+export component KeysPage inherits VerticalBox {
+    alignment: start;
+    padding: 24px;
+    Text {
+        text: "Tuşlar";
+        font-size: 24px;
+        font-weight: 600;
+    }
+    Text {
+        text: "Hazırlanıyor";
+        opacity: 0.7;
+    }
+}

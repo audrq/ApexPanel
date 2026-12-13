@@ -1,0 +1,16 @@
+import { VerticalBox } from "std-widgets.slint";
+
+// "Yedek ve hakkında" sayfası (yer tutucu).
+export component AboutPage inherits VerticalBox {
+    alignment: start;
+    padding: 24px;
+    Text {
+        text: "Yedek ve hakkında";
+        font-size: 24px;
+        font-weight: 600;
+    }
+    Text {
+        text: "Hazırlanıyor";
+        opacity: 0.7;
+    }
+}

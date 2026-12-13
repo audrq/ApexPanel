@@ -12,6 +12,7 @@ mod logic;
 mod osd;
 mod pipe;
 mod tray;
+mod ui;
 
 use std::ptr::null;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
@@ -50,6 +51,11 @@ fn main() {
     // SAFETY: süreç başında, hiçbir pencere yaratılmadan çağrılır; başarısızlık zararsızdır.
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
+    // Ayar penceresi ayrı süreçtir; arka plan parçası Slint'e dokunmaz.
+    if std::env::args().any(|a| a == "--ui") {
+        std::process::exit(ui::run());
     }
 
     #[cfg(debug_assertions)]

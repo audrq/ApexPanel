@@ -1,0 +1,86 @@
+import { Palette } from "std-widgets.slint";
+import { MousePage } from "pages/mouse.slint";
+import { KeysPage } from "pages/keys.slint";
+import { ProfilesPage } from "pages/profiles.slint";
+import { BatteryPage } from "pages/battery.slint";
+import { AboutPage } from "pages/about.slint";
+
+export component AppWindow inherits Window {
+    title: "ApexPanel";
+    preferred-width: 920px;
+    preferred-height: 620px;
+    min-width: 760px;
+    min-height: 520px;
+    background: Palette.background;
+
+    in property <string> status-text: "Bağlı değil";
+    in property <bool> connected: false;
+    in-out property <int> current-page: 0;
+
+    property <[string]> pages: ["Fare", "Tuşlar", "Profiller", "Pil ve gösterge", "Yedek ve hakkında"];
+
+    VerticalLayout {
+        // Üstte ince durum şeridi.
+        Rectangle {
+            height: 32px;
+            background: Palette.alternate-background;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                alignment: start;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: root.connected ? #2e9e5b : Palette.foreground.with-alpha(0.4);
+                }
+                Text {
+                    text: root.status-text;
+                    color: Palette.foreground;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            // Gezinme listesi.
+            Rectangle {
+                width: 200px;
+                background: Palette.alternate-background;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 2px;
+                    alignment: start;
+                    for name[i] in root.pages: Rectangle {
+                        height: 36px;
+                        border-radius: 6px;
+                        background: root.current-page == i ? Palette.accent-background.with-alpha(0.25)
+                            : touch.has-hover ? Palette.foreground.with-alpha(0.08) : transparent;
+                        Text {
+                            x: 12px;
+                            text: name;
+                            color: Palette.foreground;
+                            vertical-alignment: center;
+                            font-size: 14px;
+                        }
+                        touch := TouchArea {
+                            clicked => { root.current-page = i; }
+                        }
+                    }
+                }
+            }
+
+            // Seçili sayfa.
+            Rectangle {
+                if root.current-page == 0: MousePage { }
+                if root.current-page == 1: KeysPage { }
+                if root.current-page == 2: ProfilesPage { }
+                if root.current-page == 3: BatteryPage { }
+                if root.current-page == 4: AboutPage { }
+            }
+        }
+    }
+}
