@@ -51,12 +51,12 @@ Yankılı cevaplarda `[0..8]` isteğin başlığının yankısıdır: `[7]` iste
 | 143 GET_INFOR | `8F DB 06 00 00 05 00 70` | Doğrulandı (2026-12-13) |
 | 212 OPTIONPARAM1 (istekte `[1]` = profil) | `[1]` profil, `[2]` etkin DPI kademesi (0 tabanlı), `[3]` kademe üst sınırı (8), `[8..24]` 8 DPI u16 LE (400, 800, 1200, 1600, 2400, 3200, 0, 0), `[24..40]` ikinci 8'li (büyük olasılıkla Y), `[40..64]` kademe renkleri (RGB). Profil 1 de cevap verdi (dahili yuva) | Doğrulandı (2026-12-13); ikinci 8'linin Y olması doğrulanmadı |
 | 211 OPTIONPARAM0 | `[8]` profil, `[9]` tarama hızı (0x82 = 4000 Hz; 1=1000, 2=500, 4=250, 8=125, 0x81=8000, 0x84=2000), `[10]` debounce 4 ms, `[12..14]` bayraklar (0x0004 smooth), `[50]`/`[51]` x/y hassasiyet 0x64, `[52]` kaldırma 0, `[53]` açı yakalama 1 | Doğrulandı (2026-12-13); ışık `[24..32]` ve uyku `[40..48]` alt alanları çözülmedi |
-
-İkinci kayıtta orijinal program 211 ve 212 isteklerini bizimkiyle bayt bayt aynı gönderdi (`D3 …2C`, `D4 00 …2B`) ve aynı cevapları aldı; röle akışı ve bu iki çözücü orijinalle doğrulandı (2026-12-13).
 | 208 KEYMATRIX | Komut yankısı YOK: veri bayt 0'dan başlar; 4 baytlık girişler (`01 00 F0 00`, `01 00 F1 00`, …). Geçerlilik yankıyla denetlenemez | Doğrulandı (2026-12-13) |
 | 209 FNMATRIX | Yankısız; cevap `FF FF …` (Fn katmanı boş görünüyor) | Doğrulandı (2026-12-13) |
 | 130, 131 | Tamamı sıfır (pil için fareye sorulmaz) | Doğrulandı (2026-12-13) |
 | 133, 145, 146 | Yalnızca komut yankısı + sağlama; bu farede veri yok | Doğrulandı (2026-12-13) |
+
+İkinci kayıtta orijinal program 211 ve 212 isteklerini bizimkiyle bayt bayt aynı gönderdi (`D3 …2C`, `D4 00 …2B`) ve aynı cevapları aldı; röle akışı ve bu iki çözücü orijinalle doğrulandı (2026-12-13).
 
 Fare komut tablosu (orijinalde `MOUSE_SET_OPTIONPARAM0` içeren tek sınıf), JS'ten, doğrulanmadı (yalnızca yukarıda geçenler doğrulandı):
 SET_REV=0, GET_REV=128, SET_WIRELESS_SYNC=1, SET_RESERT=2, SET/GET_REPORT=4/132, SET/GET_PROFILE=5/133,
