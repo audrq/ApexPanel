@@ -67,6 +67,23 @@ pub const GET_BATTERY_CANDIDATES: [u8; 2] = [130, 131];
 /// Alıcıya özgü durum sorgusu (cevap `AA 55 ..`); READ_COMMANDS'a dahil değil.
 pub const DONGLE_GET_STATUS: u8 = 253;
 
+/// Alıcının röle durumu (cevap `<hazır> 00 <pil%> ..`); sağlamasız gönderilir, READ_COMMANDS'a dahil değil.
+pub const RELAY_STATUS: u8 = 0xF7;
+/// Alıcının röle okuması (fareden gelen 64 baytlık cevap); sağlamasız gönderilir, READ_COMMANDS'a dahil değil.
+pub const RELAY_READ: u8 = 0xFC;
+
+/// Fareye alıcı üzerinden (röle) gönderilecek okuma komutları, artan sırada.
+pub const MOUSE_READ_COMMANDS: &[(&str, u8)] = &[
+    ("GET_REV", GET_REV),
+    ("GET_INFOR", GET_INFOR),
+    ("MOUSE_GET_KEYMATRIX", MOUSE_GET_KEYMATRIX),
+    ("MOUSE_GET_FNMATRIX", MOUSE_GET_FNMATRIX),
+    ("MOUSE_GET_USERPIC", MOUSE_GET_USERPIC),
+    ("MOUSE_GET_OPTIONPARAM0", MOUSE_GET_OPTIONPARAM0),
+    ("MOUSE_GET_OPTIONPARAM1", MOUSE_GET_OPTIONPARAM1),
+    ("GET_CONTROLRECOIL", GET_CONTROLRECOIL),
+];
+
 /// Güvenle okunabilen GET komutları (yasak listedekiler hariç), artan sırada.
 pub const READ_COMMANDS: &[(&str, u8)] = &[
     ("GET_REV", GET_REV),
@@ -109,6 +126,19 @@ mod tests {
     #[test]
     fn dongle_status_passes_readonly() {
         assert!(check(DONGLE_GET_STATUS, SafetyMode::ReadOnly).is_ok());
+    }
+
+    #[test]
+    fn relay_and_mouse_commands_pass_readonly() {
+        assert!(check(RELAY_STATUS, SafetyMode::ReadOnly).is_ok());
+        assert!(check(RELAY_READ, SafetyMode::ReadOnly).is_ok());
+        assert!(!READ_COMMANDS
+            .iter()
+            .any(|(_, c)| *c == RELAY_STATUS || *c == RELAY_READ));
+        for (name, c) in MOUSE_READ_COMMANDS {
+            assert!(check(*c, SafetyMode::ReadOnly).is_ok(), "{name}");
+        }
+        assert!(MOUSE_READ_COMMANDS.windows(2).all(|w| w[0].1 < w[1].1));
     }
 
     #[test]

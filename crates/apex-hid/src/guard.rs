@@ -1,10 +1,12 @@
 //! Orijinal AJAZZ sürücüsünün çalışıp çalışmadığını algılar (ToolHelp32 süreç listesi).
 
 /// Süreç adı orijinal sürücüye ait mi? `AJAZZ Driver` ile başlar (gerçek ad
-/// `AJAZZ Driver（R）.exe`, tam genişlikli parantez) ya da `iot_driver.exe`; büyük/küçük harf önemsiz.
+/// `AJAZZ Driver（R）.exe`, tam genişlikli parantez) ya da `iot_driver` ile başlayıp `.exe` ile biter
+/// (gerçek ad `iot_driver_v193.exe`, sürüme göre sonek değişir); büyük/küçük harf önemsiz.
 pub fn is_original_driver_name(name: &str) -> bool {
     let lower = name.to_lowercase();
-    lower.starts_with("ajazz driver") || lower == "iot_driver.exe"
+    lower.starts_with("ajazz driver")
+        || (lower.starts_with("iot_driver") && lower.ends_with(".exe"))
 }
 
 /// Sürücü süreçlerinden biri çalışıyor mu?
@@ -82,6 +84,8 @@ mod tests {
         assert!(is_original_driver_name("ajazz driver (R).exe"));
         assert!(is_original_driver_name("iot_driver.exe"));
         assert!(is_original_driver_name("IOT_Driver.EXE"));
+        assert!(is_original_driver_name("iot_driver_v193.exe"));
+        assert!(is_original_driver_name("IOT_DRIVER_V200.EXE"));
     }
 
     #[test]

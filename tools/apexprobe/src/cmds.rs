@@ -8,10 +8,14 @@ use std::time::Duration;
 use apex_hid::{
     list, list_vendor_inputs, DeviceInfo, DeviceKind, HidError, Transport, VendorInput,
 };
-use apex_proto::cmd::{DONGLE_GET_STATUS, GET_BATTERY_CANDIDATES, READ_COMMANDS};
+use apex_proto::cmd::{
+    DONGLE_GET_STATUS, GET_BATTERY_CANDIDATES, MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1,
+    MOUSE_READ_COMMANDS, READ_COMMANDS, RELAY_STATUS,
+};
 use apex_proto::{
-    apply_checksum, check, decode_dongle_status, decode_input_report, is_invalid_response,
-    ChecksumAlgo, ChecksumPos, InputEvent, Packet, SafetyMode,
+    apply_checksum, check, decode_dongle_status, decode_dpi, decode_input_report, decode_options0,
+    decode_relay_status, is_invalid_response, ChecksumAlgo, ChecksumPos, InputEvent, Packet,
+    SafetyMode,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -127,6 +131,24 @@ pub struct GetArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct MgetArgs {
+    /// Fare komutu (onluk ya da 0x onaltılık); BIT7 sağlamayla röleyle gönderilir
+    #[arg(value_parser = parse_u8)]
+    pub cmd: u8,
+    /// Paket baytı: i=v (i 1..=63), tekrarlanabilir
+    #[arg(long = "byte", value_parser = parse_byte)]
+    pub bytes: Vec<(usize, u8)>,
+    #[arg(long, value_enum, default_value = "dongle")]
+    pub device: DeviceArg,
+}
+
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    #[arg(long, value_enum, default_value = "dongle")]
+    pub device: DeviceArg,
+}
+
+#[derive(Debug, Args)]
 pub struct ScanArgs {
     #[command(flatten)]
     pub common: Common,
@@ -148,6 +170,10 @@ pub enum Command {
     List,
     /// Tek okuma komutu gönder
     Get(GetArgs),
+    /// Fareye alıcı üzerinden (röle) tek okuma komutu gönder
+    Mget(MgetArgs),
+    /// Alıcının röle durumunu (pil, hazır, boşta) bir kez oku
+    Status(StatusArgs),
     /// Tüm okuma komutlarını dene, docs/captures altına yaz
     Scan(ScanArgs),
     /// Giriş raporlarını dinle
@@ -258,6 +284,8 @@ pub fn run() -> Result<(), ProbeError> {
     match Cli::parse().command {
         Command::List => cmd_list(),
         Command::Get(a) => cmd_get(&a),
+        Command::Mget(a) => cmd_mget(&a),
+        Command::Status(a) => cmd_status(&a),
         Command::Scan(a) => cmd_scan(&a),
         Command::Listen(a) => cmd_listen(&a),
         Command::Backup(a) => cmd_backup(&a),
@@ -295,7 +323,54 @@ fn cmd_get(a: &GetArgs) -> Result<(), ProbeError> {
     Ok(())
 }
 
+/// Fare komutlarının alıcı rölesi için sağlaması: BIT7, ters toplam.
+fn build_mouse_request(cmd: u8, bytes: &[(usize, u8)]) -> Result<Packet, ProbeError> {
+    build_request(cmd, bytes, PosArg::Bit7, AlgoArg::Inv)
+}
+
+fn cmd_mget(a: &MgetArgs) -> Result<(), ProbeError> {
+    let req = build_mouse_request(a.cmd, &a.bytes)?;
+    let info = pick_device(a.device)?;
+    let t = Transport::open(&info)?;
+    let resp = t.exchange_mouse(&req, SafetyMode::ReadOnly)?;
+    println!("istek:\n{}\ncevap:\n{}", hexdump(&req.0), hexdump(&resp));
+    println!("{}", validity(&req, &resp));
+    match a.cmd {
+        MOUSE_GET_OPTIONPARAM1 => match decode_dpi(&resp) {
+            Ok(d) => println!(
+                "DPI: profil {}, etkin kademe {} (0 tabanlı), üst sınır {}, kademeler {:?}",
+                d.profile, d.active, d.max_stages, d.stages
+            ),
+            Err(e) => println!("DPI çözülemedi: {e}"),
+        },
+        MOUSE_GET_OPTIONPARAM0 => match decode_options0(&resp) {
+            Ok(o) => println!("{o:?}"),
+            Err(e) => println!("ayarlar çözülemedi: {e}"),
+        },
+        _ => {}
+    }
+    Ok(())
+}
+
+fn cmd_status(a: &StatusArgs) -> Result<(), ProbeError> {
+    let info = pick_device(a.device)?;
+    let t = Transport::open(&info)?;
+    let resp = t.exchange(
+        &Packet::new(RELAY_STATUS),
+        SafetyMode::ReadOnly,
+        Duration::from_millis(10),
+    )?;
+    println!("cevap:\n{}", hexdump(&resp));
+    let s = decode_relay_status(&resp).map_err(|e| ProbeError(e.to_string()))?;
+    println!(
+        "hazır: {}, pil: %{} (yüksek olasılıkla; kullanıcı teyidi bekliyor), boşta: {}",
+        s.ready, s.battery_percent, s.idle
+    );
+    Ok(())
+}
+
 struct Probe {
+    key: String,
     name: String,
     value: u8,
     request: Option<Packet>,
@@ -339,6 +414,7 @@ fn probe_all(c: &Common, gap: Duration) -> Result<(DeviceInfo, Vec<Probe>), Prob
             }
         };
         out.push(Probe {
+            key: value.to_string(),
             name,
             value,
             request,
@@ -410,14 +486,79 @@ fn backup_answers(probes: &[Probe]) -> (serde_json::Map<String, serde_json::Valu
             (Ok(r), _) => format!("GEÇERSİZ: {}", hex_flat(r)),
             (Err(e), _) => format!("HATA: {e}"),
         };
-        map.insert(p.value.to_string(), serde_json::Value::String(v));
+        map.insert(p.key.clone(), serde_json::Value::String(v));
     }
     (map, valid)
+}
+
+/// Fare okumalarını röleyle yapar (OPTIONPARAM1 için profil 0 ve 1 ayrı); Timeout sonrası aktarımı yeniden açar.
+fn probe_mouse(info: &DeviceInfo, gap: Duration) -> Result<Vec<Probe>, ProbeError> {
+    let mut t = Transport::open(info)?;
+    // (JSON anahtarı, komut adı, komut, ek baytlar)
+    type Item = (String, String, u8, Vec<(usize, u8)>);
+    let mut items: Vec<Item> = Vec::new();
+    for (name, v) in MOUSE_READ_COMMANDS {
+        if *v == MOUSE_GET_OPTIONPARAM1 {
+            for p in [0u8, 1] {
+                items.push((format!("{v}_p{p}"), name.to_string(), *v, vec![(1, p)]));
+            }
+        } else {
+            items.push((v.to_string(), name.to_string(), *v, Vec::new()));
+        }
+    }
+    let mut out = Vec::new();
+    for (i, (key, name, value, bytes)) in items.into_iter().enumerate() {
+        if i > 0 {
+            sleep(gap);
+        }
+        let (request, result) = match build_mouse_request(value, &bytes) {
+            Err(e) => (None, Err(e.0)),
+            Ok(p) => {
+                let r = t.exchange_mouse(&p, SafetyMode::ReadOnly);
+                let timed_out = matches!(r, Err(HidError::Timeout));
+                let r = r.map_err(|e| match e {
+                    HidError::Timeout => "TIMEOUT".to_string(),
+                    e => e.to_string(),
+                });
+                if timed_out {
+                    if let Ok(n) = Transport::open(info) {
+                        t = n;
+                    }
+                }
+                (Some(p), r)
+            }
+        };
+        out.push(Probe {
+            key,
+            name,
+            value,
+            request,
+            result,
+        });
+    }
+    Ok(out)
+}
+
+fn relay_status_hex(info: &DeviceInfo) -> String {
+    let r = Transport::open(info).and_then(|t| {
+        t.exchange(
+            &Packet::new(RELAY_STATUS),
+            SafetyMode::ReadOnly,
+            Duration::from_millis(10),
+        )
+    });
+    match r {
+        Ok(r) => hex_flat(&r),
+        Err(e) => format!("HATA: {e}"),
+    }
 }
 
 fn cmd_backup(c: &Common) -> Result<(), ProbeError> {
     let (info, probes) = probe_all(c, Duration::from_millis(50))?;
     let (cevaplar, gecerli) = backup_answers(&probes);
+    let mouse = probe_mouse(&info, Duration::from_millis(50))?;
+    let (fare, fare_gecerli) = backup_answers(&mouse);
+    let durum_f7 = relay_status_hex(&info);
     let now = chrono::Local::now();
     let doc = serde_json::json!({
         "tarih": now.to_rfc3339(),
@@ -426,6 +567,9 @@ fn cmd_backup(c: &Common) -> Result<(), ProbeError> {
         "algo": c.algo.name(),
         "gecerli_sayisi": gecerli,
         "cevaplar": cevaplar,
+        "fare_gecerli_sayisi": fare_gecerli,
+        "fare": fare,
+        "durum_f7": durum_f7,
     });
     let appdata =
         std::env::var("APPDATA").map_err(|_| ProbeError("APPDATA ortam değişkeni yok".into()))?;
@@ -532,6 +676,7 @@ mod tests {
             let mut r = [0u8; 64];
             r[..head.len()].copy_from_slice(head);
             Probe {
+                key: value.to_string(),
                 name: String::new(),
                 value,
                 request: Some(Packet::new(value)),
@@ -548,6 +693,27 @@ mod tests {
         assert!(m["165"].as_str().unwrap().starts_with("A5 01"));
         assert!(m["128"].as_str().unwrap().starts_with("GEÇERSİZ: AA 55"));
         assert!(m["253"].as_str().unwrap().starts_with("AA 55"));
+    }
+
+    #[test]
+    fn mget_parses_and_builds_bit7_request() {
+        let c = Cli::try_parse_from(["apexprobe", "mget", "212", "--byte", "1=1"]).unwrap();
+        let Command::Mget(a) = c.command else {
+            panic!()
+        };
+        assert_eq!((a.cmd, a.device), (212, DeviceArg::Dongle));
+        let p = build_mouse_request(a.cmd, &a.bytes).unwrap();
+        assert_eq!((p.0[0], p.0[1]), (212, 1));
+        assert_eq!(p.0[7], 0xFF - (212 + 1));
+        // Yasak ve SET komutları G/Ç'den önce reddedilir.
+        assert!(build_mouse_request(44, &[]).is_err());
+        assert!(build_mouse_request(84, &[]).is_err());
+    }
+
+    #[test]
+    fn status_parses() {
+        let c = Cli::try_parse_from(["apexprobe", "status"]).unwrap();
+        assert!(matches!(c.command, Command::Status(_)));
     }
 
     #[test]

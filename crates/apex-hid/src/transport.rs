@@ -1,5 +1,6 @@
 //! Güvenli feature report alışverişi.
 
+use apex_proto::cmd::{RELAY_READ, RELAY_STATUS};
 use apex_proto::{check, Packet, SafetyError, SafetyMode};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,12 +12,23 @@ use std::time::Duration;
 /// zaman aşımı üretmez.
 pub const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Röle hazır sorgusu aralığı ve en çok deneme sayısı (gözlenen hazır olma süresi 0,1-0,4 sn).
+const RELAY_POLL_INTERVAL: Duration = Duration::from_millis(60);
+const RELAY_MAX_POLLS: usize = 20;
+/// Röle adımlarında gönder ile oku arasındaki bekleme.
+const RELAY_STEP_DELAY: Duration = Duration::from_millis(10);
+
 #[derive(Debug)]
 pub enum HidError {
     OriginalDriverRunning,
     /// Güvenlik süzgeci reddetti; aygıta hiçbir şey gönderilmedi.
     Blocked(SafetyError),
     Timeout,
+    /// Röle fareden komuta uygun cevap getirmedi (cevabın komut baytı farklı).
+    InvalidResponse {
+        expected: u8,
+        got: u8,
+    },
     Hid(String),
     NotFound,
 }
@@ -32,6 +44,10 @@ impl fmt::Display for HidError {
             HidError::Timeout => write!(
                 f,
                 "aygıt 1 sn içinde cevap vermedi (fare kapalı/uykuda olabilir)"
+            ),
+            HidError::InvalidResponse { expected, got } => write!(
+                f,
+                "fare cevabı geçersiz: beklenen komut {expected:02X}, gelen {got:02X}"
             ),
             HidError::Hid(m) => write!(f, "HID hatası: {m}"),
             HidError::NotFound => write!(f, "aygıt bulunamadı"),
@@ -125,6 +141,53 @@ impl Transport {
         check(p.cmd(), mode)?;
         // Kilit, başka bir çağıranın zaman aşımı bayrağını görebilmemiz için bayraktan önce alınır.
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.exchange_locked(p, delay)
+    }
+
+    /// Fareyle alıcı üzerinden (röle) konuşur; bütün akış tek kilit altında koşar.
+    /// Güvenlik süzgeci G/Ç'den ÖNCE çalışır. Akış: `p` gönder (bayat cevap yok sayılır),
+    /// `RELAY_STATUS` (sağlamasız) cevap[0]==1 olana kadar yokla, `RELAY_READ` (sağlamasız) ile
+    /// fare cevabını al. Hazır olmazsa `Timeout` (taşıyıcı bozulmaz), cevabın komut baytı
+    /// `p.cmd()` değilse `InvalidResponse`.
+    pub fn exchange_mouse(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
+        self.exchange_mouse_with(p, mode, RELAY_POLL_INTERVAL)
+    }
+
+    fn exchange_mouse_with(
+        &self,
+        p: &Packet,
+        mode: SafetyMode,
+        poll: Duration,
+    ) -> Result<[u8; 64], HidError> {
+        check(p.cmd(), mode)?;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.exchange_locked(p, RELAY_STEP_DELAY)?;
+        let status = Packet::new(RELAY_STATUS);
+        let mut ready = false;
+        for i in 0..RELAY_MAX_POLLS {
+            if i > 0 {
+                std::thread::sleep(poll);
+            }
+            if self.exchange_locked(&status, RELAY_STEP_DELAY)?[0] == 1 {
+                ready = true;
+                break;
+            }
+        }
+        if !ready {
+            return Err(HidError::Timeout);
+        }
+        let r = self.exchange_locked(&Packet::new(RELAY_READ), RELAY_STEP_DELAY)?;
+        if r[0] != p.cmd() {
+            return Err(HidError::InvalidResponse {
+                expected: p.cmd(),
+                got: r[0],
+            });
+        }
+        Ok(r)
+    }
+
+    /// Kilit çağıranda tutulur; güvenlik denetimi çağıranın işidir.
+    fn exchange_locked(&self, p: &Packet, delay: Duration) -> Result<[u8; 64], HidError> {
         if self.poisoned.load(Ordering::SeqCst) {
             return Err(HidError::Timeout);
         }
@@ -309,5 +372,110 @@ mod tests {
         let t = Transport::with_io(fake);
         let r = t.exchange(&get(), SafetyMode::ReadOnly, Duration::ZERO);
         assert!(matches!(r, Err(HidError::Hid(_))));
+    }
+
+    /// Röle sahtesi: son gönderilen komuta göre cevap verir.
+    struct RelayFake {
+        sent: Mutex<Vec<u8>>,
+        /// Kaçıncı F7'de hazır olunur (1 tabanlı); 0 = hiç.
+        ready_at: usize,
+        status_calls: AtomicUsize,
+        mouse_reply_cmd: u8,
+    }
+
+    impl RelayFake {
+        fn new(ready_at: usize, mouse_reply_cmd: u8) -> Arc<RelayFake> {
+            Arc::new(RelayFake {
+                sent: Mutex::new(Vec::new()),
+                ready_at,
+                status_calls: AtomicUsize::new(0),
+                mouse_reply_cmd,
+            })
+        }
+        fn log(&self) -> Vec<u8> {
+            self.sent.lock().unwrap().clone()
+        }
+    }
+
+    impl FeatureIo for RelayFake {
+        fn send(&self, b: &[u8]) -> Result<(), HidError> {
+            self.sent.lock().unwrap().push(b[1]);
+            // Röle komutları sağlamasız, fare komutu BIT7 sağlamalı olmalı.
+            if b[1] == RELAY_STATUS || b[1] == RELAY_READ {
+                assert!(b[2..].iter().all(|&x| x == 0));
+            }
+            Ok(())
+        }
+        fn recv(&self, buf: &mut [u8]) -> Result<usize, HidError> {
+            let last = *self.sent.lock().unwrap().last().unwrap();
+            buf.fill(0);
+            match last {
+                RELAY_STATUS => {
+                    let n = self.status_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    buf[1] = u8::from(self.ready_at != 0 && n >= self.ready_at);
+                    buf[3] = 0x58;
+                }
+                RELAY_READ => buf[1] = self.mouse_reply_cmd,
+                _ => buf[1] = 0xEE, // bayat cevap
+            }
+            Ok(65)
+        }
+    }
+
+    fn mouse_get() -> Packet {
+        Packet::new(0xD4)
+    }
+
+    #[test]
+    fn relay_happy_path() {
+        let fake = RelayFake::new(3, 0xD4);
+        let t = Transport::with_io(fake.clone());
+        let r = t
+            .exchange_mouse_with(&mouse_get(), SafetyMode::ReadOnly, Duration::from_millis(1))
+            .unwrap();
+        assert_eq!(r[0], 0xD4);
+        assert_eq!(
+            fake.log(),
+            vec![0xD4, RELAY_STATUS, RELAY_STATUS, RELAY_STATUS, RELAY_READ]
+        );
+    }
+
+    #[test]
+    fn relay_never_ready_times_out_without_poisoning() {
+        let fake = RelayFake::new(0, 0xD4);
+        let t = Transport::with_io(fake.clone());
+        let r = t.exchange_mouse_with(&mouse_get(), SafetyMode::ReadOnly, Duration::from_millis(1));
+        assert!(matches!(r, Err(HidError::Timeout)));
+        assert_eq!(fake.status_calls.load(Ordering::SeqCst), RELAY_MAX_POLLS);
+        assert!(!fake.log().contains(&RELAY_READ));
+        // Taşıyıcı bozulmadı: sonraki çağrı yine aygıta gider.
+        let before = fake.log().len();
+        let _ = t.exchange_mouse_with(&mouse_get(), SafetyMode::ReadOnly, Duration::from_millis(1));
+        assert!(fake.log().len() > before);
+    }
+
+    #[test]
+    fn relay_wrong_reply_command_is_invalid_response() {
+        let fake = RelayFake::new(1, 0xD3);
+        let t = Transport::with_io(fake);
+        let r = t.exchange_mouse_with(&mouse_get(), SafetyMode::ReadOnly, Duration::from_millis(1));
+        assert!(matches!(
+            r,
+            Err(HidError::InvalidResponse {
+                expected: 0xD4,
+                got: 0xD3
+            })
+        ));
+    }
+
+    #[test]
+    fn relay_blocked_command_never_touches_io() {
+        let fake = RelayFake::new(1, 0xD4);
+        let t = Transport::with_io(fake.clone());
+        for c in [44u8, 83] {
+            let r = t.exchange_mouse(&Packet::new(c), SafetyMode::ReadOnly);
+            assert!(matches!(r, Err(HidError::Blocked(_))));
+        }
+        assert!(fake.log().is_empty());
     }
 }

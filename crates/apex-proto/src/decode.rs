@@ -1,11 +1,16 @@
 //! Cevap ve bildirim çözücüleri (G/Ç yok). Biçimler gerçek cihazda doğrulanmıştır.
 
+use crate::cmd::{MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1};
 use crate::packet::Packet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
     /// Cevap beklenen başlıkla başlamıyor.
     BadHeader { expected: [u8; 2], got: [u8; 2] },
+    /// Cevabın komut baytı beklenen komut değil.
+    WrongCommand { expected: u8, got: u8 },
+    /// Alan değeri izin verilen aralıkta ya da biçimde değil.
+    OutOfRange(&'static str),
 }
 
 impl std::fmt::Display for DecodeError {
@@ -16,6 +21,11 @@ impl std::fmt::Display for DecodeError {
                 "beklenmeyen başlık: beklenen {:02X} {:02X}, gelen {:02X} {:02X}",
                 expected[0], expected[1], got[0], got[1]
             ),
+            DecodeError::WrongCommand { expected, got } => write!(
+                f,
+                "beklenmeyen komut baytı: beklenen {expected:02X}, gelen {got:02X}"
+            ),
+            DecodeError::OutOfRange(what) => write!(f, "değer aralık dışı: {what}"),
         }
     }
 }
@@ -43,6 +53,114 @@ pub fn decode_dongle_status(r: &[u8; 64]) -> Result<DongleStatus, DecodeError> {
         });
     }
     Ok(DongleStatus { raw_state: r[2] })
+}
+
+/// Alıcının röle durumu (istek 0xF7, sağlamasız): `<hazır> 00 <pil%> 01 00 <boşta> 02 ..`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelayStatus {
+    /// `r[0] == 1`: fareden cevap hazır.
+    pub ready: bool,
+    /// `r[2]`: pil yüzdesi. Yüksek olasılıkla pil alanı; kullanıcı teyidi bekliyor.
+    pub battery_percent: u8,
+    /// `r[5] == 1`: komut işlenmiyor (boşta).
+    pub idle: bool,
+    /// İlk 8 ham bayt.
+    pub raw: [u8; 8],
+}
+
+pub fn decode_relay_status(r: &[u8; 64]) -> Result<RelayStatus, DecodeError> {
+    if r[2] > 100 {
+        return Err(DecodeError::OutOfRange("pil yüzdesi"));
+    }
+    let mut raw = [0u8; 8];
+    raw.copy_from_slice(&r[..8]);
+    Ok(RelayStatus {
+        ready: r[0] == 1,
+        battery_percent: r[2],
+        idle: r[5] == 1,
+        raw,
+    })
+}
+
+fn expect_cmd(r: &[u8; 64], cmd: u8) -> Result<(), DecodeError> {
+    if r[0] != cmd {
+        return Err(DecodeError::WrongCommand {
+            expected: cmd,
+            got: r[0],
+        });
+    }
+    Ok(())
+}
+
+/// DPI kademeleri (MOUSE_GET_OPTIONPARAM1 cevabı).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DpiStages {
+    pub profile: u8,
+    /// Etkin kademe (0 tabanlı).
+    pub active: u8,
+    pub max_stages: u8,
+    /// `r[8..24]` u16 LE; 0 olanlar dahil değil.
+    pub stages: Vec<u32>,
+}
+
+pub fn decode_dpi(r: &[u8; 64]) -> Result<DpiStages, DecodeError> {
+    expect_cmd(r, MOUSE_GET_OPTIONPARAM1)?;
+    let mut stages = Vec::new();
+    for i in 0..8 {
+        let v = u32::from(u16::from_le_bytes([r[8 + 2 * i], r[9 + 2 * i]]));
+        if v == 0 {
+            continue;
+        }
+        if !(50..=42000).contains(&v) || v % 50 != 0 {
+            return Err(DecodeError::OutOfRange("DPI değeri"));
+        }
+        stages.push(v);
+    }
+    if usize::from(r[2]) >= stages.len() {
+        return Err(DecodeError::OutOfRange("etkin DPI kademesi"));
+    }
+    Ok(DpiStages {
+        profile: r[1],
+        active: r[2],
+        max_stages: r[3],
+        stages,
+    })
+}
+
+/// Fare ayarları (MOUSE_GET_OPTIONPARAM0 cevabı); ışık ve uyku alt alanları çözülmedi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MouseOptions {
+    pub profile: u8,
+    /// Tarama hızı; tanınmayan kod için `None`.
+    pub report_rate_hz: Option<u32>,
+    pub debounce_ms: u8,
+    pub x_sensitivity: u8,
+    pub y_sensitivity: u8,
+    pub lift_cutoff: u8,
+    pub angle_snap: bool,
+}
+
+pub fn decode_options0(r: &[u8; 64]) -> Result<MouseOptions, DecodeError> {
+    expect_cmd(r, MOUSE_GET_OPTIONPARAM0)?;
+    let report_rate_hz = match r[9] {
+        1 => Some(1000),
+        2 => Some(500),
+        4 => Some(250),
+        8 => Some(125),
+        0x81 => Some(8000),
+        0x82 => Some(4000),
+        0x84 => Some(2000),
+        _ => None,
+    };
+    Ok(MouseOptions {
+        profile: r[8],
+        report_rate_hz,
+        debounce_ms: r[10],
+        x_sensitivity: r[50],
+        y_sensitivity: r[51],
+        lift_cutoff: r[52],
+        angle_snap: r[53] != 0,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,5 +237,104 @@ mod tests {
         assert_eq!(decode_input_report(&[0x05, 0x0C, 0x08, 0x00]), None);
         assert_eq!(decode_input_report(&[0x05, 0x0C]), None);
         assert_eq!(decode_input_report(&[0x06, 0x0C, 0x01]), None);
+    }
+
+    fn real_212() -> [u8; 64] {
+        resp(&[
+            0xD4, 0x00, 0x01, 0x08, 0x00, 0x00, 0x00, 0x2B, 0x90, 0x01, 0x20, 0x03, 0xB0, 0x04,
+            0x40, 0x06, 0x60, 0x09, 0x80, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x90, 0x01, 0x20, 0x03,
+            0xB0, 0x04, 0x40, 0x06, 0x60, 0x09, 0x80, 0x0C, 0x00, 0x00, 0x00, 0x00,
+        ])
+    }
+
+    fn real_211() -> [u8; 64] {
+        let mut r = resp(&[
+            0xD3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x82, 0x04, 0x00, 0x04, 0x00,
+            0x0C, 0x01, 0x01,
+        ]);
+        r[50] = 0x64;
+        r[51] = 0x64;
+        r[53] = 1;
+        r
+    }
+
+    #[test]
+    fn relay_status_real_answers() {
+        let s = decode_relay_status(&resp(&[0x01, 0x00, 0x58, 0x01, 0x00, 0x01, 0x02])).unwrap();
+        assert!(s.ready && s.idle);
+        assert_eq!(s.battery_percent, 88);
+        assert_eq!(s.raw[..7], [0x01, 0x00, 0x58, 0x01, 0x00, 0x01, 0x02]);
+        let s = decode_relay_status(&resp(&[0x00, 0x00, 0x57, 0x01, 0x00, 0x00, 0x02])).unwrap();
+        assert!(!s.ready && !s.idle);
+        assert_eq!(s.battery_percent, 87);
+        assert_eq!(
+            decode_relay_status(&resp(&[0x01, 0x00, 101])),
+            Err(DecodeError::OutOfRange("pil yüzdesi"))
+        );
+        assert!(decode_relay_status(&resp(&[0x01, 0x00, 100])).is_ok());
+    }
+
+    #[test]
+    fn dpi_real_answer() {
+        let d = decode_dpi(&real_212()).unwrap();
+        assert_eq!(d.stages, vec![400, 800, 1200, 1600, 2400, 3200]);
+        assert_eq!((d.profile, d.active, d.max_stages), (0, 1, 8));
+    }
+
+    #[test]
+    fn dpi_error_paths() {
+        let mut r = real_212();
+        r[8] = 0x91; // 401
+        assert_eq!(decode_dpi(&r), Err(DecodeError::OutOfRange("DPI değeri")));
+        let mut r = real_212();
+        r[0] = 0xD3;
+        assert!(matches!(
+            decode_dpi(&r),
+            Err(DecodeError::WrongCommand { .. })
+        ));
+        let mut r = real_212();
+        r[2] = 6; // 6 kademe var, indeks 0..=5
+        assert_eq!(
+            decode_dpi(&r),
+            Err(DecodeError::OutOfRange("etkin DPI kademesi"))
+        );
+        let mut r = real_212();
+        r[8] = 0x10; // 16 DPI < 50
+        r[9] = 0;
+        assert!(decode_dpi(&r).is_err());
+        let mut r = real_212();
+        r[8] = 0xFF;
+        r[9] = 0xFF; // 65535 > 42000
+        assert!(decode_dpi(&r).is_err());
+    }
+
+    #[test]
+    fn options0_real_answer() {
+        let o = decode_options0(&real_211()).unwrap();
+        assert_eq!(o.report_rate_hz, Some(4000));
+        assert_eq!(o.debounce_ms, 4);
+        assert_eq!((o.profile, o.x_sensitivity, o.y_sensitivity), (0, 100, 100));
+        assert_eq!(o.lift_cutoff, 0);
+        assert!(o.angle_snap);
+        let mut r = real_211();
+        r[9] = 0x55;
+        assert_eq!(decode_options0(&r).unwrap().report_rate_hz, None);
+        for (code, hz) in [
+            (1u8, 1000u32),
+            (2, 500),
+            (4, 250),
+            (8, 125),
+            (0x81, 8000),
+            (0x84, 2000),
+        ] {
+            let mut r = real_211();
+            r[9] = code;
+            assert_eq!(decode_options0(&r).unwrap().report_rate_hz, Some(hz));
+        }
+        r[0] = 0xD4;
+        assert!(matches!(
+            decode_options0(&r),
+            Err(DecodeError::WrongCommand { .. })
+        ));
     }
 }
