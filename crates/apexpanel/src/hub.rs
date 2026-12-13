@@ -376,11 +376,11 @@ impl Hub {
                     PipeResponse::ok_empty()
                 }
             },
-            PipeRequest::ReadMouse | PipeRequest::RestoreBackup => {
-                let cmd = if req == PipeRequest::ReadMouse {
-                    DeviceCmd::ReadSettings(reply.clone())
-                } else {
-                    DeviceCmd::RestoreBackup(reply.clone())
+            PipeRequest::ReadMouse | PipeRequest::ReadKeys | PipeRequest::RestoreBackup => {
+                let cmd = match req {
+                    PipeRequest::ReadMouse => DeviceCmd::ReadSettings(reply.clone()),
+                    PipeRequest::ReadKeys => DeviceCmd::ReadKeys(reply.clone()),
+                    _ => DeviceCmd::RestoreBackup(reply.clone()),
                 };
                 match &self.device_tx {
                     Some(tx) if tx.send(cmd).is_ok() => return,
@@ -708,7 +708,10 @@ pub fn run(
         let (rtx, rrx) = mpsc::channel();
         let slow = req.clone();
         pipe_sink.send(AppEvent::Pipe(req, rtx));
-        let limit = if matches!(slow, PipeRequest::ReadMouse | PipeRequest::RestoreBackup) {
+        let limit = if matches!(
+            slow,
+            PipeRequest::ReadMouse | PipeRequest::ReadKeys | PipeRequest::RestoreBackup
+        ) {
             PIPE_TIMEOUT_DEVICE
         } else {
             PIPE_TIMEOUT

@@ -40,8 +40,9 @@ pub const BLOCKED: &[u8] = &[
 pub const DONGLE_RANGE_ALLOWED: &[u8] = &[0xF1, 0xF7, 0xFC, 0xFD];
 
 /// Yazma modunda GET'lere ek olarak izin verilen tek SET komutları: SET_PROFILE (5),
-/// MOUSE_SET_OPTIONPARAM0 (83), MOUSE_SET_OPTIONPARAM1 (84). Tuş matrisi dahil öteki SET yok.
-pub const WRITE_ALLOWED: &[u8] = &[5, 83, 84];
+/// MOUSE_SET_KEYMATRIX (80, tek tuş girişi), MOUSE_SET_OPTIONPARAM0 (83),
+/// MOUSE_SET_OPTIONPARAM1 (84). Fn matrisi (81) dahil öteki SET yok.
+pub const WRITE_ALLOWED: &[u8] = &[5, 80, 83, 84];
 
 /// Yasak liste ve alıcı aralığı denetimi moddan ÖNCE yapılır: hiçbir mod bunları açamaz.
 pub fn check(cmd: u8, mode: SafetyMode) -> Result<(), SafetyError> {
@@ -114,10 +115,10 @@ mod tests {
 
     #[test]
     fn write_allows_only_allowlist() {
-        for c in [5u8, 83, 84, 211] {
+        for c in [5u8, 80, 83, 84, 211] {
             assert!(check(c, SafetyMode::Write).is_ok(), "{c}");
         }
-        for c in [80u8, 81, 37, 40, 9] {
+        for c in [81u8, 82, 37, 40, 9] {
             assert_eq!(
                 check(c, SafetyMode::Write),
                 Err(SafetyError::NotAllowedWrite(c)),

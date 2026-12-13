@@ -1,5 +1,6 @@
 //! `%APPDATA%\ApexPanel\config.toml` okuma, doğrulama ve yazma.
 
+use apex_proto::keys::{code_to_hex, parse_code_hex, LEFT_CLICK};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -55,6 +56,10 @@ pub struct Profile {
     pub debounce_ms: u8,
     pub lift_cutoff: u8,
     pub angle_snap: bool,
+    /// Tuş atamaları (fare girişleri 0..=5): boş = tuşlara dokunma; doluysa tam 6 eleman, her biri
+    /// `"01 00 F0 00"` biçiminde hex. Doğrulama `sanitize`da.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -109,6 +114,7 @@ impl Default for Profile {
             debounce_ms: 4,
             lift_cutoff: 1,
             angle_snap: false,
+            keys: Vec::new(),
         }
     }
 }
@@ -126,6 +132,31 @@ pub enum LoadOutcome {
     /// Kırpma uyarıları (Türkçe).
     Loaded(Vec<String>),
     Broken(String),
+}
+
+/// Tuş atamalarını doğrular ve kanonik biçime (`01 00 F0 00`) getirir. Geçersizse (6 eleman değil,
+/// hex bozuk) ya da hiçbir girişte sol tık yoksa alanı boşaltır (tuşlara dokunulmaz) ve uyarı döner.
+fn sanitize_keys(name: &str, keys: &mut Vec<String>) -> Option<String> {
+    if keys.is_empty() {
+        return None;
+    }
+    let codes: Option<Vec<[u8; 4]>> = (keys.len() == apex_proto::keys::USER_KEYS)
+        .then(|| keys.iter().map(|k| parse_code_hex(k)).collect())
+        .flatten();
+    let Some(codes) = codes else {
+        keys.clear();
+        return Some(format!(
+            "Profil '{name}': tuş atamaları geçersiz (6 giriş ve \"01 00 F0 00\" biçimi gerekir), uygulanmadı"
+        ));
+    };
+    if !codes.contains(&LEFT_CLICK) {
+        keys.clear();
+        return Some(format!(
+            "Profil '{name}': Sol tık atanmamış; tuş atamaları uygulanmadı"
+        ));
+    }
+    *keys = codes.into_iter().map(code_to_hex).collect();
+    None
 }
 
 /// 50'nin katına en yakına yuvarlar (eşitlikte aşağı), sonra 50..=42000'e kırpar.
@@ -248,6 +279,9 @@ impl Config {
                     p.report_rate_hz
                 ));
                 p.report_rate_hz = 1000;
+            }
+            if let Some(msg) = sanitize_keys(&name, &mut p.keys) {
+                w.push(msg);
             }
             let db = p.debounce_ms.min(50);
             if db != p.debounce_ms {
@@ -426,6 +460,134 @@ mod tests {
         let mut empty = Config::default();
         empty.sanitize();
         assert!(empty.profiles.is_empty());
+    }
+
+    fn keys_profile(keys: &[&str]) -> Config {
+        Config {
+            profiles: vec![Profile {
+                keys: keys.iter().map(|s| s.to_string()).collect(),
+                ..Profile::default()
+            }],
+            ..Config::default()
+        }
+    }
+
+    const DEFAULT_KEYS: [&str; 6] = [
+        "01 00 F0 00",
+        "01 00 F1 00",
+        "01 00 F2 00",
+        "01 00 F4 00",
+        "01 00 F3 00",
+        "14 00 00 00",
+    ];
+
+    #[test]
+    fn keys_sanitize_rejects_bad_hex_and_length() {
+        // Boş: dokunulmaz, uyarı yok.
+        let mut c = keys_profile(&[]);
+        assert!(c.sanitize().is_empty());
+        // Geçerli: kanonik biçime (büyük harf, 2 hane) getirilir.
+        let mut c = keys_profile(&[
+            "01 00 f0 0",
+            "01 00 F1 00",
+            "01 00 F2 00",
+            "01 00 F4 00",
+            "01 00 F3 00",
+            "14 00 00 00",
+        ]);
+        assert!(c.sanitize().is_empty());
+        assert_eq!(c.profiles[0].keys, DEFAULT_KEYS);
+        // Eksik / fazla eleman, bozuk hex, 4 bayttan uzun/kısa giriş: alan boşaltılır, uyarı verilir.
+        let bad: Vec<Vec<&str>> = vec![
+            DEFAULT_KEYS[..5].to_vec(),
+            [&DEFAULT_KEYS[..], &["01 00 F0 00"]].concat(),
+            [
+                "ZZ 00 F0 00",
+                "01 00 F1 00",
+                "01 00 F2 00",
+                "01 00 F4 00",
+                "01 00 F3 00",
+                "14 00 00 00",
+            ]
+            .to_vec(),
+            [
+                "01 00 F0",
+                "01 00 F1 00",
+                "01 00 F2 00",
+                "01 00 F4 00",
+                "01 00 F3 00",
+                "14 00 00 00",
+            ]
+            .to_vec(),
+            [
+                "01 00 F0 00 00",
+                "01 00 F1 00",
+                "01 00 F2 00",
+                "01 00 F4 00",
+                "01 00 F3 00",
+                "14 00 00 00",
+            ]
+            .to_vec(),
+        ];
+        for keys in bad {
+            let mut c = keys_profile(&keys);
+            let w = c.sanitize();
+            assert!(c.profiles[0].keys.is_empty(), "{keys:?}");
+            assert!(
+                w.iter().any(|m| m.contains("tuş atamaları geçersiz")),
+                "{keys:?}: {w:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn left_click_must_remain() {
+        // Sol tık hiçbir girişte yok: tüm atama atılır.
+        let mut c = keys_profile(&[
+            "00 00 00 00",
+            "01 00 F1 00",
+            "01 00 F2 00",
+            "01 00 F4 00",
+            "01 00 F3 00",
+            "14 00 00 00",
+        ]);
+        let w = c.sanitize();
+        assert!(c.profiles[0].keys.is_empty());
+        assert!(
+            w.iter()
+                .any(|m| m.contains("Sol tık atanmamış; tuş atamaları uygulanmadı")),
+            "{w:?}"
+        );
+        // Sol tık başka bir girişe taşınabilir (ör. 3'e): yeter ki bir yerde kalsın.
+        let mut c = keys_profile(&[
+            "01 00 F1 00",
+            "01 00 F0 00",
+            "01 00 F2 00",
+            "01 00 F4 00",
+            "01 00 F3 00",
+            "14 00 00 00",
+        ]);
+        assert!(c.sanitize().is_empty());
+        assert_eq!(c.profiles[0].keys.len(), 6);
+    }
+
+    #[test]
+    fn keys_roundtrip_and_old_config_without_keys() {
+        let t = TmpDir::new("keys");
+        let path = t.0.join("config.toml");
+        let cfg = keys_profile(&DEFAULT_KEYS);
+        cfg.save(&path).unwrap();
+        let (back, out) = Config::load(&path);
+        assert_eq!(out, LoadOutcome::Loaded(vec![]));
+        assert_eq!(back, cfg);
+        // Boş `keys` dosyaya yazılmaz; `keys` olmayan eski dosya yüklenir.
+        let plain = Config {
+            profiles: vec![Profile::default()],
+            ..Config::default()
+        };
+        plain.save(&path).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("keys"));
+        assert_eq!(Config::load(&path).0, plain);
     }
 
     #[test]

@@ -6,11 +6,13 @@
 //! geçişte `211_p<yuva>` olarak eklenir. Hex, apexprobe ile aynı biçimdedir (boşlukla ayrılmış,
 //! büyük harf). 208/209 komut yankısı olmadan cevap verir; ham cevap yedeğe olduğu gibi girer.
 
+use super::keys::{self, Code};
 use super::mouse::{self, MouseError, MouseLink, Want, MAX_SLOT, SETTLE};
 use crate::config;
 use apex_proto::cmd::{
     GET_INFOR, GET_REV, MOUSE_GET_FNMATRIX, MOUSE_GET_KEYMATRIX, MOUSE_GET_OPTIONPARAM0,
 };
+use apex_proto::keys::{matrix_entries, matrix_plausible, LEFT_CLICK, USER_KEYS};
 use apex_proto::{decode_dpi, decode_options0, DpiStages, MouseOptions};
 use std::path::{Path, PathBuf};
 
@@ -148,9 +150,19 @@ pub fn ensure_in(
     // İsteğe bağlı okumalar: cihaz G/Ç'si koparsa ya da fare uyursa yedek tamamlanmaz; yalnızca
     // geçersiz cevap yedekte "HATA" olarak kalır. Yalnızca 208/209 yankısız cevap verir (ham
     // cevap olduğu gibi yazılır); 128/143'te yankısız cevap bayat/yanlış sayılır.
-    for cmd in [MOUSE_GET_KEYMATRIX, MOUSE_GET_FNMATRIX] {
-        put(&cmd.to_string(), hex(&mouse::get_raw(l, cmd, None)?));
-    }
+    // 208 yuva başınadır (`[1]` yuvayı seçer; cihazda doğrulandı): yuva 0 `208`, yuva 1 `208_p1`.
+    put(
+        "208",
+        hex(&mouse::get_raw(l, MOUSE_GET_KEYMATRIX, Some(0))?),
+    );
+    put(
+        "208_p1",
+        hex(&mouse::get_raw(l, MOUSE_GET_KEYMATRIX, Some(1))?),
+    );
+    put(
+        &MOUSE_GET_FNMATRIX.to_string(),
+        hex(&mouse::get_raw(l, MOUSE_GET_FNMATRIX, None)?),
+    );
     for cmd in [GET_REV, GET_INFOR] {
         match mouse::get_checked(l, cmd) {
             Ok(r) => put(&cmd.to_string(), hex(&r)),
@@ -189,6 +201,10 @@ struct Backup {
     other_opts0: Vec<(u8, MouseOptions)>,
     /// (yuva, 212 kaydı): 0, 1 ve (etkin yuva > 1 ise) etkin yuva; hepsi zorunludur.
     dpi: Vec<(u8, DpiStages)>,
+    /// (yuva, tuş girişleri 0..=5): yalnızca geçerli (matrise benzeyen, sol tıklı) kayıtlar.
+    keys: Vec<(u8, [Code; USER_KEYS])>,
+    /// Geri yüklenemeyen tuş kayıtları için kullanıcıya uyarılar.
+    key_warnings: Vec<String>,
 }
 
 fn load(path: &Path) -> Result<Backup, MouseError> {
@@ -232,10 +248,36 @@ fn load(path: &Path) -> Result<Backup, MouseError> {
             .ok_or_else(|| bad(format!("{key} kaydı bozuk ya da yanlış yuvadan")))?;
         other_opts0.push((s, o));
     }
+    // Tuş matrisi (isteğe bağlı; eski yedeklerde yok): yuva 0 `208`, yuva 1 `208_p1`.
+    let mut keys = Vec::new();
+    let mut key_warnings = Vec::new();
+    for (key, slot) in [("208", 0u8), ("208_p1", 1)] {
+        let entries = fare
+            .get(key)
+            .and_then(|v| v.as_str())
+            .and_then(parse_hex)
+            .filter(matrix_plausible)
+            .map(|r| matrix_entries(&r));
+        match (fare.get(key), entries) {
+            (None, _) => key_warnings.push(format!(
+                "Yedekte yuva {slot} için tuş matrisi kaydı yok; bu yuvanın tuşları geri yüklenmedi"
+            )),
+            (Some(_), Some(e)) if e[..USER_KEYS].contains(&LEFT_CLICK) => {
+                let mut k = [[0u8; 4]; USER_KEYS];
+                k.copy_from_slice(&e[..USER_KEYS]);
+                keys.push((slot, k));
+            }
+            (Some(_), _) => key_warnings.push(format!(
+                "Yedekteki yuva {slot} tuş matrisi kaydı geçersiz ya da sol tıksız; bu yuvanın tuşları geri yüklenmedi"
+            )),
+        }
+    }
     Ok(Backup {
         opts0,
         other_opts0,
         dpi,
+        keys,
+        key_warnings,
     })
 }
 
@@ -275,7 +317,7 @@ pub fn record_slot_211(path: &Path, slot: u8, raw: &[u8; 64]) -> Result<(), Mous
 /// geri yüklenir); öteki yuvaların 211'i yalnızca `211_p<yuva>` varsa (yuvaya ilk geçişte
 /// eklenir) geri gelir, yoksa yalnızca DPI kademeleri. Etkin yuva sonda
 /// yeniden seçilir. Hiçbir SET gönderilmeden önce tüm yuvaların hedefleri doğrulanır.
-pub fn restore_from(l: &dyn MouseLink, path: &Path) -> Result<(), MouseError> {
+pub fn restore_from(l: &dyn MouseLink, path: &Path) -> Result<Vec<String>, MouseError> {
     restore_with(l, path, SETTLE)
 }
 
@@ -283,7 +325,7 @@ fn restore_with(
     l: &dyn MouseLink,
     path: &Path,
     settle: std::time::Duration,
-) -> Result<(), MouseError> {
+) -> Result<Vec<String>, MouseError> {
     let b = load(path)?;
     let a = b.opts0.profile;
     let mut plan: Vec<(u8, Want)> = b
@@ -335,7 +377,11 @@ fn restore_with(
     for (slot, w) in &plan {
         mouse::apply_want(l, *slot, w, settle, &mut |_, _| Ok(()))?;
     }
-    Ok(())
+    // Tuşlar: kaydı geçerli yuvalar (80 `[1]` yuvayı seçer, etkin yuva fark etmez).
+    for (slot, codes) in &b.keys {
+        keys::apply_keys(l, *slot, codes, settle)?;
+    }
+    Ok(b.key_warnings)
 }
 
 #[cfg(test)]
@@ -466,6 +512,10 @@ mod tests {
         // 211 hex'i tam 64 bayt ve D3 ile başlar; 208 yankısız ham cevap (01 .. F0).
         assert!(parse_hex(doc["fare"]["211"].as_str().unwrap()).unwrap()[0] == 0xD3);
         assert!(doc["fare"]["208"].as_str().unwrap().starts_with("01 00 F0"));
+        assert!(doc["fare"]["208_p1"]
+            .as_str()
+            .unwrap()
+            .starts_with("01 00 F0"));
         assert!(m.sets().is_empty(), "yedek yalnızca okur");
         // İkinci çağrı (yol kaydedilmiş): atlanır.
         let again = ensure_in(&m, &Some(path.to_string_lossy().into_owned()), &t.0);
@@ -572,6 +622,87 @@ mod tests {
         std::fs::write(&bad, doc.to_string()).unwrap();
         assert!(restore_with(&m, &bad, Duration::ZERO).is_err());
         assert_eq!(m.calls(), before, "geçersiz yedekte aygıta hiç dokunulmadı");
+    }
+
+    fn doc_of(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn restore_backup_restores_keys() {
+        let t = Tmp::new("keys");
+        let m = FakeMouse::new();
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        // Yedek her iki yuvanın matrisini taşır.
+        let doc = doc_of(&path);
+        assert!(doc["fare"]["208"].is_string() && doc["fare"]["208_p1"].is_string());
+        // Tuşlar sonradan değişti (yuva 0'da ileri, yuva 1'de sağ tık) ve 6..16 girişine dokunulmadı.
+        {
+            let mut s = m.0.borrow_mut();
+            s.keys[0][3] = [1, 0, 0xF3, 0];
+            s.keys[1][1] = [0, 0, 0, 0];
+            s.key_writes.clear();
+        }
+        let w = restore_with(&m, &path, Duration::ZERO).unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        let s = m.0.borrow();
+        assert_eq!(s.keys[0], default_matrix());
+        assert_eq!(s.keys[1], default_matrix());
+        // Yalnızca değişen iki giriş yazıldı.
+        assert_eq!(
+            s.key_writes,
+            vec![(0, 3, [1, 0, 0xF4, 0]), (1, 1, [1, 0, 0xF1, 0])]
+        );
+    }
+
+    #[test]
+    fn restore_old_backup_without_keymatrix_warns_and_skips_keys() {
+        let t = Tmp::new("oldkeys");
+        let m = FakeMouse::new();
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        m.0.borrow_mut().keys[0][3] = [1, 0, 0xF3, 0];
+        // Hiç 208 kaydı yok (eski yedek): iki yuva için de uyarı, tuşlara dokunulmaz.
+        let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let fare = doc["fare"].as_object_mut().unwrap();
+        fare.remove("208");
+        fare.remove("208_p1");
+        let old = t.0.join("old.json");
+        std::fs::write(&old, doc.to_string()).unwrap();
+        let w = restore_with(&m, &old, Duration::ZERO).unwrap();
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w.iter().all(|x| x.contains("tuş")), "{w:?}");
+        assert!(m.0.borrow().key_writes.is_empty());
+        assert_eq!(m.0.borrow().keys[0][3], [1, 0, 0xF3, 0]);
+        // Yalnızca yuva 0 kaydı (gerçek eski yedek biçimi): yuva 0 geri gelir, yuva 1 için uyarı.
+        let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        doc["fare"].as_object_mut().unwrap().remove("208_p1");
+        std::fs::write(&old, doc.to_string()).unwrap();
+        let w = restore_with(&m, &old, Duration::ZERO).unwrap();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("yuva 1"), "{w:?}");
+        assert_eq!(m.0.borrow().keys[0], default_matrix());
+    }
+
+    #[test]
+    fn restore_skips_keymatrix_without_left_click_or_garbage() {
+        let t = Tmp::new("badkeys");
+        let m = FakeMouse::new();
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        let mut doc = doc_of(&path);
+        let mut raw = parse_hex(doc["fare"]["208"].as_str().unwrap()).unwrap();
+        raw[..4].copy_from_slice(&[0, 0, 0, 0]); // sol tık yok
+        doc["fare"]["208"] = serde_json::Value::String(hex(&raw));
+        doc["fare"]["208_p1"] = serde_json::Value::String("HATA: x".into());
+        let bad = t.0.join("bad.json");
+        std::fs::write(&bad, doc.to_string()).unwrap();
+        m.0.borrow_mut().keys[0][3] = [1, 0, 0xF3, 0];
+        let w = restore_with(&m, &bad, Duration::ZERO).unwrap();
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(
+            m.0.borrow().key_writes.is_empty(),
+            "sol tıksız matris yazılmaz"
+        );
     }
 
     #[test]

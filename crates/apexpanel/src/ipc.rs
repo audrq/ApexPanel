@@ -16,6 +16,7 @@ pub enum PipeRequest {
     ApplyProfile { name: String },
     Pin { name: Option<String> },
     ReadMouse,
+    ReadKeys,
     RestoreBackup,
 }
 
@@ -103,6 +104,10 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<PipeRequest>(r#"{"cmd":"read_mouse"}"#).unwrap(),
             PipeRequest::ReadMouse
+        );
+        assert_eq!(
+            serde_json::from_str::<PipeRequest>(r#"{"cmd":"read_keys"}"#).unwrap(),
+            PipeRequest::ReadKeys
         );
         assert_eq!(
             serde_json::from_str::<PipeRequest>(r#"{"cmd":"restore_backup"}"#).unwrap(),

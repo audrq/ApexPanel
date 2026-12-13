@@ -12,6 +12,10 @@ use apex_proto::cmd::{
     DONGLE_GET_STATUS, GET_BATTERY_CANDIDATES, GET_PROFILE, MOUSE_GET_OPTIONPARAM0,
     MOUSE_GET_OPTIONPARAM1, MOUSE_NO_ECHO, MOUSE_READ_COMMANDS, READ_COMMANDS, RELAY_STATUS,
 };
+use apex_proto::keys::{
+    build_get_keymatrix, build_set_key, code_to_hex, matrix_entries, matrix_plausible,
+    parse_code_hex, KeyAction, LEFT_CLICK, MATRIX_LEN, USER_KEYS,
+};
 use apex_proto::{
     apply_checksum, check, decode_dongle_status, decode_dpi, decode_input_report, decode_options0,
     decode_relay_status, is_invalid_response, rate_code, set_options0, set_options1, set_profile,
@@ -188,6 +192,10 @@ pub enum Command {
     SetRate(SetRateArgs),
     /// Debounce süresini değiştir; `--yaz` gerekir
     SetDebounce(SetDebounceArgs),
+    /// Tuş matrisini (208) oku; 16 girişi çözülmüş adlarıyla bas
+    Keys(KeysArgs),
+    /// Tek tuş girişini yaz (80); `--yaz` ve tuş matrisini içeren geçerli yedek gerekir
+    SetKey(SetKeyArgs),
     /// Etkin profili oku (133)
     GetProfile,
     /// Etkin profili değiştir; `--yaz` gerekir
@@ -320,6 +328,8 @@ pub fn run() -> Result<(), ProbeError> {
         Command::SetDpi(a) => cmd_set_dpi(&a),
         Command::SetRate(a) => cmd_set_rate(&a),
         Command::SetDebounce(a) => cmd_set_debounce(&a),
+        Command::Keys(a) => cmd_keys(&a),
+        Command::SetKey(a) => cmd_set_key(&a),
         Command::GetProfile => cmd_get_profile(),
         Command::SetProfile(a) => cmd_set_profile(&a),
     }
@@ -793,6 +803,28 @@ pub struct SetDebounceArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct KeysArgs {
+    /// Okunacak yuva (0..=7); verilmezse 0 ve 1
+    #[arg(long = "yuva", value_parser = parse_profile)]
+    pub slot: Option<u8>,
+}
+
+#[derive(Debug, Args)]
+pub struct SetKeyArgs {
+    /// Yuva (0..=7); 80 `[1]` olarak gönderilir
+    #[arg(long = "yuva", value_parser = parse_profile)]
+    pub slot: u8,
+    /// Giriş indeksi: yalnızca 1..=4 (sol tık 0 ve DPI tuşu 5 keşif aracından yazılmaz)
+    #[arg(long = "indeks", value_parser = parse_u8)]
+    pub index: u8,
+    /// 4 baytlık kod, ör. "01 00 F4 00"
+    #[arg(long = "kod", value_parser = parse_key_code)]
+    pub code: [u8; 4],
+    #[command(flatten)]
+    pub flag: WriteFlag,
+}
+
+#[derive(Debug, Args)]
 pub struct SetProfileArgs {
     /// Profil yuvası (0..=7)
     #[arg(value_parser = parse_profile)]
@@ -807,6 +839,11 @@ fn parse_profile(s: &str) -> Result<u8, String> {
         return Err(format!("profil 0..=7 olmalı: {n}"));
     }
     Ok(n)
+}
+
+fn parse_key_code(s: &str) -> Result<[u8; 4], String> {
+    parse_code_hex(s)
+        .ok_or_else(|| format!("kod 4 baytlık onaltılık olmalı (\"01 00 F4 00\"): {s}"))
 }
 
 fn parse_write_same_cmd(s: &str) -> Result<u8, String> {
@@ -1031,7 +1068,10 @@ fn parse_backup_hex(s: &str) -> Option<[u8; 64]> {
 }
 
 /// Dosya adı desene uyar, düzenli ve boş değildir; döner: `Ok(())` ya da reddetme nedeni.
-fn backup_file_check(e: &std::fs::DirEntry) -> Result<(), String> {
+fn backup_file_check(
+    e: &std::fs::DirEntry,
+    extra: fn(&serde_json::Value) -> Result<(), String>,
+) -> Result<(), String> {
     let path = e.path();
     let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() == 0 {
@@ -1040,12 +1080,21 @@ fn backup_file_check(e: &std::fs::DirEntry) -> Result<(), String> {
     let b = std::fs::read(&path).map_err(|e| e.to_string())?;
     let doc: serde_json::Value =
         serde_json::from_slice(&b).map_err(|e| format!("JSON çözülemedi: {e}"))?;
-    check_backup_doc(&doc)
+    check_backup_doc(&doc)?;
+    extra(&doc)
 }
 
 /// Klasörde geçerli bir yedek var mı? Ad `backup-YYYYMMDD-HHMMSS.json` desenine uymalı; dosya
 /// (klasör değil) olmalı, boş olmamalı ve içeriği `check_backup_doc` ölçütünü sağlamalı.
 pub fn require_backup(dir: &std::path::Path) -> Result<(), ProbeError> {
+    require_backup_with(dir, |_| Ok(()))
+}
+
+/// `require_backup` + yedek belgesine ek ölçüt (ör. tuş matrisi kaydı).
+pub fn require_backup_with(
+    dir: &std::path::Path,
+    extra: fn(&serde_json::Value) -> Result<(), String>,
+) -> Result<(), ProbeError> {
     let mut reasons = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.filter_map(Result::ok) {
@@ -1053,7 +1102,7 @@ pub fn require_backup(dir: &std::path::Path) -> Result<(), ProbeError> {
             if !is_backup_name(&name) {
                 continue;
             }
-            match backup_file_check(&e) {
+            match backup_file_check(&e, extra) {
                 Ok(()) => return Ok(()),
                 Err(why) => reasons.push(format!("{name}: {why}")),
             }
@@ -1069,6 +1118,172 @@ pub fn require_backup(dir: &std::path::Path) -> Result<(), ProbeError> {
          212 kayıtları gerekli).{detail} Önce `apexprobe backup` çalıştırın, yazma yapılmadı",
         dir.display()
     )))
+}
+
+/// 208 cevabını okur. Cevap komut yankısı taşımaz: `InvalidResponse` ham haliyle döner; geçerlilik
+/// röle hazır olmasına ve `matrix_plausible`a dayanır.
+fn read_matrix(t: &Transport, slot: u8) -> Result<[u8; 64], ProbeError> {
+    let r = match t.exchange_mouse(&build_get_keymatrix(slot), SafetyMode::ReadOnly) {
+        Ok(r) => r,
+        Err(HidError::InvalidResponse { raw, .. }) => *raw,
+        Err(e) => return Err(e.into()),
+    };
+    if !matrix_plausible(&r) {
+        return Err(ProbeError(format!(
+            "208 cevabı matrise benzemiyor (bayat ya da boş tampon):\n{}",
+            hexdump(&r)
+        )));
+    }
+    Ok(r)
+}
+
+/// 16 girişi `indeks: kod  ad` satırları olarak biçimler.
+pub fn format_matrix(reply: &[u8; 64]) -> String {
+    matrix_entries(reply)
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let note = if i < USER_KEYS {
+                ""
+            } else {
+                " (arayüzde yok)"
+            };
+            format!(
+                "  {i:>2}: {}  {}{note}",
+                code_to_hex(*c),
+                KeyAction::from_bytes(*c)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn cmd_keys(a: &KeysArgs) -> Result<(), ProbeError> {
+    let info = pick_device(DeviceArg::Dongle)?;
+    let t = Transport::open(&info)?;
+    println!("etkin yuva (211 [8]): {}", current_profile(&t)?);
+    let slots: Vec<u8> = a.slot.map_or_else(|| vec![0, 1], |s| vec![s]);
+    for slot in slots {
+        let r = read_matrix(&t, slot)?;
+        println!("yuva {slot} (208 [1] = {slot}):\n{}", format_matrix(&r));
+        println!("ham:\n{}", hexdump(&r));
+    }
+    Ok(())
+}
+
+/// `set-key` paketini kurar. Yalnızca 1..=4 yazılır (0 sol tık, 5 DPI tuşu, 6..=15 öteki girişler
+/// keşif aracından yazılmaz) ve mevcut matriste sol tık 0. girişte durmalıdır.
+pub fn plan_set_key(
+    before: &[u8; 64],
+    slot: u8,
+    index: u8,
+    code: [u8; 4],
+) -> Result<Plan, ProbeError> {
+    if !(1..=4).contains(&index) {
+        return Err(ProbeError(format!(
+            "indeks 1..=4 olmalı (0 sol tık ve 5 DPI tuşu yazılmaz): {index}"
+        )));
+    }
+    let entries = matrix_entries(before);
+    if entries[0] != LEFT_CLICK {
+        return Err(ProbeError(
+            "mevcut matriste 0. giriş sol tık değil: yazma reddedildi".into(),
+        ));
+    }
+    let packet = build_set_key(slot, index, code).map_err(err_text)?;
+    Ok(Plan {
+        packet,
+        changed: entries[usize::from(index)] != code,
+    })
+}
+
+/// Yazmadan sonra matris: hedef giriş istenen kodda, ÖTEKİ HER GİRİŞ aynı mı.
+pub fn verify_set_key(before: &[u8; 64], after: &[u8; 64], index: u8, code: [u8; 4]) -> bool {
+    let (b, a) = (matrix_entries(before), matrix_entries(after));
+    (0..MATRIX_LEN).all(|i| {
+        if i == usize::from(index) {
+            a[i] == code
+        } else {
+            a[i] == b[i]
+        }
+    })
+}
+
+fn cmd_set_key(a: &SetKeyArgs) -> Result<(), ProbeError> {
+    if a.flag.yaz {
+        require_backup_with(&app_dir()?, check_backup_keymatrix)?;
+    }
+    let info = pick_device(DeviceArg::Dongle)?;
+    let t = Transport::open(&info)?;
+    // Her iki yuva da yazmadan önce ve sonra okunur: 80 [1]'in nereye yazdığı görülsün.
+    let before: Vec<(u8, [u8; 64])> = [0u8, 1]
+        .into_iter()
+        .map(|s| read_matrix(&t, s).map(|r| (s, r)))
+        .collect::<Result<_, _>>()?;
+    let target = before
+        .iter()
+        .find(|(s, _)| *s == a.slot)
+        .map(|(_, r)| *r)
+        .map_or_else(|| read_matrix(&t, a.slot), Ok)?;
+    println!("etkin yuva (211 [8]): {}", current_profile(&t)?);
+    for (s, r) in &before {
+        println!("yazmadan önce, yuva {s}:\n{}", format_matrix(r));
+    }
+    let plan = plan_set_key(&target, a.slot, a.index, a.code)?;
+    println!("kurulacak paket:\n{}", hexdump(&plan.packet.0));
+    if !plan.changed {
+        println!("değişiklik yok (aynı değerle geri yazma sınaması)");
+    }
+    // Keşif amaçlı: değişikliksiz geri yazma da gönderilir (write-same gibi); `--yaz` yoksa yalnızca basılır.
+    if decide_write(a.flag.yaz, true) == WriteAction::DryRun {
+        println!("--yaz yok: paket gönderilmedi");
+        return Ok(());
+    }
+    send_set(&t, &plan.packet)?;
+    sleep(WRITE_SETTLE);
+    let mut ok = true;
+    for (s, b) in &before {
+        let r = read_matrix(&t, *s)?;
+        println!("yazdıktan sonra, yuva {s}:\n{}", format_matrix(&r));
+        let changed: Vec<usize> = (0..MATRIX_LEN)
+            .filter(|&i| matrix_entries(b)[i] != matrix_entries(&r)[i])
+            .collect();
+        println!("yuva {s}: değişen girişler {changed:?}");
+        if *s == a.slot {
+            ok &= verify_set_key(b, &r, a.index, a.code);
+        } else {
+            // Hedef dışı yuva değişmemeli; değiştiyse 80 [1] yok sayılmış (etkin yuvaya yazılmış).
+            if !changed.is_empty() {
+                println!("UYARI: hedef dışı yuva {s} değişti (80 [1] yok sayılmış olabilir)");
+                ok = false;
+            }
+        }
+    }
+    if ok {
+        println!("doğrulandı");
+        Ok(())
+    } else {
+        Err(ProbeError(
+            "DOĞRULANAMADI: geri okunan matris beklenenle uyuşmuyor; özgün değeri geri yazın"
+                .into(),
+        ))
+    }
+}
+
+/// Yedekte tuş matrisi (208) kaydı var mı: 64 baytlık hex (apexprobe yedeğinde `YANKISIZ: ` önekli),
+/// matrise benzer ve 0. giriş sol tık.
+pub fn check_backup_keymatrix(doc: &serde_json::Value) -> Result<(), String> {
+    let v = doc
+        .get("fare")
+        .and_then(|f| f.get("208"))
+        .and_then(|v| v.as_str())
+        .ok_or("208 (tuş matrisi) kaydı eksik")?;
+    let raw = parse_backup_hex(v.strip_prefix("YANKISIZ:").unwrap_or(v).trim())
+        .ok_or("208 kaydı geçersiz (64 baytlık hex değil)")?;
+    if !matrix_plausible(&raw) || matrix_entries(&raw)[0] != LEFT_CLICK {
+        return Err("208 kaydı geçerli bir matris değil (0. giriş sol tık olmalı)".into());
+    }
+    Ok(())
 }
 
 /// Röle üzerinden okur ve cevabın geçerli olduğunu doğrular.
@@ -1590,6 +1805,113 @@ mod tests {
             serde_json::json!({"tarih": "x", "cevaplar": {}, "fare": fare})
         };
         doc.to_string()
+    }
+
+    fn matrix_reply(idx3: [u8; 4]) -> [u8; 64] {
+        let mut r = [0u8; 64];
+        for (i, c) in [
+            [1u8, 0, 0xF0, 0],
+            [1, 0, 0xF1, 0],
+            [1, 0, 0xF2, 0],
+            idx3,
+            [1, 0, 0xF3, 0],
+            [0x14, 0, 0, 0],
+        ]
+        .iter()
+        .enumerate()
+        {
+            r[4 * i..4 * i + 4].copy_from_slice(c);
+        }
+        r
+    }
+
+    #[test]
+    fn set_key_plan_guards_indices_and_left_click() {
+        let m = matrix_reply([1, 0, 0xF4, 0]);
+        // Yalnızca 1..=4; sol tık (0) ve DPI tuşu (5) ve ötesi reddedilir.
+        for bad in [0u8, 5, 6, 15, 16] {
+            assert!(plan_set_key(&m, 0, bad, [1, 0, 0xF3, 0]).is_err(), "{bad}");
+        }
+        let same = plan_set_key(&m, 0, 3, [1, 0, 0xF4, 0]).unwrap();
+        assert!(!same.changed);
+        let diff = plan_set_key(&m, 1, 3, [1, 0, 0xF3, 0]).unwrap();
+        assert!(diff.changed);
+        assert_eq!(
+            (diff.packet.0[0], diff.packet.0[1], diff.packet.0[2]),
+            (0x50, 1, 3)
+        );
+        assert_eq!(&diff.packet.0[8..12], &[1, 0, 0xF3, 0]);
+        // Sol tık 0. girişte değilse hiçbir şey kurulmaz.
+        let mut broken = m;
+        broken[..4].copy_from_slice(&[0, 0, 0, 0]);
+        assert!(plan_set_key(&broken, 0, 3, [1, 0, 0xF3, 0]).is_err());
+    }
+
+    #[test]
+    fn set_key_verify_rejects_collateral_changes() {
+        let before = matrix_reply([1, 0, 0xF4, 0]);
+        let want = [1, 0, 0xF3, 0];
+        assert!(verify_set_key(&before, &matrix_reply(want), 3, want));
+        // Hedef değişmedi.
+        assert!(!verify_set_key(&before, &before, 3, want));
+        // Başka bir giriş de değişti.
+        let mut wrong = matrix_reply(want);
+        wrong[4..8].copy_from_slice(&[0, 0, 0, 0]);
+        assert!(!verify_set_key(&before, &wrong, 3, want));
+    }
+
+    #[test]
+    fn set_key_requires_keymatrix_in_backup() {
+        let m = hex_flat(&matrix_reply([1, 0, 0xF4, 0]));
+        let ok = |v: &str| check_backup_keymatrix(&serde_json::json!({"fare": {"208": v}}));
+        assert!(ok(&m).is_ok());
+        assert!(ok(&format!("YANKISIZ: {m}")).is_ok());
+        assert!(ok(&format!("HATA: {m}")).is_err());
+        assert!(ok("00 00").is_err());
+        assert!(ok(&hex_flat(&[0u8; 64])).is_err());
+        assert!(check_backup_keymatrix(&serde_json::json!({"fare": {}})).is_err());
+        // Sol tık 0. girişte değilse yedek yeterli sayılmaz.
+        let mut other = matrix_reply([1, 0, 0xF4, 0]);
+        other[..4].copy_from_slice(&[1, 0, 0xF1, 0]);
+        assert!(ok(&hex_flat(&other)).is_err());
+    }
+
+    #[test]
+    fn keys_commands_parse() {
+        let c = Cli::try_parse_from(["apexprobe", "keys", "--yuva", "1"]).unwrap();
+        let Command::Keys(a) = c.command else {
+            panic!()
+        };
+        assert_eq!(a.slot, Some(1));
+        let c = Cli::try_parse_from([
+            "apexprobe",
+            "set-key",
+            "--yuva",
+            "0",
+            "--indeks",
+            "3",
+            "--kod",
+            "01 00 F4 00",
+        ])
+        .unwrap();
+        let Command::SetKey(a) = c.command else {
+            panic!()
+        };
+        assert_eq!(
+            (a.slot, a.index, a.code, a.flag.yaz),
+            (0, 3, [1, 0, 0xF4, 0], false)
+        );
+        assert!(Cli::try_parse_from([
+            "apexprobe",
+            "set-key",
+            "--yuva",
+            "0",
+            "--indeks",
+            "3",
+            "--kod",
+            "01 00"
+        ])
+        .is_err());
     }
 
     fn backup_err(doc: serde_json::Value) -> String {

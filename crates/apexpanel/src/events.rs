@@ -42,6 +42,8 @@ pub enum DeviceCmd {
     },
     /// Farenin ayarlarını okur; cevap (profil JSON'u ya da hata) doğrudan boru iş parçacığına gider.
     ReadSettings(mpsc::Sender<PipeResponse>),
+    /// Etkin yuvanın tuş matrisinin ilk 6 girişini okur; cevap doğrudan boru iş parçacığına gider.
+    ReadKeys(mpsc::Sender<PipeResponse>),
     /// Yedeği geri yükler; cevap doğrudan boru iş parçacığına gider.
     RestoreBackup(mpsc::Sender<PipeResponse>),
     Rescan,

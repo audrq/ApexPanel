@@ -1,0 +1,499 @@
+# Tuş matrisi keşfi (2026-12-13, gerçek cihaz: AJ159 APEX, 2.4G alıcı, apexprobe)
+# Koşullar: orijinal sürücü ve apexpanel.exe çalışmıyordu; yazmadan önce 'apexprobe backup' ile yedek alındı
+# (backup-20261213-234548.json). Yalnızca indeks 3 (ileri tuşu) üzerinde denendi; sol tık (0) ve DPI tuşu (5) yazılmadı.
+# Her denemeden sonra özgün değer (01 00 F4 00) geri yazılıp geri okunarak doğrulandı; son durum özgünle aynı.
+
+## 1. Okuma: apexprobe keys (yuva 0 ve 1, etkin yuva 0)
+etkin yuva (211 [8]): 0
+yuva 0 (208 [1] = 0):
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+ham:
+00: 01 00 F0 00 01 00 F1 00 01 00 F2 00 01 00 F4 00
+10: 01 00 F3 00 14 00 00 00 00 00 00 00 00 00 00 00
+20: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+30: 01 00 F9 01 01 00 F9 FF 01 00 F5 01 01 00 F5 FF
+yuva 1 (208 [1] = 1):
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+ham:
+00: 01 00 F0 00 01 00 F1 00 01 00 F2 00 01 00 F4 00
+10: 01 00 F3 00 14 00 00 00 00 00 00 00 00 00 00 00
+20: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+30: 01 00 F9 01 01 00 F9 FF 01 00 F5 01 01 00 F5 FF
+
+## 2. Yazma A: yuva 0, indeks 3 <- 01 00 F4 00 (değişikliksiz geri yazma; SET'e ack gelmedi, geri okuma aynı)
+etkin yuva (211 [8]): 0
+yazmadan önce, yuva 0:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yazmadan önce, yuva 1:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+kurulacak paket:
+00: 50 00 03 00 00 00 00 AC 01 00 F4 00 00 00 00 00
+10: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+20: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+30: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+değişiklik yok (aynı değerle geri yazma sınaması)
+ack yok (röle hazır olmadı)
+yazdıktan sonra, yuva 0:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yuva 0: değişen girişler []
+yazdıktan sonra, yuva 1:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yuva 1: değişen girişler []
+doğrulandı
+
+## 3. Yazma B: yuva 0 (etkin), indeks 3 <- 01 00 F3 00 (geri): yalnızca yuva 0 indeks 3 değişti, yuva 1 değişmedi
+etkin yuva (211 [8]): 0
+yazmadan önce, yuva 0:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yazmadan önce, yuva 1:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+kurulacak paket:
+00: 50 00 03 00 00 00 00 AC 01 00 F3 00 00 00 00 00
+10: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+20: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+30: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+ack yok (röle hazır olmadı)
+yazdıktan sonra, yuva 0:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F3 00  geri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yuva 0: değişen girişler [3]
+yazdıktan sonra, yuva 1:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yuva 1: değişen girişler []
+doğrulandı
+
+## 4. Geri yazma: yuva 0, indeks 3 <- 01 00 F4 00 (özgün)
+etkin yuva (211 [8]): 0
+yazmadan önce, yuva 0:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F3 00  geri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yazmadan önce, yuva 1:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+kurulacak paket:
+00: 50 00 03 00 00 00 00 AC 01 00 F4 00 00 00 00 00
+10: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+20: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+30: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+ack yok (röle hazır olmadı)
+yazdıktan sonra, yuva 0:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yuva 0: değişen girişler [3]
+yazdıktan sonra, yuva 1:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yuva 1: değişen girişler []
+doğrulandı
+
+## 5. Yazma C: yuva 1 (ETKİN OLMAYAN), indeks 3 <- 01 00 F3 00: yalnızca yuva 1 indeks 3 değişti, etkin yuva 0 değişmedi (80 [1] yuvayı seçiyor, yok sayılmıyor)
+etkin yuva (211 [8]): 0
+yazmadan önce, yuva 0:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yazmadan önce, yuva 1:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+kurulacak paket:
+00: 50 01 03 00 00 00 00 AB 01 00 F3 00 00 00 00 00
+10: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+20: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+30: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+ack yok (röle hazır olmadı)
+yazdıktan sonra, yuva 0:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yuva 0: değişen girişler []
+yazdıktan sonra, yuva 1:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F3 00  geri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yuva 1: değişen girişler [3]
+doğrulandı
+
+## 6. Geri yazma: yuva 1, indeks 3 <- 01 00 F4 00 (özgün)
+etkin yuva (211 [8]): 0
+yazmadan önce, yuva 0:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yazmadan önce, yuva 1:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F3 00  geri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+kurulacak paket:
+00: 50 01 03 00 00 00 00 AB 01 00 F4 00 00 00 00 00
+10: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+20: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+30: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+ack yok (röle hazır olmadı)
+yazdıktan sonra, yuva 0:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yuva 0: değişen girişler []
+yazdıktan sonra, yuva 1:
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+yuva 1: değişen girişler [3]
+doğrulandı
+
+## 7. Son okuma (özgünle aynı)
+etkin yuva (211 [8]): 0
+yuva 0 (208 [1] = 0):
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+ham:
+00: 01 00 F0 00 01 00 F1 00 01 00 F2 00 01 00 F4 00
+10: 01 00 F3 00 14 00 00 00 00 00 00 00 00 00 00 00
+20: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+30: 01 00 F9 01 01 00 F9 FF 01 00 F5 01 01 00 F5 FF
+yuva 1 (208 [1] = 1):
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+ham:
+00: 01 00 F0 00 01 00 F1 00 01 00 F2 00 01 00 F4 00
+10: 01 00 F3 00 14 00 00 00 00 00 00 00 00 00 00 00
+20: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+30: 01 00 F9 01 01 00 F9 FF 01 00 F5 01 01 00 F5 FF

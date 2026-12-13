@@ -10,6 +10,7 @@
 
 pub mod backup;
 pub mod dpi_listener;
+pub mod keys;
 pub mod mouse;
 
 use crate::config::{self, Profile};
@@ -299,10 +300,18 @@ impl Worker {
                 let r = self.read_settings();
                 let _ = reply.send(crate::ipc::PipeResponse::from_data(r));
             }
+            DeviceCmd::ReadKeys(reply) => {
+                let r = self.read_keys();
+                let _ = reply.send(crate::ipc::PipeResponse::from_data(r));
+            }
             DeviceCmd::RestoreBackup(reply) => {
-                let r = self
-                    .restore_backup()
-                    .map(|()| crate::ipc::PipeResponse::ok_empty());
+                let r = self.restore_backup().map(|w| {
+                    if w.is_empty() {
+                        crate::ipc::PipeResponse::ok_empty()
+                    } else {
+                        crate::ipc::PipeResponse::ok(serde_json::json!({ "warnings": w }))
+                    }
+                });
                 let _ = reply.send(r.unwrap_or_else(crate::ipc::PipeResponse::err));
             }
             DeviceCmd::Rescan => {
@@ -722,7 +731,20 @@ impl Worker {
         }
     }
 
-    fn restore_backup(&mut self) -> Result<(), String> {
+    fn read_keys(&mut self) -> Result<serde_json::Value, String> {
+        let link = self.usable()?;
+        match keys::read_active_user_keys(link) {
+            Ok(k) => Ok(keys::keys_json(&k)),
+            Err(e) => {
+                let text = e.to_string();
+                self.on_error(e, "Tuş atamaları okunamadı");
+                Err(text)
+            }
+        }
+    }
+
+    /// Başarıda geri yüklenemeyen parçaların uyarıları (ör. eski yedekte tuş matrisi yok).
+    fn restore_backup(&mut self) -> Result<Vec<String>, String> {
         if !self.write_allowed() {
             return Err(self
                 .usable()
@@ -743,13 +765,13 @@ impl Worker {
         }
         let r = mouse::read_211(link).and_then(|_| backup::restore_from(link, &path));
         match r {
-            Ok(()) => {
+            Ok(warnings) => {
                 // Geri yüklenen ayarların üstüne eski bekleyen profil yazılmasın.
                 self.gate.pending = None;
                 // Etkin yuva değişmiş olabilir: durumu yenile.
                 self.probe();
                 self.emit_status();
-                Ok(())
+                Ok(warnings)
             }
             Err(e) => {
                 let text = e.to_string();
@@ -774,6 +796,7 @@ mod tests {
             debounce_ms: 4,
             lift_cutoff: 1,
             angle_snap: false,
+            keys: Vec::new(),
         }
     }
 

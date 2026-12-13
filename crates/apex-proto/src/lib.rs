@@ -4,6 +4,7 @@ pub mod checksum;
 pub mod cmd;
 pub mod decode;
 pub mod encode;
+pub mod keys;
 pub mod packet;
 pub mod safety;
 

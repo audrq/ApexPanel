@@ -70,7 +70,7 @@ MOUSE_SET/GET_OPTIONPARAM0=83/211, MOUSE_SET/GET_OPTIONPARAM1=84/212, SET_DOWNCO
 SET/GET_CONTROLRECOIL=96/224, BIGCMDDELAY=500 ms. Başka ailelerde: SETTFTFLASHDATA=50, GETTFTFLASHDATA=178.
 
 ## Ayar yazma (Faz 2)
-Yazma modu yalnızca 5 SET_PROFILE, 83 MOUSE_SET_OPTIONPARAM0 ve 84 MOUSE_SET_OPTIONPARAM1'e izin verir (`safety::WRITE_ALLOWED`); yasak liste her modda geçerlidir. Paket düzenleri orijinal sürücünün `setMouseOption0/1` ve `setCurrentProfile` işlevlerinden alındı (JS, `main_ace02afb.js` ~13,75 MB ofseti); üçü de BIT7 sağlamalı ve fareye röleyle gider.
+Yazma modu yalnızca 5 SET_PROFILE, 80 MOUSE_SET_KEYMATRIX (Faz 3, aşağıda "Tuş matrisi"), 83 MOUSE_SET_OPTIONPARAM0 ve 84 MOUSE_SET_OPTIONPARAM1'e izin verir (`safety::WRITE_ALLOWED`); yasak liste her modda geçerlidir. Paket düzenleri orijinal sürücünün `setMouseOption0/1` ve `setCurrentProfile` işlevlerinden alındı (JS, `main_ace02afb.js` ~13,75 MB ofseti); üçü de BIT7 sağlamalı ve fareye röleyle gider.
 
 | Madde | Durum |
 |---|---|
@@ -81,6 +81,23 @@ Yazma modu yalnızca 5 SET_PROFILE, 83 MOUSE_SET_OPTIONPARAM0 ve 84 MOUSE_SET_OP
 | SET 84 yalnızca etkin yuvaya yazar; paketteki `[1]` yok sayılır. 212 `[1]=N` ile N. yuva okunur | Doğrulandı (2026-12-13) |
 | 212 `[3]` etkin yuvanın kademe sayısı alanı (yuva 0 etkinken 8, yuva 1 etkinken 6; hangi yuva okunursa okunsun) | Doğrulandı (2026-12-13); kademe sayısı değişince `[3]`'e yeni uzunluk yazılması orijinal arayüzün `currentDPIMax`'ine dayanıyor, kademe sayısını değiştiren yazma denenmedi |
 | Yuva sayısı: 212 `[1]=0..7` hepsi geçerli cevap veriyor; yalnızca 0 ve 1'e geçiş denendi | Kısmen doğrulandı |
+
+## Tuş matrisi (Faz 3)
+Kayıt: [keymatrix.txt](captures/keymatrix.txt). Keşif aracı: `apexprobe keys`, `apexprobe set-key` (yalnızca indeks 1..=4, `--yaz` ve 208 kaydı olan yedek şart). Kod: `apex_proto::keys`, `device/keys.rs`.
+
+| Madde | Durum |
+|---|---|
+| 208 GET: `[1]` yuva, BIT7, röle. Cevap komut yankısız, 64 bayt = 16 x 4 baytlık giriş; yuva 0 ve 1 fabrikada aynı: 0 `01 00 F0 00` sol, 1 `01 00 F1 00` sağ, 2 `01 00 F2 00` orta, 3 `01 00 F4 00` ileri, 4 `01 00 F3 00` geri, 5 `14 00 00 00` DPI döngüsü, 6–11 `00 00 00 00`, 12 `01 00 F9 01`, 13 `01 00 F9 FF`, 14 `01 00 F5 01`, 15 `01 00 F5 FF` | Doğrulandı (2026-12-13) |
+| 208 `[1]` yuvayı seçer: yuva 1'e yazılan değişiklik yuva 0 okumasında görünmedi, tersi de | Doğrulandı (2026-12-13), yalnızca indeks 3 ve yuva 0/1 ile |
+| 80 SET: `[1]` yuva, `[2]` giriş indeksi (0..=15), `[7]` BIT7, `[8..12]` 4 baytlık kod; bir pakette bir tuş. SET'e ack gelmez (F7 hazır olmaz), yazma geri okumayla görülür | Doğrulandı (2026-12-13): indeks 3 için değişikliksiz geri yazma, `01 00 F4 00` -> `01 00 F3 00` ve geri, yuva 0 ve 1'de |
+| 80 `[1]` yok sayılmaz: etkin olmayan yuvaya (etkin 0 iken yuva 1) yazdı, etkin yuva ve öteki yuvanın matrisi değişmedi. 84'ten farkı budur; yuva geçişi gerekmez | Doğrulandı (2026-12-13), indeks 3 ile |
+| Yazma yalnızca hedef girişi değiştirdi; 16 girişin öteki 15'i ve ham 64 bayt aynı kaldı | Doğrulandı (2026-12-13), indeks 3 ile |
+| Kod anlamları: `[0,0,0,0]` devre dışı; `[1,0,F0..F4,0]` fare tuşları (sol, sağ, orta, geri F3, ileri F4); `[1,0,F5,01]`/`[1,0,F5,FF]` tekerlek yukarı/aşağı; `[20,0,n,0]` DPI (0 döngü, 1 artır, 2 azalt, 4 geçici/sniper); `[0,mod,k1,k2]` klavye (mod: 0, 224 Ctrl, 225 Shift, 226 Alt, 227 Win; k1/k2 HID kodları); `[3,lo,hi,0]` tüketici (medya) kodu u16 LE | Fare tuşları ve DPI döngüsü: varsayılan matristen okunarak doğrulandı. `F3`/`F4` yazımı (ileri <-> geri) geri okumayla doğrulandı. Öteki kodlar (klavye, medya, DPI artır/azalt/sniper, tekerlek yazımı): JS'ten, doğrulanmadı |
+| Yazılan atamanın gerçek tıklamada etkisi (ör. ileri tuşunun artık "geri" göndermesi), kalıcılığı (güç döngüsünden sonra), indeks 3 dışındaki girişlerin yazımı, yuva 2..=7 | Doğrulanmadı: fiziksel tuşa basılmadı, öteki girişlere yazılmadı |
+| 12/13 `01 00 F9 01/FF` (büyük olasılıkla yatay tekerlek), 14/15 tekerlek; arayüzde gösterilmez, yazılmaz | Anlamı doğrulanmadı |
+| Makro `[9,..]`, ateşleme `[11,..]`, yerleşik profil işlevleri `[8,..]`; Fn katmanı (81/209) | Kapsam dışı; 81 yazma izin listesinde yok |
+
+Uygulama kuralları: programın düzenlediği girişler 0..=5 (`USER_KEYS`); atamada sol tık (`01 00 F0 00`) 6 girişin birinde kalmalıdır (config doğrulaması ve `apply_keys` ikisi de reddeder); sol tıkı kazanan giriş ilk yazılır, böylece kesilme olsa da matriste sol tık hiç kaybolmaz. Yazmadan önce 208 okunur, yalnızca farklı girişler yazılır, sonra 208 yeniden okunur: 0..=5 istenen değerde, 6..=15 öncekiyle aynı olmalı; uyuşmazlıkta değişen girişler özgün değerine geri yazılır ve hata verilir. Yedek yuva 0 için `208`, yuva 1 için `208_p1` kaydı taşır; eski yedekte `208_p1` (ya da hiç 208) yoksa o yuvanın tuşları geri yüklenmez ve uyarı verilir.
 
 ## Pil
 Pil yüzdesi alıcının F7 cevabında `[2]` baytında (gözlenen 0x57-0x5B = 87-91, yavaşça değişiyor); orijinal program pili bu yolla okuyor. Kullanıcı teyidi (2026-12-13, ikinci kayıt): orijinal program pili yüzde değil çubuk olarak gösteriyor; kullanıcı ~%75–90 okudu, aynı anda F7[2] = 0x56 = 86 → tutarlı. Fare uykudayken (röle hazır olmuyor) F7[2] geçerli görünen bir değer döndürüyor (2026-12-13: uyanıkken 85, uykudayken 93); bu yüzden program fare uykudayken pili 'bilinmiyor' gösterir. Fare tamamen kapalıyken de aynı: röle hazır olmuyor ve F7[2] son bilinen değeri döndürüyor (2026-12-13, kullanıcı fareyi kapattı: 92). Doğrulandı. Durum (şarj/dolu) baytı bilinmiyor.

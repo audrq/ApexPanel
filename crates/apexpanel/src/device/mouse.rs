@@ -291,12 +291,13 @@ pub fn read_profile(l: &dyn MouseLink) -> Result<(Profile, [u8; 64], [u8; 64]), 
         debounce_ms: o.debounce_ms,
         lift_cutoff: o.lift_cutoff,
         angle_snap: o.angle_snap,
+        keys: Vec::new(),
     };
     Ok((p, r211, r212))
 }
 
 /// SET'i `SafetyMode::Write` ile gönderir; ack gelmemesi (`NotReady`) hata sayılmaz.
-fn send_set(l: &dyn MouseLink, p: &Packet) -> Result<(), MouseError> {
+pub(super) fn send_set(l: &dyn MouseLink, p: &Packet) -> Result<(), MouseError> {
     match l.query(p, SafetyMode::Write) {
         Ok(_) | Err(HidError::NotReady) | Err(HidError::InvalidResponse { .. }) => Ok(()),
         Err(e) => Err(e.into()),
@@ -338,7 +339,35 @@ pub fn apply_observed(
     slot: u8,
     obs: SlotObserver,
 ) -> Result<ApplyOutcome, MouseError> {
-    apply_want(l, slot, &Want::from_profile(want), SETTLE, obs)
+    apply_profile(l, want, slot, SETTLE, obs)
+}
+
+/// Profilin fare ayarlarını (`apply_want`), ardından doluysa tuş atamalarını (`keys::apply_keys`)
+/// uygular. Tuş listesi geçersizse aygıta hiç dokunulmadan reddedilir.
+fn apply_profile(
+    l: &dyn MouseLink,
+    want: &Profile,
+    slot: u8,
+    settle: Duration,
+    obs: SlotObserver,
+) -> Result<ApplyOutcome, MouseError> {
+    let codes = super::keys::profile_codes(want)?;
+    let out = apply_want(l, slot, &Want::from_profile(want), settle, obs)?;
+    let Some(codes) = codes else { return Ok(out) };
+    let k = super::keys::apply_keys(l, slot, &codes, settle)?;
+    Ok(match (out, k) {
+        (ApplyOutcome::Unchanged, ApplyOutcome::Unchanged) => ApplyOutcome::Unchanged,
+        (a, b) => ApplyOutcome::Written {
+            packets: packets_of(a) + packets_of(b),
+        },
+    })
+}
+
+fn packets_of(o: ApplyOutcome) -> u8 {
+    match o {
+        ApplyOutcome::Unchanged => 0,
+        ApplyOutcome::Written { packets } => packets,
+    }
 }
 
 pub fn apply_want(
@@ -440,6 +469,32 @@ pub mod fake {
         pub ignore_writes: bool,
         /// 128/143 yankısız (geçersiz) cevap versin.
         pub bad_info: bool,
+        /// Yuva başına tuş matrisi (208/80).
+        pub keys: [[[u8; 4]; 16]; 8],
+        /// Gelen 80 paketleri: (yuva, indeks, kod).
+        pub key_writes: Vec<(u8, u8, [u8; 4])>,
+        /// Her tuş yazımı ayrıca 7. girişi de bozsun (kenar etki).
+        pub key_collateral: bool,
+    }
+
+    /// Fabrika matrisi (docs/protocol.md): sol, sağ, orta, ileri, geri, DPI döngüsü, 6 boş,
+    /// 4 tekerlek girişi.
+    pub fn default_matrix() -> [[u8; 4]; 16] {
+        let mut m = [[0u8; 4]; 16];
+        let d: [[u8; 4]; 6] = [
+            [1, 0, 0xF0, 0],
+            [1, 0, 0xF1, 0],
+            [1, 0, 0xF2, 0],
+            [1, 0, 0xF4, 0],
+            [1, 0, 0xF3, 0],
+            [0x14, 0, 0, 0],
+        ];
+        m[..6].copy_from_slice(&d);
+        m[12] = [1, 0, 0xF9, 1];
+        m[13] = [1, 0, 0xF9, 0xFF];
+        m[14] = [1, 0, 0xF5, 1];
+        m[15] = [1, 0, 0xF5, 0xFF];
+        m
     }
 
     pub struct FakeMouse(pub RefCell<State>);
@@ -488,6 +543,9 @@ pub mod fake {
                 asleep: false,
                 ignore_writes: false,
                 bad_info: false,
+                keys: [default_matrix(); 8],
+                key_writes: Vec::new(),
+                key_collateral: false,
             }))
         }
 
@@ -556,7 +614,32 @@ pub mod fake {
                     r[1] = p.0[1];
                     Ok(r)
                 }
-                208 | 209 => Err(HidError::InvalidResponse {
+                // Gerçek cihaz gibi: 208 komut yankısı olmadan yuvanın matrisini döndürür.
+                208 => {
+                    let mut r = [0u8; 64];
+                    for (i, e) in s.keys[usize::from(p.0[1]) % 8].iter().enumerate() {
+                        r[4 * i..4 * i + 4].copy_from_slice(e);
+                    }
+                    Err(HidError::InvalidResponse {
+                        expected: 208,
+                        got: r[0],
+                        raw: Box::new(r),
+                    })
+                }
+                80 => {
+                    let (slot, idx) = (p.0[1], usize::from(p.0[2]));
+                    let mut code = [0u8; 4];
+                    code.copy_from_slice(&p.0[8..12]);
+                    s.key_writes.push((slot, p.0[2], code));
+                    if !s.ignore_writes {
+                        s.keys[usize::from(slot) % 8][idx] = code;
+                        if s.key_collateral {
+                            s.keys[usize::from(slot) % 8][7] = [9, 9, 9, 9];
+                        }
+                    }
+                    Err(HidError::NotReady)
+                }
+                209 => Err(HidError::InvalidResponse {
                     expected: p.cmd(),
                     got: 0x01,
                     raw: Box::new({
@@ -620,6 +703,7 @@ mod tests {
             debounce_ms: 4,
             lift_cutoff: 1,
             angle_snap: false,
+            keys: Vec::new(),
         }
     }
 
@@ -631,6 +715,43 @@ mod tests {
             Duration::ZERO,
             &mut |_, _| Ok(()),
         )
+    }
+
+    #[test]
+    fn apply_profile_writes_keys_after_options_and_skips_when_empty() {
+        let m = FakeMouse::new();
+        let mut p = profile();
+        // Tuşsuz profil: 208/80 hiç gönderilmez.
+        apply_profile(&m, &p, 0, Duration::ZERO, &mut |_, _| Ok(())).unwrap();
+        assert!(m.0.borrow().log.iter().all(|(c, _)| *c != 80 && *c != 208));
+        // Tuşlu profil: ayar farkı + tek tuş yazımı, ikisi de sayılır.
+        p.angle_snap = true;
+        p.keys = [
+            "01 00 F0 00",
+            "01 00 F1 00",
+            "01 00 F2 00",
+            "01 00 F3 00",
+            "01 00 F3 00",
+            "14 00 00 00",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            apply_profile(&m, &p, 0, Duration::ZERO, &mut |_, _| Ok(())),
+            Ok(ApplyOutcome::Written { packets: 2 })
+        );
+        assert_eq!(m.sets(), vec![83, 80]);
+        assert_eq!(m.0.borrow().keys[0][3], [1, 0, 0xF3, 0]);
+        // Aynı profil yeniden: hiçbir şey yazılmaz.
+        assert_eq!(
+            apply_profile(&m, &p, 0, Duration::ZERO, &mut |_, _| Ok(())),
+            Ok(ApplyOutcome::Unchanged)
+        );
+        // Geçersiz tuş listesi aygıta dokunmadan reddedilir.
+        let m2 = FakeMouse::new();
+        p.keys.pop();
+        assert!(apply_profile(&m2, &p, 0, Duration::ZERO, &mut |_, _| Ok(())).is_err());
+        assert_eq!(m2.calls(), 0);
     }
 
     #[test]
@@ -729,6 +850,7 @@ mod tests {
             debounce_ms: 4,
             lift_cutoff: 1,
             angle_snap: false,
+            keys: Vec::new(),
         };
         assert_eq!(
             apply0(&m, &want1, 1),
