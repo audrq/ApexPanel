@@ -297,7 +297,7 @@ impl Hub {
     fn status_data(&self) -> StatusData {
         let d = self.device.clone().unwrap_or_default();
         StatusData {
-            connected: d.connected,
+            connected: d.connected && !self.driver_conflict,
             mouse_awake: d.mouse_awake,
             battery: self.battery,
             active_profile: self.profile_label(),
