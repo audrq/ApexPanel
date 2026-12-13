@@ -1,0 +1,478 @@
+//! apexprobe komutları: yalnızca okuma (GET) komutları gönderir.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::thread::sleep;
+use std::time::Duration;
+
+use apex_hid::{
+    list, list_vendor_inputs, DeviceInfo, DeviceKind, HidError, Transport, VendorInput,
+};
+use apex_proto::cmd::{GET_BATTERY_CANDIDATES, READ_COMMANDS};
+use apex_proto::{apply_checksum, check, ChecksumAlgo, ChecksumPos, Packet, SafetyMode};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+#[derive(Debug)]
+pub struct ProbeError(pub String);
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<HidError> for ProbeError {
+    fn from(e: HidError) -> Self {
+        ProbeError(e.to_string())
+    }
+}
+
+impl From<std::io::Error> for ProbeError {
+    fn from(e: std::io::Error) -> Self {
+        ProbeError(format!("dosya hatası: {e}"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DeviceArg {
+    Dongle,
+    Wired,
+}
+
+impl DeviceArg {
+    fn name(self) -> &'static str {
+        match self {
+            DeviceArg::Dongle => "dongle",
+            DeviceArg::Wired => "wired",
+        }
+    }
+    fn kind(self) -> DeviceKind {
+        match self {
+            DeviceArg::Dongle => DeviceKind::Dongle,
+            DeviceArg::Wired => DeviceKind::WiredMouse,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PosArg {
+    Bit7,
+    Bit8,
+    None,
+}
+
+impl PosArg {
+    fn name(self) -> &'static str {
+        match self {
+            PosArg::Bit7 => "bit7",
+            PosArg::Bit8 => "bit8",
+            PosArg::None => "none",
+        }
+    }
+    fn pos(self) -> ChecksumPos {
+        match self {
+            PosArg::Bit7 => ChecksumPos::Bit7,
+            PosArg::Bit8 => ChecksumPos::Bit8,
+            PosArg::None => ChecksumPos::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AlgoArg {
+    Inv,
+    Sum,
+}
+
+impl AlgoArg {
+    fn name(self) -> &'static str {
+        match self {
+            AlgoArg::Inv => "inv",
+            AlgoArg::Sum => "sum",
+        }
+    }
+    fn algo(self) -> ChecksumAlgo {
+        match self {
+            AlgoArg::Inv => ChecksumAlgo::InvertedSum,
+            AlgoArg::Sum => ChecksumAlgo::Sum,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct Common {
+    #[arg(long, value_enum, default_value = "dongle")]
+    pub device: DeviceArg,
+    #[arg(long, value_enum, default_value = "bit7")]
+    pub pos: PosArg,
+    #[arg(long, value_enum, default_value = "inv")]
+    pub algo: AlgoArg,
+    #[arg(long, default_value_t = 10)]
+    pub delay_ms: u64,
+}
+
+#[derive(Debug, Args)]
+pub struct GetArgs {
+    /// Komut numarası (onluk ya da 0x onaltılık)
+    #[arg(value_parser = parse_u8)]
+    pub cmd: u8,
+    /// Paket baytı: i=v (i 1..=63), tekrarlanabilir
+    #[arg(long = "byte", value_parser = parse_byte)]
+    pub bytes: Vec<(usize, u8)>,
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Debug, Args)]
+pub struct ScanArgs {
+    #[command(flatten)]
+    pub common: Common,
+    #[arg(long, default_value = "docs/captures")]
+    pub out_dir: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct ListenArgs {
+    #[arg(long, value_enum, default_value = "dongle")]
+    pub device: DeviceArg,
+    #[arg(long, default_value_t = 30)]
+    pub seconds: u64,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Aygıtları listele
+    List,
+    /// Tek okuma komutu gönder
+    Get(GetArgs),
+    /// Tüm okuma komutlarını dene, docs/captures altına yaz
+    Scan(ScanArgs),
+    /// Giriş raporlarını dinle
+    Listen(ListenArgs),
+    /// Tüm okuma cevaplarını %APPDATA%\ApexPanel altına yedekle
+    Backup(Common),
+}
+
+#[derive(Debug, Parser)]
+#[command(name = "apexprobe", about = "ApexPanel salt-okuma keşif aracı")]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+fn parse_num(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    let r = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(h) => u64::from_str_radix(h, 16),
+        None => s.parse::<u64>(),
+    };
+    r.map_err(|_| format!("geçersiz sayı: {s}"))
+}
+
+fn parse_u8(s: &str) -> Result<u8, String> {
+    let n = parse_num(s)?;
+    u8::try_from(n).map_err(|_| format!("0..=255 aralığında olmalı: {s}"))
+}
+
+fn parse_byte(s: &str) -> Result<(usize, u8), String> {
+    let (i, v) = s
+        .split_once('=')
+        .ok_or_else(|| format!("i=v biçiminde olmalı: {s}"))?;
+    let i = parse_num(i)?;
+    let i = usize::try_from(i).map_err(|_| format!("index çok büyük: {s}"))?;
+    Ok((i, parse_u8(v)?))
+}
+
+/// Güvenlik süzgecinden geçirip paketi kurar: önce `check`, sonra baytlar, en son sağlama.
+pub fn build_request(
+    cmd: u8,
+    bytes: &[(usize, u8)],
+    pos: PosArg,
+    algo: AlgoArg,
+) -> Result<Packet, ProbeError> {
+    check(cmd, SafetyMode::ReadOnly).map_err(|e| ProbeError(e.to_string()))?;
+    let mut p = Packet::new(cmd);
+    for &(i, v) in bytes {
+        if !(1..=63).contains(&i) {
+            return Err(ProbeError(format!(
+                "bayt index'i 1..=63 olmalı (0 komut baytı): {i}"
+            )));
+        }
+        p.0[i] = v;
+    }
+    apply_checksum(&mut p, pos.pos(), algo.algo());
+    Ok(p)
+}
+
+pub fn build_get(a: &GetArgs) -> Result<Packet, ProbeError> {
+    build_request(a.cmd, &a.bytes, a.common.pos, a.common.algo)
+}
+
+pub fn hexdump(b: &[u8]) -> String {
+    let mut s = String::new();
+    for (row, chunk) in b.chunks(16).enumerate() {
+        if row > 0 {
+            s.push('\n');
+        }
+        let _ = write!(s, "{:02X}:", row * 16);
+        for x in chunk {
+            let _ = write!(s, " {x:02X}");
+        }
+    }
+    s
+}
+
+fn hex_flat(b: &[u8]) -> String {
+    b.iter()
+        .map(|x| format!("{x:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn pick_device(d: DeviceArg) -> Result<DeviceInfo, ProbeError> {
+    list()?
+        .into_iter()
+        .find(|i| i.kind == d.kind())
+        .ok_or_else(|| ProbeError(format!("'{}' türünde aygıt bulunamadı", d.name())))
+}
+
+pub fn run() -> Result<(), ProbeError> {
+    match Cli::parse().command {
+        Command::List => cmd_list(),
+        Command::Get(a) => cmd_get(&a),
+        Command::Scan(a) => cmd_scan(&a),
+        Command::Listen(a) => cmd_listen(&a),
+        Command::Backup(a) => cmd_backup(&a),
+    }
+}
+
+fn cmd_list() -> Result<(), ProbeError> {
+    let devs = list()?;
+    if devs.is_empty() {
+        println!("aygıt bulunamadı");
+    }
+    for d in devs {
+        println!("{:?}  {}  {}", d.kind, d.product, d.path);
+    }
+    Ok(())
+}
+
+fn cmd_get(a: &GetArgs) -> Result<(), ProbeError> {
+    let req = build_get(a)?;
+    let info = pick_device(a.common.device)?;
+    let t = Transport::open(&info)?;
+    let resp = t.exchange(
+        &req,
+        SafetyMode::ReadOnly,
+        Duration::from_millis(a.common.delay_ms),
+    )?;
+    println!("istek:\n{}\ncevap:\n{}", hexdump(&req.0), hexdump(&resp));
+    Ok(())
+}
+
+struct Probe {
+    name: String,
+    value: u8,
+    request: Option<Packet>,
+    result: Result<[u8; 64], String>,
+}
+
+/// Okuma komutlarını (tekrarsız) sırayla dener; Timeout sonrası aktarımı yeniden açar.
+fn probe_all(c: &Common, gap: Duration) -> Result<(DeviceInfo, Vec<Probe>), ProbeError> {
+    let info = pick_device(c.device)?;
+    let mut t = Transport::open(&info)?;
+    let mut cmds: Vec<(String, u8)> = READ_COMMANDS
+        .iter()
+        .map(|(n, v)| (n.to_string(), *v))
+        .collect();
+    for v in GET_BATTERY_CANDIDATES {
+        if !cmds.iter().any(|(_, x)| *x == v) {
+            cmds.push((format!("GET_BATTERY_CANDIDATE_{v}"), v));
+        }
+    }
+    let mut out = Vec::new();
+    for (i, (name, value)) in cmds.into_iter().enumerate() {
+        if i > 0 {
+            sleep(gap);
+        }
+        let (request, result) = match build_request(value, &[], c.pos, c.algo) {
+            Err(e) => (None, Err(e.0)),
+            Ok(p) => {
+                let r = t.exchange(&p, SafetyMode::ReadOnly, Duration::from_millis(c.delay_ms));
+                let timed_out = matches!(r, Err(HidError::Timeout));
+                let r = r.map_err(|e| match e {
+                    HidError::Timeout => "TIMEOUT".to_string(),
+                    e => e.to_string(),
+                });
+                if timed_out {
+                    t = Transport::open(&info)?;
+                }
+                (Some(p), r)
+            }
+        };
+        out.push(Probe {
+            name,
+            value,
+            request,
+            result,
+        });
+    }
+    Ok((info, out))
+}
+
+fn cmd_scan(a: &ScanArgs) -> Result<(), ProbeError> {
+    let c = &a.common;
+    let (info, probes) = probe_all(c, Duration::from_millis(50))?;
+    let mut text = format!(
+        "# apexprobe scan  aygıt={} ({})  pos={}  algo={}\n",
+        c.device.name(),
+        info.product,
+        c.pos.name(),
+        c.algo.name()
+    );
+    let (mut ok, mut fail) = (0, 0);
+    for p in &probes {
+        let req = p
+            .request
+            .as_ref()
+            .map(|r| hex_flat(&r.0))
+            .unwrap_or_default();
+        let _ = writeln!(text, "{} ({}) istek: {}", p.name, p.value, req);
+        match &p.result {
+            Ok(r) => {
+                ok += 1;
+                let _ = writeln!(text, "  cevap: {}", hex_flat(r));
+            }
+            Err(e) => {
+                fail += 1;
+                let _ = writeln!(text, "  hata: {e}");
+            }
+        }
+    }
+    std::fs::create_dir_all(&a.out_dir)?;
+    let path = a.out_dir.join(format!(
+        "scan-{}-{}-{}.txt",
+        c.device.name(),
+        c.pos.name(),
+        c.algo.name()
+    ));
+    std::fs::write(&path, text)?;
+    println!(
+        "{} komut: {ok} cevap, {fail} hata. Yazıldı: {}",
+        probes.len(),
+        path.display()
+    );
+    Ok(())
+}
+
+fn cmd_backup(c: &Common) -> Result<(), ProbeError> {
+    let (info, probes) = probe_all(c, Duration::from_millis(50))?;
+    let mut cevaplar = serde_json::Map::new();
+    for p in &probes {
+        let v = match &p.result {
+            Ok(r) => hex_flat(r),
+            Err(e) => format!("HATA: {e}"),
+        };
+        cevaplar.insert(p.value.to_string(), serde_json::Value::String(v));
+    }
+    let now = chrono::Local::now();
+    let doc = serde_json::json!({
+        "tarih": now.to_rfc3339(),
+        "aygıt": format!("{} ({})", c.device.name(), info.product),
+        "pos": c.pos.name(),
+        "algo": c.algo.name(),
+        "cevaplar": cevaplar,
+    });
+    let appdata =
+        std::env::var("APPDATA").map_err(|_| ProbeError("APPDATA ortam değişkeni yok".into()))?;
+    let dir = PathBuf::from(appdata).join("ApexPanel");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("backup-{}.json", now.format("%Y%m%d-%H%M%S")));
+    let json = serde_json::to_string_pretty(&doc).map_err(|e| ProbeError(e.to_string()))?;
+    std::fs::write(&path, json)?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+fn cmd_listen(a: &ListenArgs) -> Result<(), ProbeError> {
+    let mut inputs: Vec<(String, VendorInput)> = Vec::new();
+    for info in list_vendor_inputs()? {
+        let label = format!(
+            "{:04X}/{:04X}/{:04X}/{}",
+            info.pid, info.usage_page, info.usage, info.interface_number
+        );
+        match VendorInput::open(&info) {
+            Ok(v) => inputs.push((label, v)),
+            Err(e) => eprintln!("atlandı <{label}>: {e}"),
+        }
+    }
+    if inputs.is_empty() {
+        return Err(ProbeError("dinlenecek vendor arayüzü yok".into()));
+    }
+    println!("dinlenen arayüzler (pid/usage_page/usage/interface_number):");
+    for (l, _) in &inputs {
+        println!("  {l}");
+    }
+    let end = std::time::Instant::now() + Duration::from_secs(a.seconds);
+    while std::time::Instant::now() < end {
+        for (label, v) in &inputs {
+            match v.read_input(Duration::from_millis(20)) {
+                Ok(Some(d)) => println!(
+                    "{} <iface: {label}> {}",
+                    chrono::Local::now().format("%H:%M:%S%.3f"),
+                    hex_flat(&d)
+                ),
+                Ok(None) => {}
+                Err(e) => eprintln!("okuma hatası <{label}>: {e}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_parses() {
+        let c = Cli::try_parse_from(["apexprobe", "get", "211", "--pos", "bit7", "--algo", "inv"])
+            .unwrap();
+        let Command::Get(a) = c.command else { panic!() };
+        assert_eq!(a.cmd, 211);
+        assert_eq!(a.common.pos, PosArg::Bit7);
+        assert_eq!(a.common.algo, AlgoArg::Inv);
+        assert_eq!(a.common.device, DeviceArg::Dongle);
+        assert_eq!(a.common.delay_ms, 10);
+        let c = Cli::try_parse_from(["apexprobe", "get", "0xD3", "--byte", "1=0x05"]).unwrap();
+        let Command::Get(a) = c.command else { panic!() };
+        assert_eq!((a.cmd, a.bytes), (0xD3, vec![(1, 5)]));
+    }
+
+    #[test]
+    fn get_blocked_command_rejected_before_send() {
+        let c = Cli::try_parse_from(["apexprobe", "get", "44"]).unwrap();
+        let Command::Get(a) = c.command else { panic!() };
+        let e = build_get(&a).unwrap_err();
+        assert!(e.0.contains("yasak komut"), "{e}");
+    }
+
+    #[test]
+    fn byte_index_out_of_range_rejected() {
+        let c = Cli::try_parse_from(["apexprobe", "get", "211", "--byte", "70=1"]).unwrap();
+        let Command::Get(a) = c.command else { panic!() };
+        assert!(build_get(&a).is_err());
+        let c = Cli::try_parse_from(["apexprobe", "get", "211", "--byte", "0=1"]).unwrap();
+        let Command::Get(a) = c.command else { panic!() };
+        assert!(build_get(&a).is_err());
+    }
+
+    #[test]
+    fn hexdump_format() {
+        let d = hexdump(&[0xAB; 64]);
+        let lines: Vec<_> = d.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert!(lines[1].starts_with("10: AB AB"));
+        assert!(lines[3].starts_with("30:"));
+    }
+}
