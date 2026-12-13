@@ -332,9 +332,28 @@ fn cmd_mget(a: &MgetArgs) -> Result<(), ProbeError> {
     let req = build_mouse_request(a.cmd, &a.bytes)?;
     let info = pick_device(a.device)?;
     let t = Transport::open(&info)?;
-    let resp = t.exchange_mouse(&req, SafetyMode::ReadOnly)?;
+    let resp = match t.exchange_mouse(&req, SafetyMode::ReadOnly) {
+        Ok(r) => r,
+        Err(HidError::InvalidResponse { expected, got, raw }) => {
+            println!(
+                "istek:\n{}\ncevap (ham):\n{}",
+                hexdump(&req.0),
+                hexdump(&*raw)
+            );
+            println!(
+                "komut yankısı yok (beklenen {expected:02X}, ilk bayt {got:02X}); \
+                 208/209 gibi komutlar veriyi bayt 0'dan başlatır"
+            );
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
     println!("istek:\n{}\ncevap:\n{}", hexdump(&req.0), hexdump(&resp));
-    println!("{}", validity(&req, &resp));
+    let label = validity(&req, &resp);
+    println!("{label}");
+    if label != "geçerli" {
+        return Ok(());
+    }
     match a.cmd {
         MOUSE_GET_OPTIONPARAM1 => match decode_dpi(&resp) {
             Ok(d) => println!(
@@ -369,12 +388,27 @@ fn cmd_status(a: &StatusArgs) -> Result<(), ProbeError> {
     Ok(())
 }
 
+/// Probe hatası: komut yankısı olmayan ham cevap ayrı tutulur (veri içerebilir).
+enum ProbeFail {
+    NoEcho([u8; 64]),
+    Other(String),
+}
+
+impl std::fmt::Display for ProbeFail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProbeFail::NoEcho(r) => write!(f, "komut yankısı yok: {}", hex_flat(r)),
+            ProbeFail::Other(e) => f.write_str(e),
+        }
+    }
+}
+
 struct Probe {
     key: String,
     name: String,
     value: u8,
     request: Option<Packet>,
-    result: Result<[u8; 64], String>,
+    result: Result<[u8; 64], ProbeFail>,
 }
 
 /// Okuma komutlarını (tekrarsız) sırayla dener; Timeout sonrası aktarımı yeniden açar.
@@ -399,13 +433,13 @@ fn probe_all(c: &Common, gap: Duration) -> Result<(DeviceInfo, Vec<Probe>), Prob
             sleep(gap);
         }
         let (request, result) = match build_request(value, &[], c.pos, c.algo) {
-            Err(e) => (None, Err(e.0)),
+            Err(e) => (None, Err(ProbeFail::Other(e.0))),
             Ok(p) => {
                 let r = t.exchange(&p, SafetyMode::ReadOnly, Duration::from_millis(c.delay_ms));
                 let timed_out = matches!(r, Err(HidError::Timeout));
                 let r = r.map_err(|e| match e {
-                    HidError::Timeout => "TIMEOUT".to_string(),
-                    e => e.to_string(),
+                    HidError::Timeout => ProbeFail::Other("TIMEOUT".to_string()),
+                    e => ProbeFail::Other(e.to_string()),
                 });
                 if timed_out {
                     t = Transport::open(&info)?;
@@ -484,6 +518,7 @@ fn backup_answers(probes: &[Probe]) -> (serde_json::Map<String, serde_json::Valu
                 hex_flat(r)
             }
             (Ok(r), _) => format!("GEÇERSİZ: {}", hex_flat(r)),
+            (Err(ProbeFail::NoEcho(r)), _) => format!("YANKISIZ: {}", hex_flat(r)),
             (Err(e), _) => format!("HATA: {e}"),
         };
         map.insert(p.key.clone(), serde_json::Value::String(v));
@@ -491,12 +526,12 @@ fn backup_answers(probes: &[Probe]) -> (serde_json::Map<String, serde_json::Valu
     (map, valid)
 }
 
-/// Fare okumalarını röleyle yapar (OPTIONPARAM1 için profil 0 ve 1 ayrı); Timeout sonrası aktarımı yeniden açar.
-fn probe_mouse(info: &DeviceInfo, gap: Duration) -> Result<Vec<Probe>, ProbeError> {
-    let mut t = Transport::open(info)?;
-    // (JSON anahtarı, komut adı, komut, ek baytlar)
-    type Item = (String, String, u8, Vec<(usize, u8)>);
-    let mut items: Vec<Item> = Vec::new();
+// (JSON anahtarı, komut adı, komut, ek baytlar)
+type MouseItem = (String, String, u8, Vec<(usize, u8)>);
+
+/// Röleyle okunacak fare komutları; OPTIONPARAM1 için profil 0 ve 1 ayrı (`212_p0`, `212_p1`).
+fn mouse_items() -> Vec<MouseItem> {
+    let mut items = Vec::new();
     for (name, v) in MOUSE_READ_COMMANDS {
         if *v == MOUSE_GET_OPTIONPARAM1 {
             for p in [0u8, 1] {
@@ -506,25 +541,31 @@ fn probe_mouse(info: &DeviceInfo, gap: Duration) -> Result<Vec<Probe>, ProbeErro
             items.push((v.to_string(), name.to_string(), *v, Vec::new()));
         }
     }
+    items
+}
+
+/// Fare okumalarını röleyle yapar; yalnızca aygıt G/Ç zaman aşımında (`Timeout`) aktarımı yeniden açar
+/// (açılamazsa hata yayılır, örn. orijinal sürücü çalışıyorsa).
+fn probe_mouse(info: &DeviceInfo, gap: Duration) -> Result<Vec<Probe>, ProbeError> {
+    let mut t = Transport::open(info)?;
     let mut out = Vec::new();
-    for (i, (key, name, value, bytes)) in items.into_iter().enumerate() {
+    for (i, (key, name, value, bytes)) in mouse_items().into_iter().enumerate() {
         if i > 0 {
             sleep(gap);
         }
         let (request, result) = match build_mouse_request(value, &bytes) {
-            Err(e) => (None, Err(e.0)),
+            Err(e) => (None, Err(ProbeFail::Other(e.0))),
             Ok(p) => {
                 let r = t.exchange_mouse(&p, SafetyMode::ReadOnly);
-                let timed_out = matches!(r, Err(HidError::Timeout));
-                let r = r.map_err(|e| match e {
-                    HidError::Timeout => "TIMEOUT".to_string(),
-                    e => e.to_string(),
-                });
-                if timed_out {
-                    if let Ok(n) = Transport::open(info) {
-                        t = n;
+                let r = match r {
+                    Ok(r) => Ok(r),
+                    Err(HidError::Timeout) => {
+                        t = Transport::open(info)?;
+                        Err(ProbeFail::Other("TIMEOUT".to_string()))
                     }
-                }
+                    Err(HidError::InvalidResponse { raw, .. }) => Err(ProbeFail::NoEcho(*raw)),
+                    Err(e) => Err(ProbeFail::Other(e.to_string())),
+                };
                 (Some(p), r)
             }
         };
@@ -556,21 +597,28 @@ fn relay_status_hex(info: &DeviceInfo) -> String {
 fn cmd_backup(c: &Common) -> Result<(), ProbeError> {
     let (info, probes) = probe_all(c, Duration::from_millis(50))?;
     let (cevaplar, gecerli) = backup_answers(&probes);
-    let mouse = probe_mouse(&info, Duration::from_millis(50))?;
-    let (fare, fare_gecerli) = backup_answers(&mouse);
-    let durum_f7 = relay_status_hex(&info);
+    // Röle (fare okuması, F7) yalnızca alıcıda vardır; kablolu fareye gönderilmez.
+    let relay = if c.device == DeviceArg::Dongle {
+        let mouse = probe_mouse(&info, Duration::from_millis(50))?;
+        let (fare, fare_gecerli) = backup_answers(&mouse);
+        Some((fare, fare_gecerli, relay_status_hex(&info)))
+    } else {
+        None
+    };
     let now = chrono::Local::now();
-    let doc = serde_json::json!({
+    let mut doc = serde_json::json!({
         "tarih": now.to_rfc3339(),
         "aygıt": format!("{} ({})", c.device.name(), info.product),
         "pos": c.pos.name(),
         "algo": c.algo.name(),
         "gecerli_sayisi": gecerli,
         "cevaplar": cevaplar,
-        "fare_gecerli_sayisi": fare_gecerli,
-        "fare": fare,
-        "durum_f7": durum_f7,
     });
+    if let (Some((fare, fare_gecerli, durum_f7)), Some(obj)) = (relay, doc.as_object_mut()) {
+        obj.insert("fare_gecerli_sayisi".into(), fare_gecerli.into());
+        obj.insert("fare".into(), fare.into());
+        obj.insert("durum_f7".into(), durum_f7.into());
+    }
     let appdata =
         std::env::var("APPDATA").map_err(|_| ProbeError("APPDATA ortam değişkeni yok".into()))?;
     let dir = PathBuf::from(appdata).join("ApexPanel");
@@ -708,6 +756,41 @@ mod tests {
         // Yasak ve SET komutları G/Ç'den önce reddedilir.
         assert!(build_mouse_request(44, &[]).is_err());
         assert!(build_mouse_request(84, &[]).is_err());
+    }
+
+    #[test]
+    fn backup_marks_errors_and_no_echo() {
+        let mut r = [0u8; 64];
+        r[..4].copy_from_slice(&[0x01, 0x00, 0xF0, 0x00]);
+        let mk = |key: &str, value: u8, result| Probe {
+            key: key.into(),
+            name: String::new(),
+            value,
+            request: Some(Packet::new(value)),
+            result,
+        };
+        let probes = [
+            mk("1", 1, Err(ProbeFail::Other("TIMEOUT".into()))),
+            mk("208", 208, Err(ProbeFail::NoEcho(r))),
+        ];
+        let (m, n) = backup_answers(&probes);
+        assert_eq!(n, 0);
+        assert_eq!(m["1"].as_str().unwrap(), "HATA: TIMEOUT");
+        assert!(m["208"]
+            .as_str()
+            .unwrap()
+            .starts_with("YANKISIZ: 01 00 F0 00"));
+    }
+
+    #[test]
+    fn mouse_items_split_profile_for_212() {
+        let items = mouse_items();
+        let keys: Vec<&str> = items.iter().map(|i| i.0.as_str()).collect();
+        assert!(keys.contains(&"212_p0") && keys.contains(&"212_p1"));
+        assert!(!keys.contains(&"212"));
+        let p1 = items.iter().find(|i| i.0 == "212_p1").unwrap();
+        assert_eq!(p1.3, vec![(1, 1)]);
+        assert_eq!(items.len(), MOUSE_READ_COMMANDS.len() + 1);
     }
 
     #[test]

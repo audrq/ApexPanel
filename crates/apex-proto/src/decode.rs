@@ -69,8 +69,20 @@ pub struct RelayStatus {
 }
 
 pub fn decode_relay_status(r: &[u8; 64]) -> Result<RelayStatus, DecodeError> {
+    if r.iter().all(|&b| b == 0) {
+        return Err(DecodeError::OutOfRange("boş cevap"));
+    }
+    if r[0] > 1 {
+        return Err(DecodeError::OutOfRange("hazır bayrağı"));
+    }
+    if r[1] != 0 {
+        return Err(DecodeError::OutOfRange("röle durumu bayt 1"));
+    }
     if r[2] > 100 {
         return Err(DecodeError::OutOfRange("pil yüzdesi"));
+    }
+    if r[5] > 1 {
+        return Err(DecodeError::OutOfRange("boşta bayrağı"));
     }
     let mut raw = [0u8; 8];
     raw.copy_from_slice(&r[..8]);
@@ -105,13 +117,19 @@ pub struct DpiStages {
 
 pub fn decode_dpi(r: &[u8; 64]) -> Result<DpiStages, DecodeError> {
     expect_cmd(r, MOUSE_GET_OPTIONPARAM1)?;
+    if !(1..=8).contains(&r[3]) {
+        return Err(DecodeError::OutOfRange("kademe üst sınırı"));
+    }
+    // Kademeler bitişiktir: ilk 0'da liste biter, sonrasında sıfırdan farklı değer olamaz.
     let mut stages = Vec::new();
+    let mut ended = false;
     for i in 0..8 {
         let v = u32::from(u16::from_le_bytes([r[8 + 2 * i], r[9 + 2 * i]]));
         if v == 0 {
+            ended = true;
             continue;
         }
-        if !(50..=42000).contains(&v) || v % 50 != 0 {
+        if ended || !(50..=42000).contains(&v) || v % 50 != 0 {
             return Err(DecodeError::OutOfRange("DPI değeri"));
         }
         stages.push(v);
@@ -142,6 +160,9 @@ pub struct MouseOptions {
 
 pub fn decode_options0(r: &[u8; 64]) -> Result<MouseOptions, DecodeError> {
     expect_cmd(r, MOUSE_GET_OPTIONPARAM0)?;
+    if r[8..].iter().all(|&b| b == 0) {
+        return Err(DecodeError::OutOfRange("yalnızca komut yankısı, veri yok"));
+    }
     let report_rate_hz = match r[9] {
         1 => Some(1000),
         2 => Some(500),
@@ -272,6 +293,45 @@ mod tests {
             Err(DecodeError::OutOfRange("pil yüzdesi"))
         );
         assert!(decode_relay_status(&resp(&[0x01, 0x00, 100])).is_ok());
+    }
+
+    #[test]
+    fn relay_status_rejects_foreign_buffers() {
+        assert!(decode_relay_status(&[0u8; 64]).is_err());
+        assert!(decode_relay_status(&resp(&[0x80, 0x00, 0x03])).is_err());
+        assert!(decode_relay_status(&resp(&[0xA5, 0x01])).is_err());
+        assert!(decode_relay_status(&resp(&[0xAA, 0x55, 0x01])).is_err());
+        assert!(decode_relay_status(&resp(&[0x01, 0x01, 0x58, 0x01, 0x00, 0x01])).is_err());
+        assert!(decode_relay_status(&resp(&[0x01, 0x00, 0x58, 0x01, 0x00, 0x02])).is_err());
+    }
+
+    #[test]
+    fn dpi_contiguity_max_and_bounds() {
+        let with = |vals: &[u16], active: u8, max: u8| {
+            let mut r = [0u8; 64];
+            r[0] = 0xD4;
+            r[2] = active;
+            r[3] = max;
+            for (i, v) in vals.iter().enumerate() {
+                r[8 + 2 * i..10 + 2 * i].copy_from_slice(&v.to_le_bytes());
+            }
+            r
+        };
+        assert!(decode_dpi(&with(&[400, 0, 800], 0, 8)).is_err());
+        assert!(decode_dpi(&with(&[400, 800], 0, 0)).is_err());
+        assert!(decode_dpi(&with(&[400, 800], 0, 9)).is_err());
+        assert!(decode_dpi(&with(&[400, 800], 0, 1)).is_ok());
+        assert!(decode_dpi(&with(&[50, 42000], 1, 8)).is_ok());
+        assert!(decode_dpi(&with(&[42050], 0, 8)).is_err());
+        assert!(decode_dpi(&with(&[25], 0, 8)).is_err());
+    }
+
+    #[test]
+    fn options0_echo_only_is_error() {
+        let mut r = [0u8; 64];
+        r[0] = 0xD3;
+        r[7] = 0x2C;
+        assert!(decode_options0(&r).is_err());
     }
 
     #[test]
