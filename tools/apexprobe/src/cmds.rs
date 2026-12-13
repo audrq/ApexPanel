@@ -980,35 +980,95 @@ fn is_backup_name(n: &str) -> bool {
         && t.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn is_valid_backup(e: &std::fs::DirEntry) -> bool {
-    let name = e.file_name();
-    if !is_backup_name(&name.to_string_lossy()) {
-        return false;
+/// Yedek belgesi fareyi geri yüklemeye yeter mi? Kök nesne; `fare` bölümünde (apexprobe alıcıdan
+/// röleyle, apexpanel doğrudan yazar) 211 ve `212_p0`/`212_p1` kayıtları 64 baytlık boşluklu hex
+/// olmalı; ilk bayt 0xD3 (211) / 0xD4 (212), 212'de ikinci bayt yuva numarası. "GEÇERSİZ:",
+/// "YANKISIZ:" ya da "HATA:" önekli kayıtlar çözülemediğinden reddedilir. Eksik olanı söyler.
+fn check_backup_doc(doc: &serde_json::Value) -> Result<(), String> {
+    let root = doc.as_object().ok_or("kök bir JSON nesnesi değil")?;
+    let fare = root
+        .get("fare")
+        .and_then(|v| v.as_object())
+        .ok_or("\"fare\" bölümü yok (fare cevapları alınmamış)")?;
+    for (key, first, slot) in [
+        ("211", 0xD3u8, None),
+        ("212_p0", 0xD4, Some(0u8)),
+        ("212_p1", 0xD4, Some(1)),
+    ] {
+        let v = fare
+            .get(key)
+            .ok_or_else(|| format!("{key} kaydı eksik"))?
+            .as_str()
+            .ok_or_else(|| format!("{key} kaydı metin değil"))?;
+        let raw = parse_backup_hex(v).ok_or_else(|| {
+            format!("{key} kaydı geçersiz (64 baytlık hex değil ya da hata işaretli)")
+        })?;
+        if raw[0] != first {
+            return Err(format!(
+                "{key} kaydı yanlış komut yankısı taşıyor (beklenen {first:02X}, gelen {:02X})",
+                raw[0]
+            ));
+        }
+        if slot.is_some_and(|s| raw[1] != s) {
+            return Err(format!("{key} kaydı yanlış yuvadan"));
+        }
     }
+    Ok(())
+}
+
+/// Boşlukla ayrılmış tam 64 baytlık hex ("D3 00 ..."); aksi halde `None`.
+fn parse_backup_hex(s: &str) -> Option<[u8; 64]> {
+    let mut out = [0u8; 64];
+    let mut n = 0;
+    for tok in s.split_whitespace() {
+        if tok.len() != 2 {
+            return None;
+        }
+        *out.get_mut(n)? = u8::from_str_radix(tok, 16).ok()?;
+        n += 1;
+    }
+    (n == 64).then_some(out)
+}
+
+/// Dosya adı desene uyar, düzenli ve boş değildir; döner: `Ok(())` ya da reddetme nedeni.
+fn backup_file_check(e: &std::fs::DirEntry) -> Result<(), String> {
     let path = e.path();
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return false;
-    };
+    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() == 0 {
-        return false;
+        return Err("dosya değil ya da boş".into());
     }
-    std::fs::read(&path).is_ok_and(|b| serde_json::from_slice::<serde_json::Value>(&b).is_ok())
+    let b = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let doc: serde_json::Value =
+        serde_json::from_slice(&b).map_err(|e| format!("JSON çözülemedi: {e}"))?;
+    check_backup_doc(&doc)
 }
 
 /// Klasörde geçerli bir yedek var mı? Ad `backup-YYYYMMDD-HHMMSS.json` desenine uymalı; dosya
-/// (klasör değil) olmalı, boş olmamalı ve JSON olarak çözülebilmeli.
+/// (klasör değil) olmalı, boş olmamalı ve içeriği `check_backup_doc` ölçütünü sağlamalı.
 pub fn require_backup(dir: &std::path::Path) -> Result<(), ProbeError> {
-    let found = std::fs::read_dir(dir)
-        .is_ok_and(|rd| rd.filter_map(Result::ok).any(|e| is_valid_backup(&e)));
-    if found {
-        Ok(())
-    } else {
-        Err(ProbeError(format!(
-            "yedek yok: {} altında geçerli bir backup-YYYYMMDD-HHMMSS.json bulunamadı; önce \
-             `apexprobe backup` çalıştırın, yazma yapılmadı",
-            dir.display()
-        )))
+    let mut reasons = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.filter_map(Result::ok) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !is_backup_name(&name) {
+                continue;
+            }
+            match backup_file_check(&e) {
+                Ok(()) => return Ok(()),
+                Err(why) => reasons.push(format!("{name}: {why}")),
+            }
+        }
     }
+    let detail = if reasons.is_empty() {
+        String::new()
+    } else {
+        format!(" Reddedilen yedekler: {}.", reasons.join("; "))
+    };
+    Err(ProbeError(format!(
+        "yedek yok: {} altında geçerli bir backup-YYYYMMDD-HHMMSS.json bulunamadı (fare 211 ve \
+         212 kayıtları gerekli).{detail} Önce `apexprobe backup` çalıştırın, yazma yapılmadı",
+        dir.display()
+    )))
 }
 
 /// Röle üzerinden okur ve cevabın geçerli olduğunu doğrular.
@@ -1499,9 +1559,87 @@ mod tests {
         std::fs::write(dir.join("backup-20261213-101012.json"), "").unwrap();
         std::fs::write(dir.join("backup-20261213-101013.json"), "{bozuk").unwrap();
         assert!(require_backup(&dir).is_err());
+        // Biçimi doğru ama içeriği boş JSON artık yetmez.
         std::fs::write(dir.join("backup-20261213-101014.json"), "{}").unwrap();
+        assert!(require_backup(&dir).is_err());
+        std::fs::write(
+            dir.join("backup-20261213-101015.json"),
+            sample_backup("apexprobe"),
+        )
+        .unwrap();
         assert!(require_backup(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn rec(first: u8, second: u8) -> String {
+        let mut b = [0u8; 64];
+        b[0] = first;
+        b[1] = second;
+        b[7] = 0x2C;
+        hex_flat(&b)
+    }
+
+    /// Gerçek yedeklerdeki biçim: apexprobe (`cevaplar` + `fare`) ve apexpanel (`kaynak` + `fare`).
+    fn sample_backup(kind: &str) -> String {
+        let fare = serde_json::json!({
+            "211": rec(0xD3, 0), "212_p0": rec(0xD4, 0), "212_p1": rec(0xD4, 1),
+        });
+        let doc = if kind == "apexpanel" {
+            serde_json::json!({"tarih": "x", "kaynak": "apexpanel", "fare": fare})
+        } else {
+            serde_json::json!({"tarih": "x", "cevaplar": {}, "fare": fare})
+        };
+        doc.to_string()
+    }
+
+    fn backup_err(doc: serde_json::Value) -> String {
+        check_backup_doc(&doc).unwrap_err()
+    }
+
+    #[test]
+    fn backup_content_empty_object_rejected() {
+        assert!(backup_err(serde_json::json!({})).contains("fare"));
+        assert!(backup_err(serde_json::json!([1])).contains("nesne"));
+    }
+
+    #[test]
+    fn backup_content_missing_211_rejected() {
+        let d = serde_json::json!({"fare": {"212_p0": rec(0xD4, 0), "212_p1": rec(0xD4, 1)}});
+        assert!(backup_err(d).contains("211 kaydı eksik"));
+    }
+
+    #[test]
+    fn backup_content_flagged_212_rejected() {
+        let d = serde_json::json!({"fare": {
+            "211": rec(0xD3, 0), "212_p0": rec(0xD4, 0),
+            "212_p1": format!("GEÇERSİZ: {}", rec(0xD4, 1)),
+        }});
+        assert!(backup_err(d).contains("212_p1 kaydı geçersiz"));
+    }
+
+    #[test]
+    fn backup_content_short_hex_and_wrong_echo_rejected() {
+        let short = "D3 00 00";
+        let d = serde_json::json!({"fare": {
+            "211": short, "212_p0": rec(0xD4, 0), "212_p1": rec(0xD4, 1),
+        }});
+        assert!(backup_err(d).contains("211 kaydı geçersiz"));
+        let d = serde_json::json!({"fare": {
+            "211": rec(0xAD, 0), "212_p0": rec(0xD4, 0), "212_p1": rec(0xD4, 1),
+        }});
+        assert!(backup_err(d).contains("yanlış komut yankısı"));
+        let d = serde_json::json!({"fare": {
+            "211": rec(0xD3, 0), "212_p0": rec(0xD4, 1), "212_p1": rec(0xD4, 1),
+        }});
+        assert!(backup_err(d).contains("yanlış yuvadan"));
+    }
+
+    #[test]
+    fn backup_content_real_formats_accepted() {
+        for kind in ["apexprobe", "apexpanel"] {
+            let doc: serde_json::Value = serde_json::from_str(&sample_backup(kind)).unwrap();
+            assert!(check_backup_doc(&doc).is_ok(), "{kind}");
+        }
     }
 
     #[test]
