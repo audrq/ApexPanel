@@ -51,7 +51,10 @@ pub fn shutdown(tx: &Sender<DeviceCmd>, timeout: Duration) -> bool {
         return true;
     }
     // Gönderici sessizce düşerse (işçi bitti) `Disconnected` döner: bu da bitmiş demektir.
-    !matches!(done_rx.recv_timeout(timeout), Err(RecvTimeoutError::Timeout))
+    !matches!(
+        done_rx.recv_timeout(timeout),
+        Err(RecvTimeoutError::Timeout)
+    )
 }
 
 /// İşçinin başlangıç bilgisi (config'ten).
@@ -961,11 +964,13 @@ mod tests {
         gate.set_pending(profile("Oyun", 500), 1);
         let step = run_pending(&mut gate, &m, &mut backup, &t.0);
         assert_eq!(step, Step::ReadOnly);
-        assert_eq!(m.0.calls(), 0, "kablolu bağlantıya hiç dokunulmadı (yedek dahil)");
-        assert!(gate.pending.is_none(), "profil atıldı, yeniden denenmez");
-        assert!(
-            mouse::WIRED_WRITE_MSG.contains("Kablolu bağlantıda ayar yazma henüz doğrulanmadı")
+        assert_eq!(
+            m.0.calls(),
+            0,
+            "kablolu bağlantıya hiç dokunulmadı (yedek dahil)"
         );
+        assert!(gate.pending.is_none(), "profil atıldı, yeniden denenmez");
+        assert!(mouse::WIRED_WRITE_MSG.contains("Kablolu bağlantıda ayar yazma henüz doğrulanmadı"));
     }
 
     #[test]

@@ -30,8 +30,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterDeviceNotificationW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
     TranslateMessage, UnregisterDeviceNotification, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE,
     DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_DEVICEINTERFACE_W,
-    GWLP_USERDATA, HICON, MSG, WM_APP, WM_CLOSE, WM_DESTROY, WM_DEVICECHANGE, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSW,
+    GWLP_USERDATA, HICON, MSG, WM_APP, WM_CLOSE, WM_DESTROY, WM_DEVICECHANGE, WM_LBUTTONUP,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
 const ID_RESCAN: usize = 2;
@@ -87,6 +87,15 @@ fn is_warn(pct: Option<u8>, thresholds: &[u8]) -> bool {
     }
 }
 
+/// Son hata: hata olayı saklanır, profil başarıyla uygulanınca temizlenir.
+fn track_error(cur: &mut Option<String>, ev: &AppEvent) {
+    match ev {
+        AppEvent::Error(m) => *cur = Some(m.clone()),
+        AppEvent::ProfileApplied(_) => *cur = None,
+        _ => {}
+    }
+}
+
 struct Hub {
     hwnd: HWND,
     cfg: Config,
@@ -109,6 +118,10 @@ struct Hub {
     tray_retries: u32,
     /// Simge eklenince gösterilecek açılış bildirimi.
     pending_notice: Option<(String, String)>,
+    /// Son aygıt/yazma hatası (boru durumunda gösterilir).
+    last_error: Option<String>,
+    /// Başlatılmış ayar penceresi süreci.
+    settings_child: Option<std::process::Child>,
 }
 
 impl Hub {
@@ -246,6 +259,7 @@ impl Hub {
     }
 
     fn on_event(&mut self, ev: AppEvent) {
+        track_error(&mut self.last_error, &ev);
         match ev {
             AppEvent::Device(st) => {
                 if !st.connected {
@@ -326,6 +340,7 @@ impl Hub {
             dpi_stages: d.dpi_stages,
             active_stage: d.active_stage,
             config_broken: self.config_broken,
+            last_error: self.last_error.clone(),
         }
     }
 
@@ -412,8 +427,30 @@ impl Hub {
         PipeResponse::ok(serde_json::json!({ "config": &self.cfg, "warnings": warnings }))
     }
 
+    /// Ayar penceresini (`--ui`, ayrı süreç) açar; zaten çalışıyorsa ikincisini başlatmaz.
+    fn open_settings(&mut self) {
+        if self.exe.as_os_str().is_empty() {
+            return;
+        }
+        if let Some(c) = self.settings_child.as_mut() {
+            if matches!(c.try_wait(), Ok(None)) {
+                return;
+            }
+            self.settings_child = None;
+        }
+        match std::process::Command::new(&self.exe).arg("--ui").spawn() {
+            Ok(c) => self.settings_child = Some(c),
+            Err(e) => tray::notify(
+                self.hwnd,
+                "ApexPanel",
+                &format!("Ayar penceresi açılamadı: {e}"),
+            ),
+        }
+    }
+
     fn on_menu(&mut self, choice: tray::MenuChoice, names: &[String]) {
         match choice {
+            tray::MenuChoice::Settings => self.open_settings(),
             tray::MenuChoice::Profile(i) => {
                 // Menü açıkken ayarlar değişmiş olabilir: seçim, menünün ad listesinden çözülür.
                 let name = names.get(i).filter(|n| self.cfg.profile(n).is_some());
@@ -521,8 +558,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         tray::WM_TRAY => {
-            if (lp & 0xFFFF) as u32 == WM_RBUTTONUP {
-                show_menu(hwnd);
+            match (lp & 0xFFFF) as u32 {
+                WM_RBUTTONUP => show_menu(hwnd),
+                WM_LBUTTONUP => {
+                    with_hub(hwnd, |h| h.open_settings());
+                }
+                _ => {}
             }
             0
         }
@@ -704,6 +745,8 @@ pub fn run(
         tray_ok: false,
         tray_retries: 0,
         pending_notice,
+        last_error: None,
+        settings_child: None,
     };
     let delay = state.cfg.switch_delay_ms;
 
@@ -796,6 +839,19 @@ mod tests {
         assert!(is_warn(Some(20), &[10, 20]));
         assert!(is_warn(Some(5), &[20, 10]));
         assert!(!is_warn(Some(21), &[20, 10]));
+    }
+
+    #[test]
+    fn status_carries_last_error() {
+        let mut e = None;
+        track_error(&mut e, &AppEvent::Battery(Some(50)));
+        assert_eq!(e, None);
+        track_error(&mut e, &AppEvent::Error("yazılamadı".into()));
+        assert_eq!(e.as_deref(), Some("yazılamadı"));
+        track_error(&mut e, &AppEvent::DpiStage(1));
+        assert_eq!(e.as_deref(), Some("yazılamadı"));
+        track_error(&mut e, &AppEvent::ProfileApplied("A".into()));
+        assert_eq!(e, None);
     }
 
     #[test]

@@ -624,7 +624,13 @@ mod tests {
     }
 
     fn apply0(l: &FakeMouse, p: &Profile, slot: u8) -> Result<ApplyOutcome, MouseError> {
-        apply_want(l, slot, &Want::from_profile(p), Duration::ZERO, &mut |_, _| Ok(()))
+        apply_want(
+            l,
+            slot,
+            &Want::from_profile(p),
+            Duration::ZERO,
+            &mut |_, _| Ok(()),
+        )
     }
 
     #[test]
@@ -824,7 +830,13 @@ mod tests {
         let mut p = profile();
         p.report_rate_hz = 250;
         p.dpi_stages = vec![500, 5000];
-        let r = apply_want(&link, 0, &Want::from_profile(&p), Duration::ZERO, &mut |_, _| Ok(()));
+        let r = apply_want(
+            &link,
+            0,
+            &Want::from_profile(&p),
+            Duration::ZERO,
+            &mut |_, _| Ok(()),
+        );
         assert_eq!(r, Err(MouseError::Driver));
         assert_eq!(inner.get(), 2, "ikinci SET denetimde durdu");
         assert_eq!(fake.sets().len(), 1, "yalnızca ilk SET aygıta ulaştı");
@@ -837,8 +849,14 @@ mod tests {
         let before = m.0.calls();
         let mut p = profile();
         p.report_rate_hz = 250;
-        let e = apply_want(&m, 1, &Want::from_profile(&p), Duration::ZERO, &mut |_, _| Ok(()))
-            .unwrap_err();
+        let e = apply_want(
+            &m,
+            1,
+            &Want::from_profile(&p),
+            Duration::ZERO,
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
         assert_eq!(e, MouseError::Failed(WIRED_WRITE_MSG.into()));
         assert_eq!(m.0.calls(), before, "yazma reddi aygıta dokunmadan");
         assert!(m.0.sets().is_empty());
@@ -851,12 +869,18 @@ mod tests {
         let mut p = profile();
         p.report_rate_hz = 4000;
         p.dpi_stages = vec![1200, 2400];
-        let r = apply_want(&m, 1, &Want::from_profile(&p), Duration::ZERO, &mut |s, raw| {
-            // Gözlem anında yalnızca SET 5 gitmiş olmalı.
-            assert_eq!(m.sets(), vec![5]);
-            seen.push((s, raw[8], raw[9]));
-            Ok(())
-        });
+        let r = apply_want(
+            &m,
+            1,
+            &Want::from_profile(&p),
+            Duration::ZERO,
+            &mut |s, raw| {
+                // Gözlem anında yalnızca SET 5 gitmiş olmalı.
+                assert_eq!(m.sets(), vec![5]);
+                seen.push((s, raw[8], raw[9]));
+                Ok(())
+            },
+        );
         assert!(r.is_ok());
         // Yuva 1'in özgün hızı (500 Hz, kod 2).
         assert_eq!(seen, vec![(1, 1, 2)]);

@@ -20,6 +20,7 @@ const TRAY_ID: u32 = 1;
 const ID_PROFILE_BASE: u32 = 1000;
 const ID_AUTOSTART: u32 = 900;
 const ID_EXIT: u32 = 901;
+const ID_SETTINGS: u32 = 902;
 
 pub const TIP_CONFLICT: &str = "Orijinal AJAZZ sürücüsü açık — cihaz bırakıldı";
 pub const TIP_DISCONNECTED: &str = "Stand bağlı değil";
@@ -140,6 +141,7 @@ pub fn notify(hwnd: HWND, title: &str, text: &str) {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum MenuChoice {
+    Settings,
     /// Profil listesindeki sıra numarası.
     Profile(usize),
     Auto,
@@ -153,6 +155,7 @@ fn auto_id(n_profiles: usize) -> u32 {
 
 fn decode_cmd(id: u32, n_profiles: usize) -> Option<MenuChoice> {
     match id {
+        ID_SETTINGS => Some(MenuChoice::Settings),
         ID_AUTOSTART => Some(MenuChoice::Autostart),
         ID_EXIT => Some(MenuChoice::Exit),
         x if x == auto_id(n_profiles) => Some(MenuChoice::Auto),
@@ -176,6 +179,13 @@ pub fn show_menu(
         if menu.is_null() {
             return None;
         }
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_SETTINGS as usize,
+            wide("Ayarlar…").as_ptr(),
+        );
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
         for (i, name) in profiles.iter().enumerate() {
             AppendMenuW(
                 menu,
@@ -285,6 +295,7 @@ mod tests {
         assert_eq!(decode_cmd(1002, 2), Some(MenuChoice::Auto));
         assert_eq!(decode_cmd(ID_AUTOSTART, 2), Some(MenuChoice::Autostart));
         assert_eq!(decode_cmd(ID_EXIT, 2), Some(MenuChoice::Exit));
+        assert_eq!(decode_cmd(ID_SETTINGS, 2), Some(MenuChoice::Settings));
         assert_eq!(decode_cmd(1003, 2), None);
         assert_eq!(decode_cmd(1000, 0), Some(MenuChoice::Auto));
     }

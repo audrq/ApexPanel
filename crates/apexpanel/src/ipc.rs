@@ -74,6 +74,9 @@ pub struct StatusData {
     pub dpi_stages: Vec<u32>,
     pub active_stage: u8,
     pub config_broken: bool,
+    /// Son aygıt/yazma hatası; bir profil başarıyla uygulanınca temizlenir.
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 #[cfg(test)]
@@ -118,6 +121,13 @@ mod tests {
             PipeRequest::SetConfig { .. }
         ));
         assert!(serde_json::from_str::<PipeRequest>(r#"{"cmd":"yok"}"#).is_err());
+    }
+
+    #[test]
+    fn status_last_error_is_backward_compatible() {
+        let old = r#"{"connected":true,"mouse_awake":true,"battery":null,"active_profile":"A","pinned":null,"driver_conflict":false,"dpi_stages":[],"active_stage":0,"config_broken":false}"#;
+        let st: StatusData = serde_json::from_str(old).unwrap();
+        assert_eq!(st.last_error, None);
     }
 
     #[test]

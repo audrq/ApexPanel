@@ -389,7 +389,9 @@ mod tests {
             std::fs::write(p, text).unwrap();
         }
         // Geçerli içerik ama klasör dışında.
-        let good = ensure_in(&FakeMouse::new(), &None, &outside.0).unwrap().unwrap();
+        let good = ensure_in(&FakeMouse::new(), &None, &outside.0)
+            .unwrap()
+            .unwrap();
         for (p, _) in &junk {
             let r = ensure_in(&m, &Some(p.to_string_lossy().into_owned()), &t.0).unwrap();
             let new = r.expect("geçersiz dosya yedek sayılmamalı");
@@ -425,14 +427,7 @@ mod tests {
             ..crate::config::Profile::default()
         };
         let mut rec = |s: u8, raw: &[u8; 64]| record_slot_211(&path, s, raw);
-        mouse::apply_want(
-            &m,
-            1,
-            &Want::from_profile(&p),
-            Duration::ZERO,
-            &mut rec,
-        )
-        .unwrap();
+        mouse::apply_want(&m, 1, &Want::from_profile(&p), Duration::ZERO, &mut rec).unwrap();
         let doc: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let rec1 = parse_hex(doc["fare"]["211_p1"].as_str().unwrap()).unwrap();
