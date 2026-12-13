@@ -1,6 +1,6 @@
 # ApexPanel — AJ159 APEX için hafif kontrol programı (Tasarım)
 
-Tarih: 2026-12-13 · Durum: onay bekliyor
+Tarih: 2026-12-13 · Durum: kullanıcı onayladı (2026-12-13)
 
 ## 1. Amaç ve neden
 
