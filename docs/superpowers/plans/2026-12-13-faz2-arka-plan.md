@@ -82,7 +82,7 @@ Paket düzenleri (orijinal JS, `main_ace02afb.js` ofset ~13.75 MB):
 - [ ] **Adım 2:** `write-same 212` ve `write-same 211` → fark yok beklenir; ack biçimini kaydet.
 - [ ] **Adım 3:** `set-dpi --stage 5 --value 3250` → geri okumada değer görünür; sonra `--value 3200` ile geri al. `set-rate 1000` → geri al (`4000`).
 - [ ] **Adım 4:** `get-profile`; `set-profile 1` → 133/211 `[8]` = 1 mi, DPI kademeleri profil 1'inkiler mi; `set-profile 0` ile geri dön. Sonuç: dahili yuva sayısı ve yuva değiştirmenin çalışıp çalışmadığı.
-- [ ] **Adım 5 (kullanıcı):** fare kapalıyken `status` (F7) ve `mget 212` süresi; fare açılınca tekrar. Sonuç: kapalıyken F7[2] ne döner (0? son değer? biçim hatası?).
+- [ ] **Adım 5 (kullanıcı, Görev 7'nin elle doğrulama listesine taşındı):** fare kapalıyken `status` (F7) ve `mget 212` süresi; fare açılınca tekrar. Sonuç: kapalıyken F7[2] ne döner (0? son değer? biçim hatası?).
 - [ ] **Adım 6:** Bulguları `protocol.md`'ye etiketleriyle yaz; Görev 5'in profil uygulama yolunu (yuva ya da etkin yuvaya oku-değiştir-yaz) bu plana not düş. Commit: `docs: yazma keşfi`.
 
 ### Görev 3: Uygulama iskeleti, yapılandırma ve saf mantık (K3 → `muhendis`)
@@ -156,10 +156,10 @@ Paket düzenleri (orijinal JS, `main_ace02afb.js` ofset ~13.75 MB):
   pub trait MouseLink { fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError>; }
   // Dongle: Transport::exchange_mouse; WiredMouse: Transport::exchange(p, mode, 10 ms) (kablolu doğrulanmadı)
   pub fn read_profile(l: &dyn MouseLink) -> Result<(Profile, [u8;64] /*211*/, [u8;64] /*212*/), String>
-  pub fn apply(l: &dyn MouseLink, want: &Profile) -> Result<ApplyOutcome, String>
+  pub fn apply(l: &dyn MouseLink, want: &Profile, slot: u8) -> Result<ApplyOutcome, String>
   pub enum ApplyOutcome { Unchanged, Written { packets: u8 } }
   ```
-  `apply`: 211 ve 212'yi oku → `Options0Change`/`Options1Change`'i yalnızca farklı alanlar için kur → değişiklik yoksa `Unchanged` (hiç SET yok) → SET 83 ve/veya 84 gönder (`SafetyMode::Write`) → yeniden oku, istenenle karşılaştır; uyuşmazsa hata (yeniden deneme yok). Görev 2 dahili yuva değiştirmenin çalıştığını gösterdiyse: varsayılan profil yuva 0, oyun profilleri yuva 1; yuva değişimi `set_profile` ile, yuva 1'in içeriği yalnızca farklıysa yazılır.
+  `apply`: 211 ve 212'yi oku → `Options0Change`/`Options1Change`'i yalnızca farklı alanlar için kur → değişiklik yoksa `Unchanged` (hiç SET yok) → SET 83 ve/veya 84 gönder (`SafetyMode::Write`) → yeniden oku, istenenle karşılaştır; uyuşmazsa hata (yeniden deneme yok). **Görev 2 sonucu (doğrulandı):** SET'lere ack gelmez (röle `NotReady` döner; hata sayılmaz, geri okuma doğrular); SET 84/83 yalnızca ETKİN yuvaya yazar; `set_profile` yuvayı değiştirir ve her yuvanın kendi ayarları vardır. Yol: varsayılan profil yuva 0, oyun profilleri yuva 1. `apply(l, want, slot)`: etkin yuva (211 `[8]`) `slot` değilse önce `set_profile(slot)` ve 211 `[8]` ile doğrula; sonra o yuvanın 211/212'sini oku, yalnızca farklı alanları yaz. Varsayılana dönüş çoğunlukla tek bir `set_profile(0)` olur. 212 `[3]` kademe sayısıdır; kodlayıcı kademe listesi verilince `[3]`'e uzunluğu yazar.
 - `backup.rs`: `pub fn ensure(l: &dyn MouseLink, cfg_backup: &Option<String>) -> Result<Option<PathBuf>, String>` — config'te yol varsa ve dosya mevcutsa `None`; yoksa 211, 212 (profil 0..=1), 208, 209, 128, 143'ü okuyup `backup-YYYYMMDD-HHMMSS.json`'a (`{"tarih", "kaynak": "apexpanel", "fare": {"211": "hex", …}}`) yazar, yolu döndürür (hub config'e kaydeder). 208/209 yankısız cevaplar `InvalidResponse.raw`'dan alınır.
 - Yazma kapısı: her `apply` ve `RestoreBackup` öncesi `ensure` başarılı olmalı; değilse yazma yapılmaz ve `AppEvent::Error`.
 - Fare kapalı: işçi önce tek `212` okuması yapar; `NotReady` ise fare "uyuyor" sayılır, yedek ve yazma ertelenir, bekleyen profil saklanır; pil okumasında ya da DPI bildiriminde fare yeniden görülünce (yalnızca bir kez) uygulanır. Böylece yavaş yedek (~9 sn) olmaz.

@@ -1,7 +1,7 @@
 # AJ159 APEX protokol notları
 
 Etiketler: **Doğrulandı (2026-12-13)** = gerçek cihazda ya da orijinal programın kaydedilmiş trafiğinde görüldü; **JS'ten, doğrulanmadı** = orijinal sürücünün (2.1.94) `main_ace02afb.js` dosyasından çıkarıldı; **Doğrulanmadı** = neden yanında yazılı.
-Kayıtlar (`docs/captures/`): [frida-iot-feature.txt](captures/frida-iot-feature.txt) (orijinal programın trafiği), [mouse-relay.txt](captures/mouse-relay.txt), [listen-dpi.txt](captures/listen-dpi.txt), [scan-dongle-bit7-inv.txt](captures/scan-dongle-bit7-inv.txt), [frida-hook.js](captures/frida-hook.js) (kayıt betiği).
+Kayıtlar (`docs/captures/`): [write-probe.txt](captures/write-probe.txt) (Faz 2 yazma keşfi), [frida-iot-feature.txt](captures/frida-iot-feature.txt) (orijinal programın trafiği), [mouse-relay.txt](captures/mouse-relay.txt), [listen-dpi.txt](captures/listen-dpi.txt), [scan-dongle-bit7-inv.txt](captures/scan-dongle-bit7-inv.txt), [frida-hook.js](captures/frida-hook.js) (kayıt betiği).
 
 ## Aygıtlar ve arayüzler
 | Madde | Durum |
@@ -50,7 +50,7 @@ Yankılı cevaplarda `[0..8]` isteğin başlığının yankısıdır: `[7]` iste
 | 128 GET_REV | `80 00 03 00…` | Doğrulandı (2026-12-13) |
 | 143 GET_INFOR | `8F DB 06 00 00 05 00 70` | Doğrulandı (2026-12-13) |
 | 212 OPTIONPARAM1 (istekte `[1]` = profil) | `[1]` profil, `[2]` etkin DPI kademesi (0 tabanlı), `[3]` kademe üst sınırı (8), `[8..24]` 8 DPI u16 LE (400, 800, 1200, 1600, 2400, 3200, 0, 0), `[24..40]` ikinci 8'li (büyük olasılıkla Y), `[40..64]` kademe renkleri (RGB). Profil 1 de cevap verdi (dahili yuva) | Doğrulandı (2026-12-13); ikinci 8'linin Y olması doğrulanmadı |
-| 211 OPTIONPARAM0 | `[8]` profil, `[9]` tarama hızı (0x82 = 4000 Hz; 1=1000, 2=500, 4=250, 8=125, 0x81=8000, 0x84=2000), `[10]` debounce 4 ms, `[12..14]` bayraklar (0x0004 smooth), `[50]`/`[51]` x/y hassasiyet 0x64, `[52]` kaldırma 0, `[53]` açı yakalama 1 | Doğrulandı (2026-12-13); ışık `[24..32]` ve uyku `[40..48]` alt alanları çözülmedi |
+| 211 OPTIONPARAM0 | `[8]` profil, `[9]` tarama hızı (0x82 = 4000 Hz; 1=1000, 2=500, 4=250, 8=125, 0x81=8000, 0x84=2000), `[10]` debounce 4 ms, `[12..14]` bayraklar (0x0004 smooth), `[40..48]` uyku (bt 20 sn, 2.4G 300 sn), `[50]`/`[51]` x/y hassasiyet 0x64, `[52]` kaldırma 0, `[53]` açı yakalama 1. Çözücü aralıkları: bilinen hız kodu, debounce ≤ 50, hassasiyet 1–200, kaldırma ≤ 10, açı 0/1, profil ≤ 7 | Doğrulandı (2026-12-13); ışık `[24..32]` alt alanları çözülmedi |
 | 208 KEYMATRIX | Komut yankısı YOK: veri bayt 0'dan başlar; 4 baytlık girişler (`01 00 F0 00`, `01 00 F1 00`, …). Geçerlilik yankıyla denetlenemez | Doğrulandı (2026-12-13) |
 | 209 FNMATRIX | Yankısız; cevap `FF FF …` (Fn katmanı boş görünüyor) | Doğrulandı (2026-12-13) |
 | 130, 131 | Tamamı sıfır (pil için fareye sorulmaz) | Doğrulandı (2026-12-13) |
@@ -68,6 +68,19 @@ SET/GET_FLASHCHIPERASSE=44/172, GETOLED_VERSION=173, SET/GET_OLED_BOOT=48/176, S
 MOUSE_SET/GET_KEYMATRIX=80/208, MOUSE_SET/GET_FNMATRIX=81/209, MOUSE_SET/GET_USERPIC=82/210,
 MOUSE_SET/GET_OPTIONPARAM0=83/211, MOUSE_SET/GET_OPTIONPARAM1=84/212, SET_DOWNCOUNT=85,
 SET/GET_CONTROLRECOIL=96/224, BIGCMDDELAY=500 ms. Başka ailelerde: SETTFTFLASHDATA=50, GETTFTFLASHDATA=178.
+
+## Ayar yazma (Faz 2)
+Yazma modu yalnızca 5 SET_PROFILE, 83 MOUSE_SET_OPTIONPARAM0 ve 84 MOUSE_SET_OPTIONPARAM1'e izin verir (`safety::WRITE_ALLOWED`); yasak liste her modda geçerlidir. Paket düzenleri orijinal sürücünün `setMouseOption0/1` ve `setCurrentProfile` işlevlerinden alındı (JS, `main_ace02afb.js` ~13,75 MB ofseti); üçü de BIT7 sağlamalı ve fareye röleyle gider.
+
+| Madde | Durum |
+|---|---|
+| 83: `[8]` profil, `[9]` hız kodu, `[10]` debounce, `[12..14]` bayraklar (bit0 lightOff, bit1 wheelLightOff, bit2 smooth, bit3 ledSelect, bit4 powerSaveMode), `[14]` buttonChange, `[15]` wheelToButton, `[16]` buttonToWheel, `[24..32]` ışık, `[32..40]` logo ışığı, `[40..48]` uyku (4×u16 LE saniye: bt, bt derin, 2.4G, 2.4G derin), `[50]`/`[51]` x/y hassasiyet, `[52]` kaldırma, `[53]` açı yakalama, `[54..60]` pil renkleri, `[60]` şarj anahtarı; düzen 211 cevabıyla aynı | Doğrulandı (2026-12-13): değişikliksiz geri yazma, hız ve debounce değişimi geri okumayla |
+| 84: `[1]` profil, `[2]` etkin kademe, `[3]` kademe sayısı, `[8..24]` X, `[24..40]` Y (X ile aynı yazılır), `[40..64]` renkler; düzen 212 cevabıyla aynı | Doğrulandı (2026-12-13): DPI kademe değişimi X ve Y'de birlikte göründü |
+| SET'e röle cevabı (ack) gelmez: F7 900 ms içinde hazır olmaz. Yazma yalnızca geri okumayla doğrulanır | Doğrulandı (2026-12-13) |
+| Dahili profil yuvaları: 5 SET_PROFILE `[1]` yuva ile etkin yuva değişir (133 `[1]` ve 211 `[8]` yeni yuvayı gösterir); her yuvanın kendi ayarları var (yuva 1 fabrikada 1000 Hz) | Doğrulandı (2026-12-13), yuva 0 ve 1 ile |
+| SET 84 yalnızca etkin yuvaya yazar; paketteki `[1]` yok sayılır. 212 `[1]=N` ile N. yuva okunur | Doğrulandı (2026-12-13) |
+| 212 `[3]` etkin yuvanın kademe sayısı alanı (yuva 0 etkinken 8, yuva 1 etkinken 6; hangi yuva okunursa okunsun) | Doğrulandı (2026-12-13); kademe sayısı değişince `[3]`'e yeni uzunluk yazılması orijinal arayüzün `currentDPIMax`'ine dayanıyor, kademe sayısını değiştiren yazma denenmedi |
+| Yuva sayısı: 212 `[1]=0..7` hepsi geçerli cevap veriyor; yalnızca 0 ve 1'e geçiş denendi | Kısmen doğrulandı |
 
 ## Pil
 Pil yüzdesi alıcının F7 cevabında `[2]` baytında (gözlenen 0x57-0x5B = 87-91, yavaşça değişiyor); orijinal program pili bu yolla okuyor. Kullanıcı teyidi (2026-12-13, ikinci kayıt): orijinal program pili yüzde değil çubuk olarak gösteriyor; kullanıcı ~%75–90 okudu, aynı anda F7[2] = 0x56 = 86 → tutarlı. Fare kapalıyken davranışı doğrulanmadı (Faz 2). Durum (şarj/dolu) baytı bilinmiyor.
@@ -88,7 +101,7 @@ MI_01 COL04 giriş raporu: `05 0C <kademe> 00` (kademe 0 tabanlı), ardından `0
 | 1 | Bayt düzeni ve sağlama | Çözüldü: BIT7 ve röle akışı |
 | 2 | SETTFTLCDDATA ile SETTFTFLASHDATA farkı | Açık: yazma gerektirir, Faz 4 |
 | 3 | DPI bildirimi | Var: COL04, `05 0C` |
-| 4 | Dahili profil yuvası | Okuma tarafı var (OPTIONPARAM1 profil 1 cevap verdi); yuva değiştirme yazma gerektirir, Faz 2 |
+| 4 | Dahili profil yuvası | Var: SET_PROFILE (5) ile yuva değişir, yazmalar etkin yuvaya gider (Faz 2) |
 | 5 | Ekran içeriği geri okunabilir mi | Büyük olasılıkla hayır (165 yalnızca `A5 01` döndürüyor); kesin sonuç Faz 4 |
 
 ## Yasak komutlar (asla gönderilmez)

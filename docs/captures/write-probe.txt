@@ -1,0 +1,24 @@
+# Yazma keşfi — apexprobe, alıcı (2.4G) + röle, 2026-12-13 ~19:07. Orijinal sürücü kapalı.
+# Önce yedek: %APPDATA%\ApexPanel\backup-20261213-190641.json
+
+## Değişikliksiz geri yazma
+write-same 212 --yaz  -> paket 54 00 01 08 00 00 00 A2 90 01 20 03 B0 04 40 06 60 09 80 0C 00.. (X) ..90 01 ..(Y) FF 3B 30 00 D4 FF 34 C7 59 FF CC 00 AF 52 DE FF 95 00 FF 2D 55 FF FF FF
+                         ack yok (röle 900 ms içinde hazır olmadı); geri okuma [8..64] aynı
+write-same 211 --yaz  -> paket 53 00 00 00 00 00 00 AC 00 82 04 00 04 00 0C 01 01 00.. 01 04 04 07 00 D4 FF 00 .. 14 00 00 00 2C 01 00 00 .. 64 64 00 01 00..
+                         ack yok; geri okuma [8..64] aynı (orijinalin yazmadığı [17..24],[48..50],[61..64] cevapta da 0)
+
+## Tek alan değişikliği ve geri alma (hepsinde ack yok, geri okuma doğruladı)
+set-dpi --stage 5 --value 3250  -> fark [18] 80->B2, [34] 80->B2 (X ve Y birlikte); 3200 ile geri alındı
+set-rate 1000 -> [9] 82->01; set-rate 4000 -> [9] 01->82
+set-debounce 6 -> [10] 04->06; set-debounce 4 -> [10] 06->04
+
+## Dahili profil yuvaları
+212 [1]=1..7 okuması: her yuva geçerli cevap veriyor (profil baytı yankılanıyor).
+Yuva 0 etkinken SET 84 [1]=1 gönderildi -> değişiklik yuva 0'a yazıldı, yuva 1 değişmedi
+  => SET 84 (ve büyük olasılıkla 83) yalnızca ETKİN yuvaya yazar; [1] yok sayılır.
+set-profile 1 -> 133 [1]=1, 211 [8]=1; yuva 1'in kendi ayarları: tarama hızı 1000 Hz (yuva 0: 4000), 212 [3]=6 (yuva 0: 8)
+yuva 1 etkinken set-dpi kademe 5 = 3250 -> 212[1]=0: 3200, 212[1]=1: 3250 (yuvalar ayrı)
+set-profile 0 -> 133 [1]=0, 211 [8]=0, tarama hızı 4000; yuva 1'deki 3250 korundu.
+Son durum geri alındı: yuva 1 kademe 5 = 3200, etkin yuva 0, yuva 0 = 4000 Hz / debounce 4 / 3200.
+Not: 212 [3] etkin yuvanın kademe sayısı alanı; yuva 1 etkinken her iki [1] okumasında 6, yuva 0 etkinken 8 döndü.
+F7 son okuma: pil %85.

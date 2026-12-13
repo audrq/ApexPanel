@@ -139,7 +139,9 @@ pub fn set_options1(get_reply: &[u8; 64], ch: &Options1Change) -> Result<Packet,
     }
     let stages = ch.stages.as_deref().unwrap_or(&current.stages);
     let active = ch.active_stage.unwrap_or(current.active);
-    if stages.len() > usize::from(current.max_stages).min(8) {
+    // `[3]` etkin yuvanın kademe sayısıdır (yuvadan yuvaya değişir: gerçek cihazda yuva 0'da 8,
+    // yuva 1'de 6 görüldü); liste verilirse yeni uzunluk yazılır, üst sınır 8.
+    if stages.len() > 8 {
         return Err(EncodeError::TooManyStages);
     }
     if let Some(&bad) = stages
@@ -154,7 +156,11 @@ pub fn set_options1(get_reply: &[u8; 64], ch: &Options1Change) -> Result<Packet,
     let mut p = Packet::new(MOUSE_SET_OPTIONPARAM1);
     p.0[1] = get_reply[1];
     p.0[2] = active;
-    p.0[3] = get_reply[3];
+    p.0[3] = if ch.stages.is_some() {
+        stages.len() as u8
+    } else {
+        get_reply[3]
+    };
     if ch.stages.is_some() {
         for (i, &v) in stages.iter().enumerate() {
             // 42000 < 65536: sığar.
@@ -331,7 +337,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.0[2], 2);
-        assert_eq!(p.0[3], 8);
+        assert_eq!(p.0[3], 3);
         let want = [0x90, 0x01, 0x20, 0x03, 0x40, 0x06];
         assert_eq!(p.0[8..14], want);
         assert_eq!(p.0[24..30], want);
@@ -377,22 +383,21 @@ mod tests {
         );
         // Etkin kademe verilmezse mevcut etkin (1) yeni listeye sığmalı.
         assert_eq!(with(vec![400], None), Err(EncodeError::ActiveOutOfRange));
-        // Cihaz üst sınırı 8'den küçükse o sınır geçerli.
+        // Yeni liste verilince `[3]` listenin uzunluğu olur (cevaptaki değer 2 olsa da).
         let mut small = real_212();
         small[3] = 2;
         small[12..24].fill(0);
         small[28..40].fill(0);
         small[2] = 0;
-        assert_eq!(
-            set_options1(
-                &small,
-                &Options1Change {
-                    active_stage: Some(0),
-                    stages: Some(vec![400, 800, 1600]),
-                },
-            ),
-            Err(EncodeError::TooManyStages)
-        );
+        let p = set_options1(
+            &small,
+            &Options1Change {
+                active_stage: Some(0),
+                stages: Some(vec![400, 800, 1600]),
+            },
+        )
+        .unwrap();
+        assert_eq!(p.0[3], 3);
         // Profil baytı 7'yi aşan dayanak cevap.
         let mut badp = real_212();
         badp[1] = 8;
