@@ -1,6 +1,11 @@
 //! Ayar penceresi (`apexpanel.exe --ui`): arka plan parçasından ayrı, Slint tabanlı süreç.
 //! Arka plan parçası bu modüle hiç dokunmaz; pencere kapanınca süreç biter.
 
+#[allow(dead_code)]
+mod bridge;
+#[allow(dead_code)]
+mod client;
+
 use std::ptr::null;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::CreateMutexW;

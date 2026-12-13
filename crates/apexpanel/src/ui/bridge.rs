@@ -1,0 +1,175 @@
+//! Ayar penceresi ile boru arasındaki köprü: tek G/Ç iş parçacığı, sıralı işler, boşta durum yoklaması.
+//! Geri çağrılar köprü iş parçacığında çalışır; olay döngüsüne taşımak çağıranın işidir.
+
+use super::client::{ClientError, PipeClient};
+use crate::ipc::{PipeRequest, PipeResponse, StatusData};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+type Done = Box<dyn FnOnce(Result<PipeResponse, ClientError>) + Send>;
+
+enum Msg {
+    Job(PipeRequest, Done),
+    Stop,
+}
+
+pub struct Bridge {
+    tx: Sender<Msg>,
+    thread: Option<JoinHandle<()>>,
+}
+
+fn request(
+    conn: &mut Option<PipeClient>,
+    name: &str,
+    req: &PipeRequest,
+) -> Result<PipeResponse, ClientError> {
+    if conn.is_none() {
+        *conn = Some(PipeClient::connect(name)?);
+    }
+    let r = conn.as_mut().expect("bağlantı kuruldu").request(req);
+    if matches!(r, Err(ClientError::Io(_))) {
+        *conn = None;
+    }
+    r
+}
+
+fn status(conn: &mut Option<PipeClient>, name: &str) -> Result<StatusData, ClientError> {
+    let resp = request(conn, name, &PipeRequest::Status)?;
+    if !resp.ok {
+        return Err(ClientError::Protocol(resp.error.unwrap_or_default()));
+    }
+    serde_json::from_value(resp.data.unwrap_or_default())
+        .map_err(|e| ClientError::Protocol(e.to_string()))
+}
+
+impl Bridge {
+    pub fn start(
+        name: String,
+        on_status: impl Fn(Result<StatusData, ClientError>) + Send + 'static,
+    ) -> Bridge {
+        let (tx, rx) = mpsc::channel::<Msg>();
+        let thread = std::thread::spawn(move || {
+            let mut conn: Option<PipeClient> = None;
+            loop {
+                match rx.recv_timeout(Duration::from_secs(1)) {
+                    Ok(Msg::Job(req, done)) => done(request(&mut conn, &name, &req)),
+                    Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => on_status(status(&mut conn, &name)),
+                }
+            }
+        });
+        Bridge {
+            tx,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn send(
+        &self,
+        req: PipeRequest,
+        done: impl FnOnce(Result<PipeResponse, ClientError>) + Send + 'static,
+    ) {
+        // Köprü durmuşsa iş sessizce düşer; yalnızca Drop sırasında olur.
+        let _ = self.tx.send(Msg::Job(req, Box::new(done)));
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Stop);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipe::spawn;
+    use std::sync::{Arc, Mutex};
+
+    type Seen0 = Result<StatusData, ClientError>;
+    type Seen = Vec<Seen0>;
+
+    fn st_resp(battery: u8) -> PipeResponse {
+        PipeResponse::from_data(Ok(StatusData {
+            connected: true,
+            battery: Some(battery),
+            ..Default::default()
+        }))
+    }
+
+    #[test]
+    fn bridge_runs_jobs_in_order() {
+        let name = format!(r"\\.\pipe\ApexPanel-bridge-order-{}", std::process::id());
+        let mut srv = spawn(&name, |req| match req {
+            PipeRequest::Pin { name } => PipeResponse::from_data(Ok(name)),
+            _ => st_resp(1),
+        })
+        .unwrap();
+        let bridge = Bridge::start(name.clone(), |_| {});
+        let (tx, rx) = mpsc::channel();
+        for i in 0..5 {
+            let tx = tx.clone();
+            bridge.send(
+                PipeRequest::Pin {
+                    name: Some(i.to_string()),
+                },
+                move |r| tx.send(r).unwrap(),
+            );
+        }
+        for i in 0..5 {
+            let r = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(r.data.unwrap(), serde_json::json!(i.to_string()));
+        }
+        drop(bridge);
+        srv.stop();
+    }
+
+    #[test]
+    fn bridge_polls_status() {
+        let name = format!(r"\\.\pipe\ApexPanel-bridge-poll-{}", std::process::id());
+        let mut srv = spawn(&name, |_| st_resp(77)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let bridge = Bridge::start(name.clone(), move |s| {
+            let _ = tx.send(s);
+        });
+        let s = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(s.battery, Some(77));
+        drop(bridge);
+        srv.stop();
+    }
+
+    #[test]
+    fn bridge_reconnects_after_server_restart() {
+        let name = format!(r"\\.\pipe\ApexPanel-bridge-re-{}", std::process::id());
+        let mut srv = spawn(&name, |_| st_resp(10)).unwrap();
+        let seen: Arc<Mutex<Seen>> = Arc::default();
+        let seen2 = seen.clone();
+        let bridge = Bridge::start(name.clone(), move |s| seen2.lock().unwrap().push(s));
+        let wait = |pred: &dyn Fn(&[Seen0]) -> bool| {
+            for _ in 0..100 {
+                if pred(&seen.lock().unwrap()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("beklenen durum gelmedi");
+        };
+        wait(&|v| v.iter().any(|r| r.is_ok()));
+        srv.stop();
+        drop(srv);
+        wait(&|v| v.iter().any(|r| r.is_err()));
+        let n = seen.lock().unwrap().len();
+        let mut srv2 = spawn(&name, |_| st_resp(20)).unwrap();
+        wait(&|v| {
+            v[n..]
+                .iter()
+                .any(|r| matches!(r, Ok(s) if s.battery == Some(20)))
+        });
+        drop(bridge);
+        srv2.stop();
+    }
+}
