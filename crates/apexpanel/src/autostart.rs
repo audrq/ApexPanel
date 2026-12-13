@@ -1,0 +1,128 @@
+//! Windows açılışında başlatma (HKCU Run anahtarı).
+
+use std::io;
+use std::path::Path;
+use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+};
+
+const SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const VALUE: &str = "ApexPanel";
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn desired(exe: &Path) -> String {
+    format!("\"{}\"", exe.display())
+}
+
+fn check(code: u32) -> io::Result<()> {
+    if code == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(code as i32))
+    }
+}
+
+fn open(access: u32) -> io::Result<HKEY> {
+    let sub = wide(SUBKEY);
+    let mut key: HKEY = null_mut();
+    // SAFETY: işaretçiler yerel, geçerli ve sıfır sonlandırmalı tamponlara işaret eder.
+    let rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            0,
+            null_mut(),
+            REG_OPTION_NON_VOLATILE,
+            access,
+            null_mut(),
+            &mut key,
+            null_mut(),
+        )
+    };
+    check(rc)?;
+    Ok(key)
+}
+
+pub fn set(enabled: bool, exe: &Path) -> io::Result<()> {
+    if is_set(exe) == enabled {
+        return Ok(());
+    }
+    let key = open(KEY_SET_VALUE)?;
+    let name = wide(VALUE);
+    let res = if enabled {
+        let data = wide(&desired(exe));
+        // SAFETY: key açık; data geçerli bir u16 dilimi, bayt uzunluğu doğru verilir.
+        let rc = unsafe {
+            RegSetValueExW(
+                key,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                data.as_ptr() as *const u8,
+                (data.len() * 2) as u32,
+            )
+        };
+        check(rc)
+    } else {
+        // SAFETY: key açık, name sıfır sonlandırmalı.
+        let rc = unsafe { RegDeleteValueW(key, name.as_ptr()) };
+        if rc == ERROR_FILE_NOT_FOUND {
+            Ok(())
+        } else {
+            check(rc)
+        }
+    };
+    // SAFETY: key bu işlevde açıldı.
+    unsafe { RegCloseKey(key) };
+    res
+}
+
+pub fn is_set(exe: &Path) -> bool {
+    let Ok(key) = open(KEY_QUERY_VALUE) else {
+        return false;
+    };
+    let name = wide(VALUE);
+    let mut buf = [0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: buf, size baytlık geçerli yazılabilir tampondur.
+    let rc = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            null_mut(),
+            null_mut(),
+            buf.as_mut_ptr() as *mut u8,
+            &mut size,
+        )
+    };
+    // SAFETY: key bu işlevde açıldı.
+    unsafe { RegCloseKey(key) };
+    if rc != ERROR_SUCCESS {
+        return false;
+    }
+    let n = (size as usize / 2).min(buf.len());
+    let got = String::from_utf16_lossy(&buf[..n]);
+    got.trim_end_matches('\0') == desired(exe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gerçek HKCU'ya yazar; yalnızca elle çalıştırılır.
+    #[test]
+    #[ignore]
+    fn real_registry_roundtrip() {
+        let exe = Path::new(r"C:\ApexPanel-test\apexpanel.exe");
+        set(true, exe).unwrap();
+        assert!(is_set(exe));
+        set(false, exe).unwrap();
+        assert!(!is_set(exe));
+    }
+}

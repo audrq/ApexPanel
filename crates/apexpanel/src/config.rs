@@ -1,0 +1,402 @@
+//! `%APPDATA%\ApexPanel\config.toml` okuma, doğrulama ve yazma.
+
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Aygıtın desteklediği tarama hızları (Hz).
+const REPORT_RATES: [u32; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
+const MAX_STAGES: usize = 8;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Config {
+    pub autostart: bool,
+    pub battery: BatteryCfg,
+    pub osd: OsdCfg,
+    pub default_profile: String,
+    pub pinned_profile: Option<String>,
+    pub switch_delay_ms: u32,
+    pub backup_path: Option<String>,
+    pub profiles: Vec<Profile>,
+    pub games: Vec<GameBinding>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct BatteryCfg {
+    pub notify: bool,
+    pub thresholds: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum OsdPosition {
+    BottomCenter,
+    TopCenter,
+    Center,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct OsdCfg {
+    pub enabled: bool,
+    pub duration_ms: u32,
+    pub position: OsdPosition,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Profile {
+    pub name: String,
+    pub dpi_stages: Vec<u32>,
+    pub active_stage: u8,
+    pub report_rate_hz: u32,
+    pub debounce_ms: u8,
+    pub lift_cutoff: u8,
+    pub angle_snap: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct GameBinding {
+    pub exe: String,
+    pub profile: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            autostart: true,
+            battery: BatteryCfg::default(),
+            osd: OsdCfg::default(),
+            default_profile: "Varsayılan".into(),
+            pinned_profile: None,
+            switch_delay_ms: 1000,
+            backup_path: None,
+            profiles: Vec::new(),
+            games: Vec::new(),
+        }
+    }
+}
+
+impl Default for BatteryCfg {
+    fn default() -> Self {
+        Self {
+            notify: true,
+            thresholds: vec![20, 10],
+        }
+    }
+}
+
+impl Default for OsdCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            duration_ms: 1500,
+            position: OsdPosition::BottomCenter,
+        }
+    }
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            name: "Varsayılan".into(),
+            dpi_stages: vec![800, 1600, 3200],
+            active_stage: 0,
+            report_rate_hz: 1000,
+            debounce_ms: 4,
+            lift_cutoff: 1,
+            angle_snap: false,
+        }
+    }
+}
+
+pub fn app_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("ApexPanel")
+}
+
+#[derive(Debug, PartialEq)]
+pub enum LoadOutcome {
+    Missing,
+    /// Kırpma uyarıları (Türkçe).
+    Loaded(Vec<String>),
+    Broken(String),
+}
+
+/// 50'nin katına en yakına yuvarlar (eşitlikte aşağı), sonra 50..=42000'e kırpar.
+fn clamp_dpi(v: u32) -> u32 {
+    let r = (v.saturating_add(24) / 50) * 50;
+    r.clamp(50, 42000)
+}
+
+impl Config {
+    pub fn load(path: &Path) -> (Config, LoadOutcome) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return (Config::default(), LoadOutcome::Missing)
+            }
+            Err(e) => {
+                return (
+                    Config::default(),
+                    LoadOutcome::Broken(format!("Dosya okunamadı: {e}")),
+                )
+            }
+        };
+        match toml::from_str::<Config>(&text) {
+            Ok(mut cfg) => {
+                let warnings = cfg.sanitize();
+                (cfg, LoadOutcome::Loaded(warnings))
+            }
+            Err(e) => (
+                Config::default(),
+                LoadOutcome::Broken(format!("Ayar dosyası bozuk: {e}")),
+            ),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let text = toml::to_string_pretty(self)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, text)?;
+        // Windows'ta rename, var olan hedefin üstüne yazar (MOVEFILE_REPLACE_EXISTING).
+        std::fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+    }
+
+    /// Geçersiz değerleri kırpar; yapılan düzeltmeleri Türkçe uyarı olarak döndürür.
+    pub fn sanitize(&mut self) -> Vec<String> {
+        let mut w = Vec::new();
+
+        let d = self.switch_delay_ms.clamp(300, 10000);
+        if d != self.switch_delay_ms {
+            w.push(format!(
+                "switch-delay-ms {} değeri {} olarak düzeltildi",
+                self.switch_delay_ms, d
+            ));
+            self.switch_delay_ms = d;
+        }
+        let d = self.osd.duration_ms.clamp(500, 5000);
+        if d != self.osd.duration_ms {
+            w.push(format!(
+                "osd duration-ms {} değeri {} olarak düzeltildi",
+                self.osd.duration_ms, d
+            ));
+            self.osd.duration_ms = d;
+        }
+
+        let before = self.battery.thresholds.clone();
+        self.battery.thresholds.retain(|&t| (1..=100).contains(&t));
+        self.battery.thresholds.sort_unstable_by(|a, b| b.cmp(a));
+        self.battery.thresholds.dedup();
+        if before != self.battery.thresholds {
+            w.push("Pil eşikleri düzeltildi (1-100 aralığı, azalan sıra)".into());
+        }
+
+        for p in &mut self.profiles {
+            let name = p.name.clone();
+            let dpi: Vec<u32> = p.dpi_stages.iter().map(|&v| clamp_dpi(v)).collect();
+            if dpi != p.dpi_stages {
+                w.push(format!(
+                    "Profil '{name}': DPI değerleri 50'nin katına ve 50-42000 aralığına düzeltildi"
+                ));
+                p.dpi_stages = dpi;
+            }
+            if p.dpi_stages.len() > MAX_STAGES {
+                p.dpi_stages.truncate(MAX_STAGES);
+                w.push(format!(
+                    "Profil '{name}': en fazla {MAX_STAGES} DPI kademesi kullanılır"
+                ));
+            }
+            if p.active_stage as usize >= p.dpi_stages.len() && p.active_stage != 0 {
+                p.active_stage = 0;
+                w.push(format!("Profil '{name}': etkin kademe 0 yapıldı"));
+            }
+            if !REPORT_RATES.contains(&p.report_rate_hz) {
+                w.push(format!(
+                    "Profil '{name}': tarama hızı {} Hz desteklenmiyor, 1000 Hz yapıldı",
+                    p.report_rate_hz
+                ));
+                p.report_rate_hz = 1000;
+            }
+            let db = p.debounce_ms.clamp(1, 50);
+            if db != p.debounce_ms {
+                w.push(format!(
+                    "Profil '{name}': debounce {} ms değeri {} ms yapıldı",
+                    p.debounce_ms, db
+                ));
+                p.debounce_ms = db;
+            }
+        }
+
+        for g in &self.games {
+            if self.profile(&g.profile).is_none() {
+                w.push(format!(
+                    "Oyun '{}' var olmayan '{}' profiline bağlı, yok sayılacak",
+                    g.exe, g.profile
+                ));
+            }
+        }
+        w
+    }
+
+    pub fn profile(&self, name: &str) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.name == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TmpDir(PathBuf);
+    impl TmpDir {
+        fn new(tag: &str) -> Self {
+            let p =
+                std::env::temp_dir().join(format!("apexpanel-test-{}-{}", tag, std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            TmpDir(p)
+        }
+    }
+    impl Drop for TmpDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let t = TmpDir::new("missing");
+        let (cfg, out) = Config::load(&t.0.join("config.toml"));
+        assert_eq!(out, LoadOutcome::Missing);
+        assert!(cfg.autostart);
+        assert!(cfg.battery.notify);
+        assert_eq!(cfg.battery.thresholds, vec![20, 10]);
+        assert!(cfg.osd.enabled);
+        assert_eq!(cfg.osd.duration_ms, 1500);
+        assert_eq!(cfg.osd.position, OsdPosition::BottomCenter);
+        assert_eq!(cfg.default_profile, "Varsayılan");
+        assert_eq!(cfg.pinned_profile, None);
+        assert_eq!(cfg.switch_delay_ms, 1000);
+        assert_eq!(cfg.backup_path, None);
+        assert!(cfg.profiles.is_empty() && cfg.games.is_empty());
+    }
+
+    #[test]
+    fn roundtrip_save_load() {
+        let t = TmpDir::new("roundtrip");
+        let path = t.0.join("config.toml");
+        let mut cfg = Config {
+            pinned_profile: Some("Oyun".into()),
+            osd: OsdCfg {
+                position: OsdPosition::TopCenter,
+                ..OsdCfg::default()
+            },
+            profiles: vec![
+                Profile::default(),
+                Profile {
+                    name: "Oyun".into(),
+                    ..Profile::default()
+                },
+            ],
+            games: vec![GameBinding {
+                exe: "cs2.exe".into(),
+                profile: "Oyun".into(),
+            }],
+            ..Config::default()
+        };
+        cfg.save(&path).unwrap();
+        assert!(!path.with_extension("toml.tmp").exists());
+        let (loaded, out) = Config::load(&path);
+        assert_eq!(out, LoadOutcome::Loaded(vec![]));
+        assert_eq!(loaded, cfg);
+        // üzerine yazma da çalışır
+        cfg.autostart = false;
+        cfg.save(&path).unwrap();
+        assert!(!Config::load(&path).0.autostart);
+    }
+
+    #[test]
+    fn broken_toml_is_broken_and_untouched() {
+        let t = TmpDir::new("broken");
+        let path = t.0.join("config.toml");
+        let bytes = b"autostart = [[[ bozuk\n\xc3\xa7";
+        std::fs::write(&path, bytes).unwrap();
+        let (cfg, out) = Config::load(&path);
+        assert!(matches!(out, LoadOutcome::Broken(_)));
+        assert_eq!(cfg, Config::default());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn sanitize_clamps() {
+        let mut cfg = Config {
+            switch_delay_ms: 10,
+            osd: OsdCfg {
+                duration_ms: 99999,
+                ..OsdCfg::default()
+            },
+            battery: BatteryCfg {
+                notify: true,
+                thresholds: vec![10, 0, 150, 20, 20],
+            },
+            profiles: vec![
+                Profile {
+                    name: "A".into(),
+                    dpi_stages: vec![30, 42100, 1625, 800, 800, 800, 800, 800, 800],
+                    active_stage: 12,
+                    report_rate_hz: 3000,
+                    debounce_ms: 0,
+                    ..Profile::default()
+                },
+                Profile {
+                    name: "B".into(),
+                    debounce_ms: 60,
+                    ..Profile::default()
+                },
+            ],
+            ..Config::default()
+        };
+        let w = cfg.sanitize();
+        assert!(!w.is_empty());
+        assert_eq!(cfg.switch_delay_ms, 300);
+        assert_eq!(cfg.osd.duration_ms, 5000);
+        assert_eq!(cfg.battery.thresholds, vec![20, 10]);
+        let a = &cfg.profiles[0];
+        assert_eq!(&a.dpi_stages[..3], &[50, 42000, 1600]);
+        assert_eq!(a.dpi_stages.len(), 8);
+        assert_eq!(a.active_stage, 0);
+        assert_eq!(a.report_rate_hz, 1000);
+        assert_eq!(a.debounce_ms, 1);
+        assert_eq!(cfg.profiles[1].debounce_ms, 50);
+
+        let mut empty = Config::default();
+        empty.sanitize();
+        assert!(empty.profiles.is_empty());
+    }
+
+    #[test]
+    fn games_to_missing_profile_reported() {
+        let mut cfg = Config {
+            profiles: vec![Profile::default()],
+            games: vec![GameBinding {
+                exe: "x.exe".into(),
+                profile: "Yok".into(),
+            }],
+            ..Config::default()
+        };
+        let w = cfg.sanitize();
+        assert!(w.iter().any(|m| m.contains("x.exe") && m.contains("Yok")));
+    }
+}
