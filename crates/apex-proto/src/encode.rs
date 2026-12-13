@@ -200,7 +200,11 @@ mod tests {
 
     #[test]
     fn options0_unchanged_roundtrip() {
-        let r = real_211();
+        let mut r = real_211();
+        // Kopyalanmaması gereken baytlar cevapta dolu olsa da pakette 0 kalmalı.
+        for i in (1..7).chain([11]).chain(17..24).chain(48..50).chain(61..64) {
+            r[i] = 0xEE;
+        }
         let p = set_options0(&r, &Options0Change::default()).unwrap();
         assert_eq!(p.0[0], 83);
         assert_eq!(p.0[1..7], [0; 6]);
@@ -316,7 +320,8 @@ mod tests {
 
     #[test]
     fn options1_unchanged_roundtrip() {
-        let r = real_212();
+        let mut r = real_212();
+        r[4..7].fill(0xEE);
         let p = set_options1(&r, &Options1Change::default()).unwrap();
         assert_eq!(p.0[0], 84);
         assert_eq!(p.0[1..4], r[1..4]);
