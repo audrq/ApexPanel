@@ -8,8 +8,11 @@ use std::time::Duration;
 use apex_hid::{
     list, list_vendor_inputs, DeviceInfo, DeviceKind, HidError, Transport, VendorInput,
 };
-use apex_proto::cmd::{GET_BATTERY_CANDIDATES, READ_COMMANDS};
-use apex_proto::{apply_checksum, check, ChecksumAlgo, ChecksumPos, Packet, SafetyMode};
+use apex_proto::cmd::{DONGLE_GET_STATUS, GET_BATTERY_CANDIDATES, READ_COMMANDS};
+use apex_proto::{
+    apply_checksum, check, decode_dongle_status, decode_input_report, is_invalid_response,
+    ChecksumAlgo, ChecksumPos, InputEvent, Packet, SafetyMode,
+};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Debug)]
@@ -229,6 +232,21 @@ fn hex_flat(b: &[u8]) -> String {
         .join(" ")
 }
 
+fn validity(req: &Packet, r: &[u8; 64]) -> &'static str {
+    if req.cmd() == DONGLE_GET_STATUS {
+        return if r[0] == 0xAA && r[1] == 0x55 {
+            "geçerli"
+        } else {
+            "geçersiz cevap (bayat tampon ya da boş)"
+        };
+    }
+    if is_invalid_response(req, r) {
+        "geçersiz cevap (bayat tampon ya da boş)"
+    } else {
+        "geçerli"
+    }
+}
+
 fn pick_device(d: DeviceArg) -> Result<DeviceInfo, ProbeError> {
     list()?
         .into_iter()
@@ -267,6 +285,13 @@ fn cmd_get(a: &GetArgs) -> Result<(), ProbeError> {
         Duration::from_millis(a.common.delay_ms),
     )?;
     println!("istek:\n{}\ncevap:\n{}", hexdump(&req.0), hexdump(&resp));
+    println!("{}", validity(&req, &resp));
+    if req.cmd() == DONGLE_GET_STATUS {
+        match decode_dongle_status(&resp) {
+            Ok(s) => println!("alıcı durumu: ham durum {}", s.raw_state),
+            Err(e) => println!("alıcı durumu çözülemedi: {e}"),
+        }
+    }
     Ok(())
 }
 
@@ -289,6 +314,9 @@ fn probe_all(c: &Common, gap: Duration) -> Result<(DeviceInfo, Vec<Probe>), Prob
         if !cmds.iter().any(|(_, x)| *x == v) {
             cmds.push((format!("GET_BATTERY_CANDIDATE_{v}"), v));
         }
+    }
+    if !cmds.iter().any(|(_, x)| *x == DONGLE_GET_STATUS) {
+        cmds.push(("DONGLE_GET_STATUS".to_string(), DONGLE_GET_STATUS));
     }
     let mut out = Vec::new();
     for (i, (name, value)) in cmds.into_iter().enumerate() {
@@ -330,7 +358,7 @@ fn cmd_scan(a: &ScanArgs) -> Result<(), ProbeError> {
         c.pos.name(),
         c.algo.name()
     );
-    let (mut ok, mut fail) = (0, 0);
+    let (mut ok, mut fail, mut valid) = (0, 0, 0);
     for p in &probes {
         let req = p
             .request
@@ -341,7 +369,11 @@ fn cmd_scan(a: &ScanArgs) -> Result<(), ProbeError> {
         match &p.result {
             Ok(r) => {
                 ok += 1;
-                let _ = writeln!(text, "  cevap: {}", hex_flat(r));
+                let label = p.request.as_ref().map_or("geçerli", |q| validity(q, r));
+                if label == "geçerli" {
+                    valid += 1;
+                }
+                let _ = writeln!(text, "  cevap: {} [{label}]", hex_flat(r));
             }
             Err(e) => {
                 fail += 1;
@@ -358,7 +390,7 @@ fn cmd_scan(a: &ScanArgs) -> Result<(), ProbeError> {
     ));
     std::fs::write(&path, text)?;
     println!(
-        "{} komut: {ok} cevap, {fail} hata. Yazıldı: {}",
+        "{} komut: {ok} cevap ({valid} geçerli), {fail} hata. Yazıldı: {}",
         probes.len(),
         path.display()
     );
@@ -413,18 +445,33 @@ fn cmd_listen(a: &ListenArgs) -> Result<(), ProbeError> {
     for (l, _) in &inputs {
         println!("  {l}");
     }
+    let mut inputs = inputs;
     let end = std::time::Instant::now() + Duration::from_secs(a.seconds);
     while std::time::Instant::now() < end {
+        let mut failed: Vec<String> = Vec::new();
         for (label, v) in &inputs {
             match v.read_input(Duration::from_millis(20)) {
-                Ok(Some(d)) => println!(
-                    "{} <iface: {label}> {}",
-                    chrono::Local::now().format("%H:%M:%S%.3f"),
-                    hex_flat(&d)
-                ),
+                Ok(Some(d)) => {
+                    let note = match decode_input_report(&d) {
+                        Some(InputEvent::DpiStage(n)) => format!("  DPI kademesi: {n}"),
+                        _ => String::new(),
+                    };
+                    println!(
+                        "{} <iface: {label}> {}{note}",
+                        chrono::Local::now().format("%H:%M:%S%.3f"),
+                        hex_flat(&d)
+                    );
+                }
                 Ok(None) => {}
-                Err(e) => eprintln!("okuma hatası <{label}>: {e}"),
+                Err(e) => {
+                    eprintln!("okuma hatası <{label}>: {e} (arayüz dinlemeden çıkarıldı)");
+                    failed.push(label.clone());
+                }
             }
+        }
+        inputs.retain(|(l, _)| !failed.contains(l));
+        if inputs.is_empty() {
+            return Err(ProbeError("dinlenecek arayüz kalmadı".into()));
         }
     }
     Ok(())

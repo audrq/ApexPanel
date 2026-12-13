@@ -64,6 +64,9 @@ pub const BIG_CMD_DELAY_MS: u64 = 500;
 /// Pil komutu bu sınıfta tanımsız; başka ailelerde 130 ya da 131.
 pub const GET_BATTERY_CANDIDATES: [u8; 2] = [130, 131];
 
+/// Alıcıya özgü durum sorgusu (cevap `AA 55 ..`); READ_COMMANDS'a dahil değil.
+pub const DONGLE_GET_STATUS: u8 = 253;
+
 /// Güvenle okunabilen GET komutları (yasak listedekiler hariç), artan sırada.
 pub const READ_COMMANDS: &[(&str, u8)] = &[
     ("GET_REV", GET_REV),
@@ -101,6 +104,11 @@ mod tests {
         for (name, c) in READ_COMMANDS {
             assert!(check(*c, SafetyMode::ReadOnly).is_ok(), "{name}");
         }
+    }
+
+    #[test]
+    fn dongle_status_passes_readonly() {
+        assert!(check(DONGLE_GET_STATUS, SafetyMode::ReadOnly).is_ok());
     }
 
     #[test]
