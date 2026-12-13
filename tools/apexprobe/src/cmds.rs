@@ -397,22 +397,34 @@ fn cmd_scan(a: &ScanArgs) -> Result<(), ProbeError> {
     Ok(())
 }
 
+/// Yedek cevaplarını kurar: geçersizler "GEÇERSİZ: <hex>" olarak işaretlenir; geçerli sayısını döndürür.
+fn backup_answers(probes: &[Probe]) -> (serde_json::Map<String, serde_json::Value>, usize) {
+    let mut map = serde_json::Map::new();
+    let mut valid = 0;
+    for p in probes {
+        let v = match (&p.result, &p.request) {
+            (Ok(r), Some(q)) if validity(q, r) == "geçerli" => {
+                valid += 1;
+                hex_flat(r)
+            }
+            (Ok(r), _) => format!("GEÇERSİZ: {}", hex_flat(r)),
+            (Err(e), _) => format!("HATA: {e}"),
+        };
+        map.insert(p.value.to_string(), serde_json::Value::String(v));
+    }
+    (map, valid)
+}
+
 fn cmd_backup(c: &Common) -> Result<(), ProbeError> {
     let (info, probes) = probe_all(c, Duration::from_millis(50))?;
-    let mut cevaplar = serde_json::Map::new();
-    for p in &probes {
-        let v = match &p.result {
-            Ok(r) => hex_flat(r),
-            Err(e) => format!("HATA: {e}"),
-        };
-        cevaplar.insert(p.value.to_string(), serde_json::Value::String(v));
-    }
+    let (cevaplar, gecerli) = backup_answers(&probes);
     let now = chrono::Local::now();
     let doc = serde_json::json!({
         "tarih": now.to_rfc3339(),
         "aygıt": format!("{} ({})", c.device.name(), info.product),
         "pos": c.pos.name(),
         "algo": c.algo.name(),
+        "gecerli_sayisi": gecerli,
         "cevaplar": cevaplar,
     });
     let appdata =
@@ -512,6 +524,30 @@ mod tests {
         let c = Cli::try_parse_from(["apexprobe", "get", "211", "--byte", "0=1"]).unwrap();
         let Command::Get(a) = c.command else { panic!() };
         assert!(build_get(&a).is_err());
+    }
+
+    #[test]
+    fn backup_marks_invalid_responses() {
+        let probe = |value: u8, head: &[u8]| {
+            let mut r = [0u8; 64];
+            r[..head.len()].copy_from_slice(head);
+            Probe {
+                name: String::new(),
+                value,
+                request: Some(Packet::new(value)),
+                result: Ok(r),
+            }
+        };
+        let probes = [
+            probe(165, &[0xA5, 0x01]),
+            probe(128, &[0xAA, 0x55, 0x01]),
+            probe(253, &[0xAA, 0x55, 0x01]),
+        ];
+        let (m, n) = backup_answers(&probes);
+        assert_eq!(n, 2);
+        assert!(m["165"].as_str().unwrap().starts_with("A5 01"));
+        assert!(m["128"].as_str().unwrap().starts_with("GEÇERSİZ: AA 55"));
+        assert!(m["253"].as_str().unwrap().starts_with("AA 55"));
     }
 
     #[test]
