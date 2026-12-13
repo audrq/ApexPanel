@@ -45,7 +45,8 @@ pub enum DeviceCmd {
     /// Yedeği geri yükler; cevap doğrudan boru iş parçacığına gider.
     RestoreBackup(mpsc::Sender<PipeResponse>),
     Rescan,
-    Shutdown,
+    /// İşçi tutamaçları bırakıp bitince verilen kanala haber yollar (bkz. `device::shutdown`).
+    Shutdown(mpsc::Sender<()>),
 }
 
 /// İşçi ve dinleyici iş parçacıklarının hub'a olay göndermesi için kopyalanabilir uç.

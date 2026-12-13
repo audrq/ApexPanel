@@ -38,6 +38,22 @@ const LISTENER_HEALTHY: Duration = Duration::from_secs(10);
 /// Bekleme alt sınırı (zamanlayıcılar geçmişteyse dönmeyi önler).
 const MIN_WAIT: Duration = Duration::from_millis(10);
 
+/// Çıkış istendi: yeni yazma başlamaz; sürmekte olan uygulama tamamlanır.
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// İşçiyi durdurur ve en çok `timeout` bekler. Sürmekte olan `apply`/geri yükleme (profil
+/// yuvaları arasında yarım kalmasın diye) bitirilir; sonrasında yeni yazma başlamaz.
+/// İşçi zamanında bitti ya da zaten yoksa `true`.
+pub fn shutdown(tx: &Sender<DeviceCmd>, timeout: Duration) -> bool {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    let (done_tx, done_rx) = mpsc::channel();
+    if tx.send(DeviceCmd::Shutdown(done_tx)).is_err() {
+        return true;
+    }
+    // Gönderici sessizce düşerse (işçi bitti) `Disconnected` döner: bu da bitmiş demektir.
+    !matches!(done_rx.recv_timeout(timeout), Err(RecvTimeoutError::Timeout))
+}
+
 /// İşçinin başlangıç bilgisi (config'ten).
 pub struct WorkerInit {
     /// Config'teki yedek yolu.
@@ -84,6 +100,8 @@ pub enum Step {
     Conflict,
     /// Yedek alınamadı: yazma yapılmadı, bekleyen profil korundu.
     BackupFailed(String),
+    /// Bağlantı yazmaya kapalı (kablolu, doğrulanmadı): profil atıldı, kullanıcıya bildirilir.
+    ReadOnly,
     /// Uygulama başarısız (geçersiz profil, doğrulama uyuşmazlığı): bekleyen profil atıldı.
     Failed(String),
 }
@@ -111,6 +129,10 @@ pub fn run_pending(
     if !gate.ready() || gate.pending.is_none() {
         return Step::Idle;
     }
+    if !l.writable() {
+        gate.pending = None;
+        return Step::ReadOnly;
+    }
     let Some((profile, slot)) = gate.pending.take() else {
         return Step::Idle;
     };
@@ -134,7 +156,13 @@ pub fn run_pending(
     if let Err(e) = ensure_backup(l, backup, dir) {
         return early(gate, profile, e);
     }
-    match mouse::apply(l, &profile, slot) {
+    // Yuvaya ilk geçişte, o yuvada ilk SET 83'ten önce 211'i yedeğe ek kayıt olarak yaz.
+    let path = backup.clone().map(PathBuf::from);
+    let mut record = |s: u8, raw: &[u8; 64]| match &path {
+        Some(p) => backup::record_slot_211(p, s, raw),
+        None => Ok(()),
+    };
+    match mouse::apply_observed(l, &profile, slot, &mut record) {
         Ok(outcome) => Step::Applied { profile, outcome },
         Err(MouseError::Failed(m)) => Step::Failed(m),
         // Uyku, kopma, sürücü: profil korunur (yeniden uygulama farkı yeniden çıkarır).
@@ -218,9 +246,14 @@ impl Worker {
         if !self.gate.conflict {
             self.connect();
         }
+        let mut done = None;
         loop {
             match self.rx.recv_timeout(self.wait()) {
-                Ok(DeviceCmd::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(DeviceCmd::Shutdown(d)) => {
+                    done = Some(d);
+                    break;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
                 Ok(cmd) => self.handle(cmd),
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -234,6 +267,9 @@ impl Worker {
             self.periodic();
         }
         self.release();
+        if let Some(d) = done {
+            let _ = d.send(());
+        }
     }
 
     /// Bir sonraki zamanlayıcıya kalan süre (sürücü denetimi her zaman en geç 4 sn'de).
@@ -272,7 +308,7 @@ impl Worker {
                     self.rescan();
                 }
             }
-            DeviceCmd::Shutdown => {}
+            DeviceCmd::Shutdown(_) => {}
         }
     }
 
@@ -323,6 +359,9 @@ impl Worker {
 
     /// Yazma yollarının başlangıcı: taze sürücü denetimi, sonra kapı açık mı (bağlı, çakışma yok).
     fn write_allowed(&mut self) -> bool {
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            return false;
+        }
         self.check_driver();
         self.gate.connected && !self.gate.conflict
     }
@@ -611,6 +650,7 @@ impl Worker {
             Step::Asleep => self.emit_status(),
             Step::Dead(_) => self.lost(),
             Step::Conflict => self.check_driver(),
+            Step::ReadOnly => self.report(mouse::WIRED_WRITE_MSG.to_string()),
             Step::BackupFailed(m) => {
                 self.report(format!("Yedek alınamadı, profil yazılmadı: {m}"));
             }
@@ -694,6 +734,10 @@ impl Worker {
             .ok_or_else(|| "Geri yüklenecek yedek yok".to_string())?;
         // Yazma kapısı: yedek var (yukarıda doğrulandı); yazmadan önce tek hızlı varlık sorgusu.
         let link = self.usable()?;
+        if !link.writable() {
+            self.report(mouse::WIRED_WRITE_MSG.to_string());
+            return Err(mouse::WIRED_WRITE_MSG.to_string());
+        }
         let r = mouse::read_211(link).and_then(|_| backup::restore_from(link, &path));
         match r {
             Ok(()) => {
@@ -906,5 +950,42 @@ mod tests {
         let p = first_profile(&m, &mut backup, &t.0).unwrap().unwrap();
         assert_eq!(p.dpi_stages, vec![800, 1600, 3200]);
         assert!(m.sets().is_empty());
+    }
+
+    #[test]
+    fn wired_link_never_writes_and_reports_readonly() {
+        let t = Tmp::new("wired");
+        let m = mouse::fake::ReadOnlyFake(FakeMouse::new());
+        let mut backup = None;
+        let mut gate = ready_gate();
+        gate.set_pending(profile("Oyun", 500), 1);
+        let step = run_pending(&mut gate, &m, &mut backup, &t.0);
+        assert_eq!(step, Step::ReadOnly);
+        assert_eq!(m.0.calls(), 0, "kablolu bağlantıya hiç dokunulmadı (yedek dahil)");
+        assert!(gate.pending.is_none(), "profil atıldı, yeniden denenmez");
+        assert!(
+            mouse::WIRED_WRITE_MSG.contains("Kablolu bağlantıda ayar yazma henüz doğrulanmadı")
+        );
+    }
+
+    #[test]
+    fn shutdown_waits_for_worker_ack_and_returns_true_when_worker_gone() {
+        let (tx, rx) = mpsc::channel::<DeviceCmd>();
+        let h = std::thread::spawn(move || {
+            if let Ok(DeviceCmd::Shutdown(d)) = rx.recv() {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = d.send(());
+            }
+        });
+        let t0 = Instant::now();
+        assert!(shutdown(&tx, Duration::from_secs(5)));
+        assert!(t0.elapsed() >= Duration::from_millis(90), "işçiyi bekledi");
+        h.join().unwrap();
+        // İşçi yok: hemen true.
+        assert!(shutdown(&tx, Duration::from_secs(5)));
+        // İşçi cevap vermezse zaman aşımı: false.
+        let (tx2, _rx2) = mpsc::channel::<DeviceCmd>();
+        assert!(!shutdown(&tx2, Duration::from_millis(50)));
+        SHUTTING_DOWN.store(false, Ordering::SeqCst);
     }
 }

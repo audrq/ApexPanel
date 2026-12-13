@@ -8,6 +8,7 @@
 
 use crate::autostart;
 use crate::config::{Config, LoadOutcome};
+use crate::device;
 use crate::events::{AppEvent, DeviceCmd, DeviceStatus, EventSink, WM_APP_EVENT};
 use crate::icon::battery_icon;
 use crate::ipc::{PipeRequest, PipeResponse, StatusData, PIPE_NAME};
@@ -715,15 +716,17 @@ pub fn run(
     }
     // SAFETY: döngü bitti; raw tek sahibidir ve burada geri alınır.
     let h = unsafe { Box::from_raw(raw) }.into_inner();
-    if let Some(tx) = &h.device_tx {
-        let _ = tx.send(DeviceCmd::Shutdown);
-    }
     if h.tray_ok {
         tray::delete(hwnd);
     }
     // SAFETY: simge hub'a aittir ve tepsiden kaldırıldı.
     unsafe {
         DestroyIcon(h.icon);
+    }
+    // İşçi sürmekte olan yazmayı bitirip tutamaçları bırakana dek (en çok 5 sn) beklenir; aksi
+    // halde süreç SET'ler arasında ölüp fareyi yarım ayarla bırakabilir.
+    if let Some(tx) = &h.device_tx {
+        device::shutdown(tx, std::time::Duration::from_secs(5));
     }
     // Olay alıcısı düşünce bekleyen boru istekleri hemen hata alır; sonra sunucu durdurulur.
     drop(h);

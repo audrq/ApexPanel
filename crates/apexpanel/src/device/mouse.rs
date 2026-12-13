@@ -12,7 +12,7 @@ use apex_proto::cmd::{MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1, RELAY_STAT
 use apex_proto::{
     apply_checksum, decode_dpi, decode_options0, rate_code, set_options0, set_options1,
     set_profile, ChecksumAlgo, ChecksumPos, DpiStages, MouseOptions, Options0Change,
-    Options1Change, Packet, SafetyMode,
+    Options1Change, Packet, SafetyError, SafetyMode,
 };
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ pub const SETTLE: Duration = Duration::from_millis(200);
 const WIRED_DELAY: Duration = Duration::from_millis(10);
 /// Profildeki kaldırma mesafesinin cihaz üst sınırı.
 const LIFT_MAX: u8 = 10;
-const MAX_SLOT: u8 = 7;
+pub const MAX_SLOT: u8 = 7;
 
 pub trait MouseLink {
     /// Fareye bir paket gönderir ve cevabını okur (güvenlik süzgeci G/Ç'den önce çalışır).
@@ -32,7 +32,15 @@ pub trait MouseLink {
     fn relay_status(&self) -> Option<Result<[u8; 64], HidError>> {
         None
     }
+
+    /// Bu bağlantıdan SET gönderilebilir mi? Cihazda doğrulanmamış taşıyıcılar `false` döner.
+    fn writable(&self) -> bool {
+        true
+    }
 }
+
+/// Kablolu bağlantıda yazma kapalıyken kullanıcıya gösterilen ileti.
+pub const WIRED_WRITE_MSG: &str = "Kablolu bağlantıda ayar yazma henüz doğrulanmadı";
 
 /// Alıcı (stand) üzerinden röle ile.
 pub struct DongleLink(pub Transport);
@@ -51,12 +59,20 @@ impl MouseLink for DongleLink {
     }
 }
 
-/// Kablolu fare (röle yok; doğrulanmadı).
+/// Kablolu fare (röle yok). Taşıyıcı cihazda hiç doğrulanmadı: okuma serbest, YAZMA kapalı.
 pub struct WiredLink(pub Transport);
 
 impl MouseLink for WiredLink {
     fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
+        if mode == SafetyMode::Write {
+            // Savunma katmanı: üst katmanlar `writable()` ile zaten durdurur.
+            return Err(HidError::Blocked(SafetyError::NotAllowedWrite(p.cmd())));
+        }
         self.0.exchange(p, mode, WIRED_DELAY)
+    }
+
+    fn writable(&self) -> bool {
+        false
     }
 }
 
@@ -87,6 +103,10 @@ impl MouseLink for GuardedLink {
 
     fn relay_status(&self) -> Option<Result<[u8; 64], HidError>> {
         self.inner.relay_status()
+    }
+
+    fn writable(&self) -> bool {
+        self.inner.writable()
     }
 }
 
@@ -303,8 +323,22 @@ fn diff1(d: &DpiStages, w: &Want) -> Options1Change {
 
 /// Profili `slot` yuvasına uygular (bkz. modül notu): etkin yuva `slot` değilse önce yuvayı
 /// değiştirir, sonra yalnızca farklı alanları yazar, geri okuyup doğrular.
+/// Yuva değişiminden sonra, o yuvada ilk SET 83'ten ÖNCE çağrılır: (yuva, o yuvanın ham 211'i).
+/// `Err` yazmayı durdurur (yedeğe ek kayıt yazılamadıysa yuvanın ayarlarına dokunulmaz).
+pub type SlotObserver<'a> = &'a mut dyn FnMut(u8, &[u8; 64]) -> Result<(), MouseError>;
+
+#[allow(dead_code)] // brif arayüzü; işçi `apply_observed` kullanır
 pub fn apply(l: &dyn MouseLink, want: &Profile, slot: u8) -> Result<ApplyOutcome, MouseError> {
-    apply_want(l, slot, &Want::from_profile(want), SETTLE)
+    apply_observed(l, want, slot, &mut |_, _| Ok(()))
+}
+
+pub fn apply_observed(
+    l: &dyn MouseLink,
+    want: &Profile,
+    slot: u8,
+    obs: SlotObserver,
+) -> Result<ApplyOutcome, MouseError> {
+    apply_want(l, slot, &Want::from_profile(want), SETTLE, obs)
 }
 
 pub fn apply_want(
@@ -312,7 +346,11 @@ pub fn apply_want(
     slot: u8,
     want: &Want,
     settle: Duration,
+    obs: SlotObserver,
 ) -> Result<ApplyOutcome, MouseError> {
+    if !l.writable() {
+        return Err(failed(WIRED_WRITE_MSG));
+    }
     if slot > MAX_SLOT {
         return Err(failed("yuva 0..=7 olmalı"));
     }
@@ -335,6 +373,8 @@ pub fn apply_want(
         if o.profile != slot {
             return Err(failed("doğrulanamadı: profil yuvası değişmedi"));
         }
+        // Yuvanın dokunulmamış 211'i: yedeğe ek kayıt olarak yazılabilsin.
+        obs(slot, &r)?;
         raw211 = r;
         o0 = o;
     }
@@ -471,6 +511,19 @@ pub mod fake {
         }
     }
 
+    /// Kablolu fareyi taklit eder: okuma serbest, `writable() == false`.
+    pub struct ReadOnlyFake(pub FakeMouse);
+
+    impl MouseLink for ReadOnlyFake {
+        fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
+            self.0.query(p, mode)
+        }
+
+        fn writable(&self) -> bool {
+            false
+        }
+    }
+
     impl MouseLink for std::rc::Rc<FakeMouse> {
         fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
             (**self).query(p, mode)
@@ -571,7 +624,7 @@ mod tests {
     }
 
     fn apply0(l: &FakeMouse, p: &Profile, slot: u8) -> Result<ApplyOutcome, MouseError> {
-        apply_want(l, slot, &Want::from_profile(p), Duration::ZERO)
+        apply_want(l, slot, &Want::from_profile(p), Duration::ZERO, &mut |_, _| Ok(()))
     }
 
     #[test]
@@ -771,9 +824,41 @@ mod tests {
         let mut p = profile();
         p.report_rate_hz = 250;
         p.dpi_stages = vec![500, 5000];
-        let r = apply_want(&link, 0, &Want::from_profile(&p), Duration::ZERO);
+        let r = apply_want(&link, 0, &Want::from_profile(&p), Duration::ZERO, &mut |_, _| Ok(()));
         assert_eq!(r, Err(MouseError::Driver));
         assert_eq!(inner.get(), 2, "ikinci SET denetimde durdu");
         assert_eq!(fake.sets().len(), 1, "yalnızca ilk SET aygıta ulaştı");
+    }
+
+    #[test]
+    fn read_only_link_allows_reads_but_never_writes() {
+        let m = ReadOnlyFake(FakeMouse::new());
+        assert!(read_profile(&m).is_ok());
+        let before = m.0.calls();
+        let mut p = profile();
+        p.report_rate_hz = 250;
+        let e = apply_want(&m, 1, &Want::from_profile(&p), Duration::ZERO, &mut |_, _| Ok(()))
+            .unwrap_err();
+        assert_eq!(e, MouseError::Failed(WIRED_WRITE_MSG.into()));
+        assert_eq!(m.0.calls(), before, "yazma reddi aygıta dokunmadan");
+        assert!(m.0.sets().is_empty());
+    }
+
+    #[test]
+    fn observer_sees_untouched_211_after_slot_switch_before_set_83() {
+        let m = FakeMouse::new();
+        let mut seen = Vec::new();
+        let mut p = profile();
+        p.report_rate_hz = 4000;
+        p.dpi_stages = vec![1200, 2400];
+        let r = apply_want(&m, 1, &Want::from_profile(&p), Duration::ZERO, &mut |s, raw| {
+            // Gözlem anında yalnızca SET 5 gitmiş olmalı.
+            assert_eq!(m.sets(), vec![5]);
+            seen.push((s, raw[8], raw[9]));
+            Ok(())
+        });
+        assert!(r.is_ok());
+        // Yuva 1'in özgün hızı (500 Hz, kod 2).
+        assert_eq!(seen, vec![(1, 1, 2)]);
     }
 }

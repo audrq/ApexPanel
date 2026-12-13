@@ -2,10 +2,11 @@
 //!
 //! Yedek `%APPDATA%\ApexPanel\backup-YYYYMMDD-HHMMSS.json` dosyasıdır:
 //! `{"tarih", "kaynak": "apexpanel", "fare": {"211": "hex", "212_p0": .., "212_p1": .., "208": ..,
-//! "209": .., "128": .., "143": ..}}`. Hex, apexprobe ile aynı biçimdedir (boşlukla ayrılmış,
+//! "209": .., "128": .., "143": ..}}`; yuva 1'in (ya da etkin olmayan yuvanın) 211'i yuvaya ilk
+//! geçişte `211_p<yuva>` olarak eklenir. Hex, apexprobe ile aynı biçimdedir (boşlukla ayrılmış,
 //! büyük harf). 208/209 komut yankısı olmadan cevap verir; ham cevap yedeğe olduğu gibi girer.
 
-use super::mouse::{self, MouseError, MouseLink, Want, SETTLE};
+use super::mouse::{self, MouseError, MouseLink, Want, MAX_SLOT, SETTLE};
 use crate::config;
 use apex_proto::cmd::{
     GET_INFOR, GET_REV, MOUSE_GET_FNMATRIX, MOUSE_GET_KEYMATRIX, MOUSE_GET_OPTIONPARAM0,
@@ -66,6 +67,46 @@ pub fn ensure(
     ensure_in(l, cfg_backup, &config::app_dir())
 }
 
+fn is_backup_name(name: &str) -> bool {
+    name.starts_with("backup-") && name.ends_with(".json")
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// Yedek sayılabilir mi: `dir` altında `backup-*.json`, apexpanel yedeği (`kaynak`), 211 ve
+/// gerekli 212 kayıtları çözülüyor.
+fn valid_backup(p: &Path, dir: &Path) -> bool {
+    p.parent().is_some_and(|d| same_dir(d, dir))
+        && p.file_name()
+            .is_some_and(|n| is_backup_name(&n.to_string_lossy()))
+        && is_usable_file(p)
+        && load(p).is_ok()
+}
+
+/// Klasördeki en eski geçerli yedek (adlar zaman damgalı olduğundan sözlük sırası = zaman).
+fn oldest_valid(dir: &Path) -> Option<PathBuf> {
+    let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| is_backup_name(&n.to_string_lossy()))
+        })
+        .collect();
+    names.sort();
+    names.into_iter().find(|p| valid_backup(p, dir))
+}
+
+/// Config'teki yol geçerli bir apexpanel yedeğiyse `None`. Değilse: klasörde zaten geçerli bir
+/// yedek varsa en eskisi döner (yeni yedek, değişmiş fareyi "özgün" diye saklamasın; çağıran
+/// config'e kaydettirir); hiç yedek yoksa fareyi okuyup yeni yedeği `%APPDATA%\ApexPanel`
+/// altına yazar ve yolunu döndürür.
 pub fn ensure_in(
     l: &dyn MouseLink,
     cfg_backup: &Option<String>,
@@ -73,9 +114,12 @@ pub fn ensure_in(
 ) -> Result<Option<PathBuf>, MouseError> {
     if cfg_backup
         .as_deref()
-        .is_some_and(|p| is_usable_file(Path::new(p)))
+        .is_some_and(|p| valid_backup(Path::new(p), dir))
     {
         return Ok(None);
+    }
+    if let Some(old) = oldest_valid(dir) {
+        return Ok(Some(old));
     }
     let mut fare = serde_json::Map::new();
     let mut put = |k: &str, v: String| {
@@ -141,6 +185,8 @@ pub fn ensure_in(
 /// Yedek dosyasından çözülmüş değerler.
 struct Backup {
     opts0: MouseOptions,
+    /// Etkin olmayan yuvaların yuvaya ilk geçişte eklenen 211'leri (varsa).
+    other_opts0: Vec<(u8, MouseOptions)>,
     /// (yuva, 212 kaydı): 0, 1 ve (etkin yuva > 1 ise) etkin yuva; hepsi zorunludur.
     dpi: Vec<(u8, DpiStages)>,
 }
@@ -152,6 +198,9 @@ fn load(path: &Path) -> Result<Backup, MouseError> {
     let fare = doc
         .get("fare")
         .ok_or_else(|| bad("\"fare\" bölümü yok".into()))?;
+    if doc.get("kaynak").and_then(|v| v.as_str()) != Some("apexpanel") {
+        return Err(bad("apexpanel yedeği değil (\"kaynak\" uyuşmuyor)".into()));
+    }
     let get = |k: &str| -> Option<[u8; 64]> { parse_hex(fare.get(k)?.as_str()?) };
     let opts0 = get("211")
         .and_then(|r| decode_options0(&r).ok())
@@ -170,11 +219,61 @@ fn load(path: &Path) -> Result<Backup, MouseError> {
             .ok_or_else(|| bad(format!("{key} kaydı eksik, bozuk ya da yanlış yuvadan")))?;
         dpi.push((s, d));
     }
-    Ok(Backup { opts0, dpi })
+    // İsteğe bağlı `211_p<yuva>`: varsa geçerli ve doğru yuvadan olmalı.
+    let mut other_opts0 = Vec::new();
+    for s in 0..=MAX_SLOT {
+        let key = format!("211_p{s}");
+        if fare.get(&key).is_none() {
+            continue;
+        }
+        let o = get(&key)
+            .filter(|r| r[8] == s)
+            .and_then(|r| decode_options0(&r).ok())
+            .ok_or_else(|| bad(format!("{key} kaydı bozuk ya da yanlış yuvadan")))?;
+        other_opts0.push((s, o));
+    }
+    Ok(Backup {
+        opts0,
+        other_opts0,
+        dpi,
+    })
 }
 
-/// Yedekteki ayarları fareye geri yükler. 211 yalnızca yedek anındaki etkin yuvayı kapsar: o
-/// yuva tam geri yüklenir, öteki yuvaların (0 ve 1) yalnızca DPI kademeleri. Etkin yuva sonda
+/// Yuvaya ilk geçişte (o yuvada ilk SET 83'ten önce) okunan 211'i yedeğe `211_p<yuva>` olarak
+/// ekler. Yuva zaten yedekteki `211`in yuvasıysa ya da kayıt varsa dokunmaz.
+pub fn record_slot_211(path: &Path, slot: u8, raw: &[u8; 64]) -> Result<(), MouseError> {
+    let io = |m: String| MouseError::Failed(format!("Yuva yedeği yazılamadı: {m}"));
+    if raw[8] != slot || decode_options0(raw).is_err() {
+        return Err(io("211 cevabı yuvayla uyuşmuyor".into()));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| io(e.to_string()))?;
+    let mut doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| io(e.to_string()))?;
+    let fare = doc
+        .get_mut("fare")
+        .and_then(|f| f.as_object_mut())
+        .ok_or_else(|| io("\"fare\" bölümü yok".into()))?;
+    let key = format!("211_p{slot}");
+    let own_slot = fare
+        .get("211")
+        .and_then(|v| v.as_str())
+        .and_then(parse_hex)
+        .map(|r| r[8]);
+    if fare.contains_key(&key) || own_slot == Some(slot) {
+        return Ok(());
+    }
+    fare.insert(key, serde_json::Value::String(hex(raw)));
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| io(e.to_string()))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| io(e.to_string()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        io(e.to_string())
+    })
+}
+
+/// Yedekteki ayarları fareye geri yükler. `211` yedek anındaki etkin yuvayı kapsar (o yuva tam
+/// geri yüklenir); öteki yuvaların 211'i yalnızca `211_p<yuva>` varsa (yuvaya ilk geçişte
+/// eklenir) geri gelir, yoksa yalnızca DPI kademeleri. Etkin yuva sonda
 /// yeniden seçilir. Hiçbir SET gönderilmeden önce tüm yuvaların hedefleri doğrulanır.
 pub fn restore_from(l: &dyn MouseLink, path: &Path) -> Result<(), MouseError> {
     restore_with(l, path, SETTLE)
@@ -192,14 +291,21 @@ fn restore_with(
         .iter()
         .filter(|(s, _)| *s != a)
         .map(|(s, d)| {
-            (
-                *s,
-                Want {
-                    stages: Some(d.stages.clone()),
-                    active_stage: Some(d.active),
-                    ..Want::default()
-                },
-            )
+            let mut w = Want {
+                stages: Some(d.stages.clone()),
+                active_stage: Some(d.active),
+                ..Want::default()
+            };
+            // Yuvaya ilk geçişte yedeklenen 211 varsa o yuvanın ayarları da geri gelir.
+            if let Some((_, o)) = b.other_opts0.iter().find(|(os, _)| os == s) {
+                w.rate_hz = Some(o.report_rate_hz);
+                w.debounce_ms = Some(o.debounce_ms);
+                w.lift_cutoff = Some(o.lift_cutoff);
+                w.angle_snap = Some(o.angle_snap);
+                w.x_sensitivity = Some(o.x_sensitivity);
+                w.y_sensitivity = Some(o.y_sensitivity);
+            }
+            (*s, w)
         })
         .collect();
     let own = b
@@ -227,7 +333,7 @@ fn restore_with(
         w.validate()?;
     }
     for (slot, w) in &plan {
-        mouse::apply_want(l, *slot, w, settle)?;
+        mouse::apply_want(l, *slot, w, settle, &mut |_, _| Ok(()))?;
     }
     Ok(())
 }
@@ -255,14 +361,91 @@ mod tests {
     }
 
     #[test]
-    fn ensure_skips_when_file_exists() {
+    fn ensure_skips_when_valid_backup_exists() {
         let t = Tmp::new("skip");
-        let existing = t.0.join("backup-20260101-000000.json");
-        std::fs::write(&existing, "{}").unwrap();
         let m = FakeMouse::new();
+        let existing = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        let before = m.calls();
         let r = ensure_in(&m, &Some(existing.to_string_lossy().into_owned()), &t.0);
         assert_eq!(r, Ok(None));
-        assert_eq!(m.calls(), 0, "yedek varken fareye dokunulmamalı");
+        assert_eq!(m.calls(), before, "yedek varken fareye dokunulmamalı");
+    }
+
+    #[test]
+    fn ensure_rejects_fake_or_foreign_backup_files() {
+        let t = Tmp::new("fake");
+        let m = FakeMouse::new();
+        let outside = Tmp::new("outside");
+        // Boş JSON, kaynak yok, yanlış ad ve klasör dışı dosya yedek sayılmaz: yeni yedek alınır.
+        let junk = [
+            (t.0.join("backup-20260101-000000.json"), "{}".to_string()),
+            (
+                t.0.join("backup-20260101-000001.json"),
+                r#"{"kaynak":"baska","fare":{}}"#.to_string(),
+            ),
+            (t.0.join("notlar.json"), "{}".to_string()),
+        ];
+        for (p, text) in &junk {
+            std::fs::write(p, text).unwrap();
+        }
+        // Geçerli içerik ama klasör dışında.
+        let good = ensure_in(&FakeMouse::new(), &None, &outside.0).unwrap().unwrap();
+        for (p, _) in &junk {
+            let r = ensure_in(&m, &Some(p.to_string_lossy().into_owned()), &t.0).unwrap();
+            let new = r.expect("geçersiz dosya yedek sayılmamalı");
+            assert!(new.starts_with(&t.0) && new != *p);
+            std::fs::remove_file(&new).unwrap();
+        }
+        let r = ensure_in(&m, &Some(good.to_string_lossy().into_owned()), &t.0).unwrap();
+        assert!(r.is_some(), "klasör dışı dosya yedek sayılmaz");
+    }
+
+    #[test]
+    fn ensure_reuses_oldest_valid_backup_instead_of_taking_new_one() {
+        let t = Tmp::new("oldest");
+        let m = FakeMouse::new();
+        let first = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        let later = t.0.join("backup-29990101-000000.json");
+        std::fs::copy(&first, &later).unwrap();
+        let before = m.calls();
+        // Config'te yol yok/yanlış: yeni yedek (değişmiş fareyi saklar) yerine en eskisi.
+        let r = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        assert_eq!(r, first);
+        assert_eq!(m.calls(), before);
+    }
+
+    #[test]
+    fn slot1_211_recorded_on_first_switch_and_restored() {
+        let t = Tmp::new("slot1");
+        let m = FakeMouse::new();
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        let p = crate::config::Profile {
+            report_rate_hz: 8000,
+            dpi_stages: vec![1200, 2400],
+            ..crate::config::Profile::default()
+        };
+        let mut rec = |s: u8, raw: &[u8; 64]| record_slot_211(&path, s, raw);
+        mouse::apply_want(
+            &m,
+            1,
+            &Want::from_profile(&p),
+            Duration::ZERO,
+            &mut rec,
+        )
+        .unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let rec1 = parse_hex(doc["fare"]["211_p1"].as_str().unwrap()).unwrap();
+        assert_eq!((rec1[8], rec1[9]), (1, apex_proto::rate_code(500).unwrap()));
+        // Yuva 0'ın 211'i zaten "211" kaydında: ek kayıt yok.
+        assert!(doc["fare"].get("211_p0").is_none());
+        // Yuva 1 8000 Hz'e yazıldı; geri yükleme 500 Hz'e döndürür ve yuva 0'da bırakır.
+        assert_eq!(m.0.borrow().o0[1][9], apex_proto::rate_code(8000).unwrap());
+        restore_with(&m, &path, Duration::ZERO).unwrap();
+        assert_eq!(m.0.borrow().o0[1][9], apex_proto::rate_code(500).unwrap());
+        assert_eq!(m.0.borrow().active, 0);
+        // İkinci kayıt çağrısı var olanı değiştirmez.
+        record_slot_211(&path, 1, &rec1).unwrap();
     }
 
     #[test]
