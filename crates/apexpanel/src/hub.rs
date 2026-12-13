@@ -10,8 +10,10 @@ use crate::autostart;
 use crate::config::{Config, LoadOutcome};
 use crate::events::{AppEvent, DeviceCmd, DeviceStatus, EventSink, WM_APP_EVENT};
 use crate::icon::battery_icon;
+use crate::ipc::{PipeRequest, PipeResponse, StatusData, PIPE_NAME};
 use crate::logic::battery::BatteryAlerter;
 use crate::logic::profile_select::select;
+use crate::pipe;
 use crate::{foreground, osd, tray};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -22,13 +24,13 @@ use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW,
-    GetMessageW, IsWindow, GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterDeviceNotificationW, RegisterWindowMessageW, SetTimer,
-    SetWindowLongPtrW, TranslateMessage, UnregisterDeviceNotification, DBT_DEVICEARRIVAL,
-    DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE,
-    DEV_BROADCAST_DEVICEINTERFACE_W, GWLP_USERDATA, HICON, MSG, WM_APP, WM_DEVICECHANGE,
-    WM_CLOSE, WM_DESTROY, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, GetMessageW,
+    GetWindowLongPtrW, IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterDeviceNotificationW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
+    TranslateMessage, UnregisterDeviceNotification, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE,
+    DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_DEVICEINTERFACE_W,
+    GWLP_USERDATA, HICON, MSG, WM_APP, WM_CLOSE, WM_DESTROY, WM_DEVICECHANGE, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSW,
 };
 
 const ID_RESCAN: usize = 2;
@@ -37,6 +39,8 @@ const ID_TRAY_RETRY: usize = 3;
 const RESCAN_DELAY_MS: u32 = 300;
 const TRAY_RETRY_MS: u32 = 2000;
 const TRAY_RETRY_MAX: u32 = 30;
+/// Boru iş parçacığının hub/işçi cevabını bekleme süresi.
+const PIPE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// TaskbarCreated geldi: simgeyi yeniden ekle (duruma yalnızca ileti döngüsünde dokunulur).
 const WM_APP_READD: u32 = WM_APP + 3;
 
@@ -193,6 +197,11 @@ impl Hub {
         if self.active_profile.as_deref() == Some(name.as_str()) {
             return;
         }
+        self.apply_profile(name);
+    }
+
+    /// Profili işçiye iletir ve etkin profil yapar (yuva hesabı dahil).
+    fn apply_profile(&mut self, name: String) {
         // Varsayılan profil cihazın 0. yuvasında, öteki hepsi 1. yuvada durur.
         let slot = u8::from(name != self.cfg.default_profile);
         if let (Some(tx), Some(p)) = (&self.device_tx, self.cfg.profile(&name)) {
@@ -239,10 +248,11 @@ impl Hub {
                 self.refresh_tray();
             }
             AppEvent::DpiStage(i) => {
-                let dpi = self
-                    .device
-                    .as_ref()
-                    .and_then(|d| d.dpi_stages.get(i as usize).map(|&v| (v, d.dpi_stages.len())));
+                let dpi = self.device.as_ref().and_then(|d| {
+                    d.dpi_stages
+                        .get(i as usize)
+                        .map(|&v| (v, d.dpi_stages.len()))
+                });
                 if let Some((dpi, n)) = dpi {
                     osd::show(&format!("{dpi} DPI"), Some((i, n as u8)), &self.cfg.osd);
                 }
@@ -280,9 +290,88 @@ impl Hub {
                 }
             }
             AppEvent::Error(msg) => tray::notify(self.hwnd, "ApexPanel", &msg),
-            // Boru istekleri Görev 6'da işlenecek.
-            AppEvent::Pipe(..) => {}
+            AppEvent::Pipe(req, reply) => self.on_pipe(req, reply),
         }
+    }
+
+    fn status_data(&self) -> StatusData {
+        let d = self.device.clone().unwrap_or_default();
+        StatusData {
+            connected: d.connected,
+            mouse_awake: d.mouse_awake,
+            battery: self.battery,
+            active_profile: self.profile_label(),
+            pinned: self.cfg.pinned_profile.clone(),
+            driver_conflict: self.driver_conflict,
+            dpi_stages: d.dpi_stages,
+            active_stage: d.active_stage,
+            config_broken: self.config_broken,
+        }
+    }
+
+    /// Boru isteğini karşılar. Aygıt G/Ç'si gerektirenler cevap kanalıyla işçiye devredilir
+    /// (hub beklemez); gerisi hemen cevaplanır.
+    fn on_pipe(&mut self, req: PipeRequest, reply: Sender<PipeResponse>) {
+        let resp = match req {
+            PipeRequest::Status => PipeResponse::from_data(Ok(self.status_data())),
+            PipeRequest::GetConfig => PipeResponse::from_data(Ok(&self.cfg)),
+            PipeRequest::SetConfig { config } => self.set_config(*config),
+            PipeRequest::ApplyProfile { name } => {
+                if self.cfg.profile(&name).is_none() {
+                    PipeResponse::err(format!("Profil bulunamadı: {name}"))
+                } else {
+                    self.apply_profile(name);
+                    PipeResponse::ok_empty()
+                }
+            }
+            PipeRequest::Pin { name } => match name {
+                Some(n) if self.cfg.profile(&n).is_none() => {
+                    PipeResponse::err(format!("Profil bulunamadı: {n}"))
+                }
+                name => {
+                    self.cfg.pinned_profile = name;
+                    self.save_config();
+                    self.evaluate_foreground();
+                    PipeResponse::ok_empty()
+                }
+            },
+            PipeRequest::ReadMouse | PipeRequest::RestoreBackup => {
+                let cmd = if req == PipeRequest::ReadMouse {
+                    DeviceCmd::ReadSettings(reply.clone())
+                } else {
+                    DeviceCmd::RestoreBackup(reply.clone())
+                };
+                match &self.device_tx {
+                    Some(tx) if tx.send(cmd).is_ok() => return,
+                    _ => {
+                        self.device_tx = None;
+                        PipeResponse::err("Aygıt işçisi çalışmıyor")
+                    }
+                }
+            }
+        };
+        let _ = reply.send(resp);
+    }
+
+    /// Arayüzden gelen ayarı doğrular, kaydeder (bozuk dosya bilerek ezilir), açılışta başlatmayı
+    /// eşitler ve etkin ayarları yeniden uygular.
+    fn set_config(&mut self, mut new: Config) -> PipeResponse {
+        let mut warnings = new.sanitize();
+        if let Err(e) = new.save(&self.cfg_path) {
+            return PipeResponse::err(format!("Ayarlar kaydedilemedi: {e}"));
+        }
+        if !self.exe.as_os_str().is_empty() {
+            if let Err(e) = autostart::set(new.autostart, &self.exe) {
+                warnings.push(format!("Açılışta başlatma ayarlanamadı: {e}"));
+            }
+        }
+        self.alerter = BatteryAlerter::new(&new.battery.thresholds);
+        self.cfg = new;
+        self.config_broken = false;
+        self.active_profile = None;
+        self.evaluate_foreground();
+        self.refresh_tray();
+        PipeResponse::ok(serde_json::json!({ "config": &self.cfg, "warnings": warnings }))
     }
 
     fn on_menu(&mut self, choice: tray::MenuChoice) {
@@ -513,7 +602,7 @@ pub fn run(
     }
 
     let (tx, rx) = mpsc::channel();
-    let (config_broken, pending_notice) = match &outcome {
+    let (config_broken, mut pending_notice) = match &outcome {
         LoadOutcome::Missing => (false, None),
         LoadOutcome::Broken(_) => (
             true,
@@ -529,6 +618,25 @@ pub fn run(
                 text.push_str(&format!(" (+{} düzeltme daha)", w.len() - 1));
             }
             (false, Some(("Ayar dosyası düzeltildi".to_string(), text)))
+        }
+    };
+
+    let sink = EventSink::new(tx, hwnd as isize);
+    let pipe_sink = sink.clone();
+    let mut pipe_server = match pipe::spawn(PIPE_NAME, move |req| {
+        let (rtx, rrx) = mpsc::channel();
+        pipe_sink.send(AppEvent::Pipe(req, rtx));
+        rrx.recv_timeout(PIPE_TIMEOUT)
+            .unwrap_or_else(|_| PipeResponse::err("zaman aşımı"))
+    }) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            // Ad meşgulse (başka bir örnek) program çalışmaya devam eder; yalnızca arayüz bağlanamaz.
+            pending_notice = pending_notice.or(Some((
+                "Arayüz borusu açılamadı".to_string(),
+                format!("Ayar penceresi bağlanamayabilir: {e}"),
+            )));
+            None
         }
     };
 
@@ -555,7 +663,7 @@ pub fn run(
 
     // Başlangıç çağrıları pencereye durum bağlanmadan önce yapılır: bu sırada (Shell_NotifyIconW
     // vb.) gelebilecek gönderilmiş iletiler duruma ulaşamaz.
-    state.device_tx = start_worker(EventSink::new(tx, hwnd as isize));
+    state.device_tx = start_worker(sink);
     state.try_add_tray();
     state.evaluate_foreground();
 
@@ -616,6 +724,11 @@ pub fn run(
     // SAFETY: simge hub'a aittir ve tepsiden kaldırıldı.
     unsafe {
         DestroyIcon(h.icon);
+    }
+    // Olay alıcısı düşünce bekleyen boru istekleri hemen hata alır; sonra sunucu durdurulur.
+    drop(h);
+    if let Some(s) = pipe_server.as_mut() {
+        s.stop();
     }
     osd::destroy();
     // SAFETY: pencere dışarıdan zaten yok edilmiş olabilir (WM_CLOSE/WM_DESTROY).

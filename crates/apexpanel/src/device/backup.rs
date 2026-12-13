@@ -93,13 +93,12 @@ pub fn ensure_in(
         slots.push(o.profile);
     }
     for slot in slots {
-        let (r, _) = mouse::read_212(l, slot)
-            .map_err(|e| match e {
-                MouseError::Failed(m) => {
-                    MouseError::Failed(format!("212 (yuva {slot}), yedek alınamadı: {m}"))
-                }
-                other => other,
-            })?;
+        let (r, _) = mouse::read_212(l, slot).map_err(|e| match e {
+            MouseError::Failed(m) => {
+                MouseError::Failed(format!("212 (yuva {slot}), yedek alınamadı: {m}"))
+            }
+            other => other,
+        })?;
         put(&format!("212_p{slot}"), hex(&r));
     }
     // İsteğe bağlı okumalar: cihaz G/Ç'si koparsa ya da fare uyursa yedek tamamlanmaz; yalnızca
@@ -242,7 +241,8 @@ mod tests {
     struct Tmp(PathBuf);
     impl Tmp {
         fn new(tag: &str) -> Tmp {
-            let p = std::env::temp_dir().join(format!("apexpanel-bkp-{tag}-{}", std::process::id()));
+            let p =
+                std::env::temp_dir().join(format!("apexpanel-bkp-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(&p).unwrap();
             Tmp(p)
@@ -273,7 +273,10 @@ mod tests {
         let missing = Some(t.0.join("yok.json").to_string_lossy().into_owned());
         let path = ensure_in(&m, &missing, &t.0).unwrap().unwrap();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with("backup-") && name.ends_with(".json"), "{name}");
+        assert!(
+            name.starts_with("backup-") && name.ends_with(".json"),
+            "{name}"
+        );
         assert_eq!(name.len(), "backup-YYYYMMDD-HHMMSS.json".len());
         let doc: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -356,7 +359,12 @@ mod tests {
         assert_eq!(m.0.borrow().active, 3);
         let (p, _, _) = mouse::read_profile(&m).unwrap();
         assert_eq!(
-            (p.report_rate_hz, p.debounce_ms, p.dpi_stages, p.active_stage),
+            (
+                p.report_rate_hz,
+                p.debounce_ms,
+                p.dpi_stages,
+                p.active_stage
+            ),
             (2000, 6, vec![700, 900], 1)
         );
     }
@@ -374,7 +382,10 @@ mod tests {
         std::fs::write(&bad, doc.to_string()).unwrap();
         let before = m.calls();
         let e = restore_with(&m, &bad, Duration::ZERO).unwrap_err();
-        assert!(matches!(&e, MouseError::Failed(s) if s.contains("212_p1")), "{e}");
+        assert!(
+            matches!(&e, MouseError::Failed(s) if s.contains("212_p1")),
+            "{e}"
+        );
         // 212_p0 kaydı yanlış yuvadan ([1] = 1).
         let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
         let mut raw = parse_hex(doc["fare"]["212_p0"].as_str().unwrap()).unwrap();

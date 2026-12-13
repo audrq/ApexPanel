@@ -11,19 +11,18 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, W
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC,
     DeleteObject, DrawTextW, Ellipse, GdiFlush, GetMonitorInfoW, GetTextExtentPoint32W,
-    MonitorFromWindow, RoundRect, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BI_RGB, DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE,
-    FF_DONTCARE, FW_BOLD, FW_NORMAL, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
-    PS_NULL, TRANSPARENT,
+    MonitorFromWindow, RoundRect, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
+    ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+    DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, FF_DONTCARE, FW_BOLD, FW_NORMAL, HDC, HFONT,
+    MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PS_NULL, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetForegroundWindow, KillTimer, RegisterClassW, SetTimer,
-    SetWindowPos, ShowWindow, UpdateLayeredWindow,
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    SetWindowPos, ShowWindow, UpdateLayeredWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_HIDE: usize = 1;
@@ -175,7 +174,10 @@ pub fn show(text: &str, dots: Option<(u8, u8)>, cfg: &OsdCfg) {
     let work_w = work.right - work.left;
     let work_h = work.bottom - work.top;
 
-    let lines: Vec<Vec<u16>> = text.split('\n').map(|l| l.encode_utf16().collect()).collect();
+    let lines: Vec<Vec<u16>> = text
+        .split('\n')
+        .map(|l| l.encode_utf16().collect())
+        .collect();
     let pad = scaled(22, dpi);
     let gap = scaled(8, dpi);
     let dot_d = scaled(10, dpi);
@@ -206,7 +208,9 @@ pub fn show(text: &str, dots: Option<(u8, u8)>, cfg: &OsdCfg) {
             0
         };
         let content_w = sizes.iter().map(|s| s.cx).max().unwrap_or(0).max(dots_w);
-        let w = (content_w + 2 * pad).max(scaled(200, dpi)).min(work_w.max(1));
+        let w = (content_w + 2 * pad)
+            .max(scaled(200, dpi))
+            .min(work_w.max(1));
         let mut h = 2 * pad + sizes.iter().map(|s| s.cy).sum::<i32>();
         if n_dots > 0 {
             h += gap + dot_d;
@@ -270,7 +274,11 @@ pub fn show(text: &str, dots: Option<(u8, u8)>, cfg: &OsdCfg) {
             y += gap;
             let mut x = (w - dots_w) / 2;
             for i in 0..n as i32 {
-                let col = if i == active as i32 { DOT_ACTIVE } else { DOT_IDLE };
+                let col = if i == active as i32 {
+                    DOT_ACTIVE
+                } else {
+                    DOT_IDLE
+                };
                 let b = CreateSolidBrush(col);
                 let prev = SelectObject(hdc, b);
                 Ellipse(hdc, x, y, x + dot_d, y + dot_d);
@@ -314,7 +322,17 @@ pub fn show(text: &str, dots: Option<(u8, u8)>, cfg: &OsdCfg) {
             SourceConstantAlpha: 255,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
-        UpdateLayeredWindow(hwnd, null_mut(), &dst, &size, hdc, &src, 0, &blend, ULW_ALPHA);
+        UpdateLayeredWindow(
+            hwnd,
+            null_mut(),
+            &dst,
+            &size,
+            hdc,
+            &src,
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetWindowPos(
             hwnd,

@@ -7,8 +7,10 @@ mod events;
 mod foreground;
 mod hub;
 mod icon;
+mod ipc;
 mod logic;
 mod osd;
+mod pipe;
 mod tray;
 
 use std::ptr::null;

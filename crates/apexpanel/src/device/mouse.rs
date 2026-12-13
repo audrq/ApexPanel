@@ -8,9 +8,7 @@
 
 use crate::config::Profile;
 use apex_hid::{HidError, Transport};
-use apex_proto::cmd::{
-    MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1, RELAY_STATUS,
-};
+use apex_proto::cmd::{MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1, RELAY_STATUS};
 use apex_proto::{
     apply_checksum, decode_dpi, decode_options0, rate_code, set_options0, set_options1,
     set_profile, ChecksumAlgo, ChecksumPos, DpiStages, MouseOptions, Options0Change,
@@ -203,7 +201,9 @@ impl Want {
                 return Err(failed("DPI kademe sayısı 1..=8 olmalı"));
             }
             if s.iter().any(|&v| !(50..=42000).contains(&v) || v % 50 != 0) {
-                return Err(failed("DPI değeri 50..=42000 aralığında ve 50'nin katı olmalı"));
+                return Err(failed(
+                    "DPI değeri 50..=42000 aralığında ve 50'nin katı olmalı",
+                ));
             }
             if self.active_stage.is_some_and(|a| usize::from(a) >= s.len()) {
                 return Err(failed("etkin kademe, kademe sayısından küçük olmalı"));
@@ -594,10 +594,7 @@ mod tests {
         let mut p = profile();
         p.dpi_stages = vec![400, 800, 1600, 3200];
         p.active_stage = 2;
-        assert_eq!(
-            apply0(&m, &p, 0),
-            Ok(ApplyOutcome::Written { packets: 1 })
-        );
+        assert_eq!(apply0(&m, &p, 0), Ok(ApplyOutcome::Written { packets: 1 }));
         assert_eq!(m.sets(), vec![84]);
         let (back, _, _) = read_profile(&m).unwrap();
         assert_eq!(back.dpi_stages, vec![400, 800, 1600, 3200]);
@@ -611,10 +608,7 @@ mod tests {
         p.report_rate_hz = 4000;
         p.debounce_ms = 8;
         p.angle_snap = true;
-        assert_eq!(
-            apply0(&m, &p, 0),
-            Ok(ApplyOutcome::Written { packets: 1 })
-        );
+        assert_eq!(apply0(&m, &p, 0), Ok(ApplyOutcome::Written { packets: 1 }));
         assert_eq!(m.sets(), vec![83]);
         let (back, _, _) = read_profile(&m).unwrap();
         assert_eq!(
@@ -753,7 +747,10 @@ mod tests {
             }
         }
         let e = read_212(&Shifted(m), 1).unwrap_err();
-        assert!(matches!(&e, MouseError::Failed(s) if s.contains("yanlış yuva")), "{e}");
+        assert!(
+            matches!(&e, MouseError::Failed(s) if s.contains("yanlış yuva")),
+            "{e}"
+        );
     }
 
     #[test]

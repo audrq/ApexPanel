@@ -258,11 +258,13 @@ impl Worker {
             }
             DeviceCmd::ReadSettings(reply) => {
                 let r = self.read_settings();
-                let _ = reply.send(r);
+                let _ = reply.send(crate::ipc::PipeResponse::from_data(r));
             }
             DeviceCmd::RestoreBackup(reply) => {
-                let r = self.restore_backup();
-                let _ = reply.send(r);
+                let r = self
+                    .restore_backup()
+                    .map(|()| crate::ipc::PipeResponse::ok_empty());
+                let _ = reply.send(r.unwrap_or_else(crate::ipc::PipeResponse::err));
             }
             DeviceCmd::Rescan => {
                 self.check_driver();
@@ -405,7 +407,9 @@ impl Worker {
             Ok(devs) if devs.iter().any(|d| d.path == cur.path) => {
                 let dead = matches!(
                     self.link.as_deref().and_then(|l| l.relay_status()),
-                    Some(Err(HidError::Timeout | HidError::Hid(_) | HidError::NotFound))
+                    Some(Err(HidError::Timeout
+                        | HidError::Hid(_)
+                        | HidError::NotFound))
                 );
                 if dead {
                     self.release();
@@ -677,7 +681,10 @@ impl Worker {
 
     fn restore_backup(&mut self) -> Result<(), String> {
         if !self.write_allowed() {
-            return Err(self.usable().err().unwrap_or_else(|| "Stand bağlı değil".into()));
+            return Err(self
+                .usable()
+                .err()
+                .unwrap_or_else(|| "Stand bağlı değil".into()));
         }
         let path = self
             .backup_path
@@ -726,7 +733,8 @@ mod tests {
     struct Tmp(PathBuf);
     impl Tmp {
         fn new(tag: &str) -> Tmp {
-            let p = std::env::temp_dir().join(format!("apexpanel-dev-{tag}-{}", std::process::id()));
+            let p =
+                std::env::temp_dir().join(format!("apexpanel-dev-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(&p).unwrap();
             Tmp(p)
@@ -760,7 +768,10 @@ mod tests {
         assert_eq!(m.calls(), 1);
         assert!(m.sets().is_empty());
         assert!(!gate.awake && gate.pending.is_some());
-        assert!(std::fs::read_dir(&t.0).unwrap().next().is_none(), "yedek ertelendi");
+        assert!(
+            std::fs::read_dir(&t.0).unwrap().next().is_none(),
+            "yedek ertelendi"
+        );
 
         // Uyanık görünene dek kapı kapalı: aygıta dokunulmaz.
         assert_eq!(run_pending(&mut gate, &m, &mut backup, &t.0), Step::Idle);
@@ -843,7 +854,9 @@ mod tests {
         run_pending(&mut gate, &m, &mut backup, &t.0);
         // Yedek için 208/209/128/143 gibi okumalar tekrarlanmadı.
         let log = m.0.borrow().log.clone();
-        assert!(log[reads..].iter().all(|(c, _)| ![208, 209, 128, 143].contains(c)));
+        assert!(log[reads..]
+            .iter()
+            .all(|(c, _)| ![208, 209, 128, 143].contains(c)));
     }
 
     #[test]

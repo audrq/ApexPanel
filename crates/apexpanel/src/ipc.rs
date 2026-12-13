@@ -1,0 +1,128 @@
+//! Boru protokolünün mesaj türleri (Faz 3 ayar penceresi bu biçime yazar). Her ileti tek
+//! satır UTF-8 JSON + `\n`; alan adları `config.toml` gibi kebab-case, komutlar snake_case.
+
+use crate::config::Config;
+use serde::{Deserialize, Serialize};
+
+/// Boru adı; tek örnek, sırayla bir istemci.
+pub const PIPE_NAME: &str = r"\\.\pipe\ApexPanel";
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum PipeRequest {
+    Status,
+    GetConfig,
+    SetConfig { config: Box<Config> },
+    ApplyProfile { name: String },
+    Pin { name: Option<String> },
+    ReadMouse,
+    RestoreBackup,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PipeResponse {
+    pub ok: bool,
+    pub data: Option<serde_json::Value>,
+    pub error: Option<String>,
+}
+
+impl PipeResponse {
+    pub fn ok(data: serde_json::Value) -> Self {
+        Self {
+            ok: true,
+            data: Some(data),
+            error: None,
+        }
+    }
+
+    pub fn ok_empty() -> Self {
+        Self {
+            ok: true,
+            data: None,
+            error: None,
+        }
+    }
+
+    pub fn err(msg: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            data: None,
+            error: Some(msg.into()),
+        }
+    }
+
+    /// Veri taşıyan sonucu cevaba çevirir.
+    pub fn from_data<T: Serialize>(r: Result<T, String>) -> Self {
+        match r {
+            Ok(v) => match serde_json::to_value(v) {
+                Ok(v) => Self::ok(v),
+                Err(e) => Self::err(e.to_string()),
+            },
+            Err(e) => Self::err(e),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct StatusData {
+    pub connected: bool,
+    pub mouse_awake: bool,
+    pub battery: Option<u8>,
+    pub active_profile: String,
+    pub pinned: Option<String>,
+    pub driver_conflict: bool,
+    pub dpi_stages: Vec<u32>,
+    pub active_stage: u8,
+    pub config_broken: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_json_shapes() {
+        let r: PipeRequest =
+            serde_json::from_str(r#"{"cmd":"apply_profile","name":"CS2"}"#).unwrap();
+        assert_eq!(r, PipeRequest::ApplyProfile { name: "CS2".into() });
+        assert_eq!(
+            serde_json::to_string(&PipeRequest::ApplyProfile { name: "CS2".into() }).unwrap(),
+            r#"{"cmd":"apply_profile","name":"CS2"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<PipeRequest>(r#"{"cmd":"status"}"#).unwrap(),
+            PipeRequest::Status
+        );
+        assert_eq!(
+            serde_json::from_str::<PipeRequest>(r#"{"cmd":"pin","name":null}"#).unwrap(),
+            PipeRequest::Pin { name: None }
+        );
+        assert_eq!(
+            serde_json::from_str::<PipeRequest>(r#"{"cmd":"read_mouse"}"#).unwrap(),
+            PipeRequest::ReadMouse
+        );
+        assert_eq!(
+            serde_json::from_str::<PipeRequest>(r#"{"cmd":"restore_backup"}"#).unwrap(),
+            PipeRequest::RestoreBackup
+        );
+        let set = serde_json::to_string(&PipeRequest::SetConfig {
+            config: Box::default(),
+        })
+        .unwrap();
+        assert!(
+            set.starts_with(r#"{"cmd":"set_config","config":{"#),
+            "{set}"
+        );
+        assert!(matches!(
+            serde_json::from_str::<PipeRequest>(&set).unwrap(),
+            PipeRequest::SetConfig { .. }
+        ));
+        assert!(serde_json::from_str::<PipeRequest>(r#"{"cmd":"yok"}"#).is_err());
+    }
+
+    #[test]
+    fn response_json_shape() {
+        let s = serde_json::to_string(&PipeResponse::err("x")).unwrap();
+        assert_eq!(s, r#"{"ok":false,"data":null,"error":"x"}"#);
+    }
+}

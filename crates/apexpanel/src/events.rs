@@ -3,17 +3,13 @@
 #![allow(dead_code)]
 
 use crate::config::Profile;
+use crate::ipc::{PipeRequest, PipeResponse};
 use std::sync::mpsc;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 /// Hub penceresine "kuyrukta olay var" haberi.
 pub const WM_APP_EVENT: u32 = WM_APP + 1;
-
-/// Görev 6'da tanımlanacak; şimdilik yer tutucu.
-pub enum PipeRequest {}
-/// Görev 6'da tanımlanacak; şimdilik yer tutucu.
-pub enum PipeResponse {}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeviceStatus {
@@ -40,9 +36,14 @@ pub enum AppEvent {
 
 pub enum DeviceCmd {
     /// Profili `slot` yuvasına uygula (varsayılan profil 0, öteki hepsi 1).
-    ApplyProfile { profile: Profile, slot: u8 },
-    ReadSettings(mpsc::Sender<Result<Profile, String>>),
-    RestoreBackup(mpsc::Sender<Result<(), String>>),
+    ApplyProfile {
+        profile: Profile,
+        slot: u8,
+    },
+    /// Farenin ayarlarını okur; cevap (profil JSON'u ya da hata) doğrudan boru iş parçacığına gider.
+    ReadSettings(mpsc::Sender<PipeResponse>),
+    /// Yedeği geri yükler; cevap doğrudan boru iş parçacığına gider.
+    RestoreBackup(mpsc::Sender<PipeResponse>),
     Rescan,
     Shutdown,
 }
