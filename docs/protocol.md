@@ -51,6 +51,8 @@ Yankılı cevaplarda `[0..8]` isteğin başlığının yankısıdır: `[7]` iste
 | 143 GET_INFOR | `8F DB 06 00 00 05 00 70` | Doğrulandı (2026-12-13) |
 | 212 OPTIONPARAM1 (istekte `[1]` = profil) | `[1]` profil, `[2]` etkin DPI kademesi (0 tabanlı), `[3]` kademe üst sınırı (8), `[8..24]` 8 DPI u16 LE (400, 800, 1200, 1600, 2400, 3200, 0, 0), `[24..40]` ikinci 8'li (büyük olasılıkla Y), `[40..64]` kademe renkleri (RGB). Profil 1 de cevap verdi (dahili yuva) | Doğrulandı (2026-12-13); ikinci 8'linin Y olması doğrulanmadı |
 | 211 OPTIONPARAM0 | `[8]` profil, `[9]` tarama hızı (0x82 = 4000 Hz; 1=1000, 2=500, 4=250, 8=125, 0x81=8000, 0x84=2000), `[10]` debounce 4 ms, `[12..14]` bayraklar (0x0004 smooth), `[50]`/`[51]` x/y hassasiyet 0x64, `[52]` kaldırma 0, `[53]` açı yakalama 1 | Doğrulandı (2026-12-13); ışık `[24..32]` ve uyku `[40..48]` alt alanları çözülmedi |
+
+İkinci kayıtta orijinal program 211 ve 212 isteklerini bizimkiyle bayt bayt aynı gönderdi (`D3 …2C`, `D4 00 …2B`) ve aynı cevapları aldı; röle akışı ve bu iki çözücü orijinalle doğrulandı (2026-12-13).
 | 208 KEYMATRIX | Komut yankısı YOK: veri bayt 0'dan başlar; 4 baytlık girişler (`01 00 F0 00`, `01 00 F1 00`, …). Geçerlilik yankıyla denetlenemez | Doğrulandı (2026-12-13) |
 | 209 FNMATRIX | Yankısız; cevap `FF FF …` (Fn katmanı boş görünüyor) | Doğrulandı (2026-12-13) |
 | 130, 131 | Tamamı sıfır (pil için fareye sorulmaz) | Doğrulandı (2026-12-13) |
@@ -68,7 +70,7 @@ MOUSE_SET/GET_OPTIONPARAM0=83/211, MOUSE_SET/GET_OPTIONPARAM1=84/212, SET_DOWNCO
 SET/GET_CONTROLRECOIL=96/224, BIGCMDDELAY=500 ms. Başka ailelerde: SETTFTFLASHDATA=50, GETTFTFLASHDATA=178.
 
 ## Pil
-Pil yüzdesi alıcının F7 cevabında `[2]` baytında (gözlenen 0x57-0x5B = 87-91, yavaşça değişiyor); orijinal program pili bu yolla okuyor. Kullanıcı teyidi bekliyor: gerçek pil yüzdesiyle karşılaştırılmadı. Durum (şarj/dolu) baytı bilinmiyor.
+Pil yüzdesi alıcının F7 cevabında `[2]` baytında (gözlenen 0x57-0x5B = 87-91, yavaşça değişiyor); orijinal program pili bu yolla okuyor. Kullanıcı teyidi (2026-12-13, ikinci kayıt): orijinal program pili yüzde değil çubuk olarak gösteriyor; kullanıcı ~%75–90 okudu, aynı anda F7[2] = 0x56 = 86 → tutarlı. Fare kapalıyken davranışı doğrulanmadı (Faz 2). Durum (şarj/dolu) baytı bilinmiyor.
 JS'teki GET_BATTERY (130/131; `[1]` yüzde, `[2]` durum, `[3]` batteryLp) bu farede kullanılmıyor (fare boş cevap veriyor); JS'ten, doğrulanmadı.
 
 ## DPI bildirimi
