@@ -9,7 +9,7 @@ Her faz kendi sohbetinde yürür (`Faz N: <ad>`). Her fazın planı `docs/superp
 | 2 | Arka plan parçası | Ayar yazma, tepsi simgesi, pil uyarısı, DPI göstergesi, oyuna göre profil, Windows açılışı, orijinal program algılama | Tamamlandı (2026-12-13) |
 | 3 | Ayar penceresi | Slint arayüzü (`--ui`), boru ile arka plana bağlantı, DPI/tarama hızı/tuş/debounce/uyku/kaldırma mesafesi, profil ve oyun bağlama ekranları | Tamamlandı (2026-12-14) |
 | 4 | Stand ekranı | Ortak çizim crate'i, resim/GIF yükleme, canlı pano ve sürükle-bırak düzenleyici, önizleme, saat eşitleme | Tamamlandı (2026-12-14); cihazda elle denendi |
-| 5 | Son rötuş ve ölçüm | RAM/CPU/boyut ölçümleri, tüm dal incelemesi, sürüm paketi | Bekliyor |
+| 5 | Son rötuş ve ölçüm | RAM/CPU/boyut ölçümleri, tüm dal incelemesi, sürüm paketi | Sürüyor |
 
 **Faz 1 sonucu:** Röle akışı çözüldü (orijinal programın trafiği Frida ile kaydedildi). Pil F7 durumunun `[2]` baytından okunuyor, DPI bildirimi MI_01 COL04'te var. Ayrıntılar [protocol.md](protocol.md). Faz 2 planı bu bulgulara göre yazılır.
 
@@ -24,6 +24,7 @@ Her faz kendi sohbetinde yürür (`Faz N: <ad>`). Her fazın planı `docs/superp
 **Faz 4 sonucu:** Pencereye "Ekran" sayfası eklendi: 128×128 tuvalde sürükle-bırak tasarım (pil yüzdesi/çubuğu, DPI, profil, tarih, metin, resim; arka plan rengi ya da kırpılabilir resim), 5 katmana gönderme, deneysel GIF, standdaki son görüntüler, saat eşitleme, isteğe bağlı otomatik pano. Yeni `apex-screen` crate'i pencere ile arka planın ortak çizicisi; `apex_proto::screen` paketleri kurar. Ekran içeriği flash'a yazıldığı için panoda saat parçacığı yok, otomatik güncelleme varsayılan kapalı (en az 30 dk, günde 24), 50 yazmadan sonra onay istenir. Ölçüm (release, 2026-12-14): arka plan boşta 1,6 MB özel çalışma kümesi, 60 sn'de 78 ms CPU; pencere 5,2 MB (Ekran sayfasında 26–29 MB özel, 41–49 MB çalışma kümesi); exe 9,9 MB (sınır 10 MB'a yakın). Plan: [2026-12-14-faz4-stand-ekrani.md](superpowers/plans/2026-12-14-faz4-stand-ekrani.md).
 - Elle denemeler (2026-12-14, cihazda) geçti: saat, tek resim, fiş çekip takma, kopma, otomatik pano, dosya seçme/sürükleme, GIF. Standın tuşu GIF, resim ve saat ekranları arasında geçiyor.
 - Elle denemede bulunan: ekran paketleri 1 ms arayla kayboluyor (görüntü parçalanıyor); paket arası 3 ms'ye çekildi (en küçük düzgün 2 ms). GIF yüklemesi 10 ms'de 315 sn sürüyordu; 3 ms ile süre kullanıcıca doğrulanacak.
+- 2026-12-14 elle deneme: saat, tek resim, fiş, kopma, otomatik pano ve dosyalar geçti; ekran paketleri arası 3 ms (screen-tune: en küçük düzgün 2 ms); GIF 315 sn'den ~2 dk'ya indi ve düzgün oynuyor. Faz 4'ün elle denemeleri tamam.
 - Açık: katman 1-5'in standda ne yaptığı bilinmiyor (tuş sırasında tek resim ekranı var).
 
 Faz 2'den 4'e kadar olan fazların ayrıntılı planları, Faz 1'de doğrulanan protokole göre yazılır.
