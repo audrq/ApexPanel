@@ -1959,6 +1959,9 @@ pub struct ScreenTestArgs {
     /// Veri paketleri arasındaki bekleme (ms). Alıcı hızlı gelen paketi kaçırıyorsa artırın.
     #[arg(long, default_value_t = CHUNK_GAP_MS, value_parser = clap::value_parser!(u64).range(1..=100))]
     pub bekle: u64,
+    /// Her veri paketinden sonra cihazdan cevap oku (akış denetimi sınaması).
+    #[arg(long)]
+    pub oku: bool,
     #[command(flatten)]
     pub flag: WriteFlag,
 }
@@ -2083,13 +2086,35 @@ fn cmd_screen_test(a: &ScreenTestArgs) -> Result<(), ProbeError> {
         ));
     }
     sleep(Duration::from_millis(100));
-    // 37: paketler 1 ms arayla; orijinal sürücü her 64 pakette yeniden denetlenir.
+    // 37: paketler `bekle` ms arayla; orijinal sürücü her 64 pakette yeniden denetlenir.
+    let basla = std::time::Instant::now();
+    // `--oku`: görülen farklı cevap başlangıçları ve sayıları.
+    let mut cevaplar: std::collections::BTreeMap<[u8; 8], usize> = Default::default();
     for (i, p) in packets.iter().enumerate() {
         if i % 64 == 0 {
             refuse_if_driver_running()?;
         }
         sleep(Duration::from_millis(a.bekle));
-        t.send_only(p, SafetyMode::Write)?;
+        if a.oku {
+            let r = t.exchange(p, SafetyMode::Write, Duration::ZERO)?;
+            let mut bas = [0u8; 8];
+            bas.copy_from_slice(&r[..8]);
+            *cevaplar.entry(bas).or_default() += 1;
+        } else {
+            t.send_only(p, SafetyMode::Write)?;
+        }
+    }
+    let sure = basla.elapsed();
+    println!(
+        "veri süresi {:.2} sn, paket başına {:.2} ms",
+        sure.as_secs_f64(),
+        sure.as_secs_f64() * 1000.0 / packets.len() as f64
+    );
+    for (bas, adet) in cevaplar.iter().take(8) {
+        println!("cevap {bas:02X?}: {adet} kez");
+    }
+    if cevaplar.len() > 8 {
+        println!("... toplam {} farklı cevap", cevaplar.len());
     }
     sleep(Duration::from_millis(500));
     println!(
