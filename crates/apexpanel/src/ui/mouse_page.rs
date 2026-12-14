@@ -136,10 +136,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             }) {
                 Ok(m) => {
                     if change_named(sh, &target, |p| fill_from_mouse(p, m)) {
-                        sh.info(
-                            "Fare ayarları okundu; kaydetmek için \"Kaydet ve uygula\".",
-                            false,
-                        );
+                        sh.info("Fare ayarları okundu.", false);
                     } else {
                         sh.info(
                             format!("Okunan ayarlar uygulanmadı: \"{target}\" profili artık yok."),

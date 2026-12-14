@@ -21,6 +21,7 @@ use crate::logic::screen_policy::ClockCtl;
 use crate::pipe;
 use crate::screen_store::{self, Now, Outcome, ScreenCtl};
 use crate::{foreground, osd, tray};
+use apex_hid::guard::{self, KillError};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -43,6 +44,12 @@ const ID_RESCAN: usize = 2;
 const ID_TRAY_RETRY: usize = 3;
 /// Otomatik pano ve saat eşitleme turu.
 const ID_SCREEN: usize = 4;
+/// "Çıkış" sonrası ayar penceresinin kapanmasını bekleme turu.
+const ID_EXIT_WAIT: usize = 5;
+const EXIT_TICK_MS: u32 = 100;
+/// Pencere kapandıktan sonraki kaydın (`FLUSH_WAIT`) tamamı beklenir.
+const EXIT_WAIT: std::time::Duration =
+    crate::ui::FLUSH_WAIT.saturating_add(std::time::Duration::from_secs(1));
 const SCREEN_TICK_MS: u32 = 10_000;
 /// Aygıt değişikliği ileti sağanağını tek `Rescan`'a indirger.
 const RESCAN_DELAY_MS: u32 = 300;
@@ -81,7 +88,8 @@ fn pipe_timeout(req: &PipeRequest) -> std::time::Duration {
         | PipeRequest::ReadKeys
         | PipeRequest::ClockSync
         | PipeRequest::ScreenSend { .. }
-        | PipeRequest::ScreenSendGif { .. } => PIPE_TIMEOUT_DEVICE,
+        | PipeRequest::ScreenSendGif { .. }
+        | PipeRequest::ScreenErase => PIPE_TIMEOUT_DEVICE,
         _ => PIPE_TIMEOUT,
     }
 }
@@ -151,6 +159,10 @@ struct Hub {
     device: Option<DeviceStatus>,
     battery: Option<u8>,
     driver_conflict: bool,
+    /// Çakışma yalnızca açık kalmış `iot_driver` sürecinden.
+    driver_leftover: bool,
+    /// "Çıkış" seçildi: ayar penceresinin kapanması en geç bu ana dek beklenir.
+    exit_deadline: Option<std::time::Instant>,
     /// Son seçilen (uygulanması istenen) profil.
     active_profile: Option<String>,
     icon: HICON,
@@ -183,6 +195,7 @@ impl Hub {
         let connected = self.device.as_ref().map(|d| d.connected).unwrap_or(true);
         tray::tooltip(
             self.driver_conflict,
+            self.driver_leftover,
             connected,
             self.battery,
             &self.profile_label(),
@@ -435,6 +448,18 @@ impl Hub {
                 self.driver_conflict = c;
                 self.refresh_tray();
             }
+            AppEvent::DriverLeftover(l) => {
+                self.driver_leftover = l;
+                self.refresh_tray();
+                if l {
+                    tray::notify(
+                        self.hwnd,
+                        "ApexPanel",
+                        "Orijinal yazılımın arka plan süreci (iot_driver) açık kalmış; \
+                         Ayarlar penceresinden kapatabilirsiniz.",
+                    );
+                }
+            }
             AppEvent::BackupSaved(path) => {
                 self.cfg.backup_path = Some(path);
                 self.save_config();
@@ -465,6 +490,7 @@ impl Hub {
             active_profile: self.profile_label(),
             pinned: self.cfg.pinned_profile.clone(),
             driver_conflict: self.driver_conflict,
+            driver_leftover: self.driver_conflict && self.driver_leftover,
             dpi_stages: d.dpi_stages,
             active_stage: d.active_stage,
             config_broken: self.config_broken,
@@ -503,6 +529,19 @@ impl Hub {
                     self.evaluate_foreground();
                     PipeResponse::ok_empty()
                 }
+            },
+            PipeRequest::KillHelper => match guard::terminate_helpers() {
+                Ok(()) => {
+                    // İşçi sürücü denetimini beklemeden yineler ve yeniden bağlanır.
+                    self.send_cmd(DeviceCmd::Rescan);
+                    PipeResponse::ok_empty()
+                }
+                Err(KillError::UiRunning) => {
+                    PipeResponse::err("Orijinal yazılım çalışıyor; önce onu kapatın.")
+                }
+                Err(KillError::Failed) => PipeResponse::err(
+                    "Süreç kapatılamadı. Görev Yöneticisi'nden iot_driver sürecini sonlandırın.",
+                ),
             },
             PipeRequest::ScreenStatus => {
                 PipeResponse::from_data(Ok(self.screen.status(&self.cfg.screen, Now::read())))
@@ -543,6 +582,12 @@ impl Hub {
                         Now::read(),
                     )
                 });
+                self.dispatch(r)
+            }
+            PipeRequest::ScreenErase => {
+                let r = self
+                    .screen_ready()
+                    .and_then(|()| self.screen.start_erase(Now::read()));
                 self.dispatch(r)
             }
             PipeRequest::ClockSync => {
@@ -623,7 +668,7 @@ impl Hub {
 
     /// Ayar penceresini (`--ui`, ayrı süreç) açar; zaten çalışıyorsa ikincisini başlatmaz.
     fn open_settings(&mut self) {
-        if self.exe.as_os_str().is_empty() {
+        if self.exe.as_os_str().is_empty() || self.exit_deadline.is_some() {
             return;
         }
         if let Some(c) = self.settings_child.as_mut() {
@@ -677,11 +722,39 @@ impl Hub {
                 }
             }
             tray::MenuChoice::Exit => {
-                // SAFETY: yalnızca ileti döngüsüne WM_QUIT kuyruklar.
+                // Döngü hemen bırakılmaz: kapanan pencere bekleyen ayarını boruya yollayabilsin.
+                crate::winfront::close_windows(crate::ui::PENCERE_BASLIGI);
+                self.exit_deadline = Some(std::time::Instant::now() + EXIT_WAIT);
+                // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
                 unsafe {
-                    PostQuitMessage(0);
+                    SetTimer(self.hwnd, ID_EXIT_WAIT, EXIT_TICK_MS, None);
                 }
             }
+        }
+    }
+
+    /// Ayar penceresi kapandıysa (ya da süre dolduysa, çocuk süreç öldürülerek) döngüden çıkar.
+    fn exit_tick(&mut self) {
+        let Some(deadline) = self.exit_deadline else {
+            return;
+        };
+        let child_alive = self
+            .settings_child
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        // Pencere kapandıktan sonra da süreç bekleyen kaydı gönderir: kilit süreç bitene dek durur.
+        let open = child_alive
+            || crate::ui::running()
+            || crate::winfront::window_exists(crate::ui::PENCERE_BASLIGI);
+        if open && std::time::Instant::now() < deadline {
+            return;
+        }
+        if let Some(c) = self.settings_child.as_mut().filter(|_| child_alive) {
+            let _ = c.kill();
+        }
+        // SAFETY: yalnızca ileti döngüsüne WM_QUIT kuyruklar.
+        unsafe {
+            PostQuitMessage(0);
         }
     }
 }
@@ -766,6 +839,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         // Zamanlayıcılar ödünç alınamazsa kurulu kalır ve yeniden tetiklenir.
         WM_TIMER => {
             match wp {
+                ID_EXIT_WAIT => {
+                    with_hub(hwnd, Hub::exit_tick);
+                }
                 foreground::ID_SWITCH => {
                     with_hub(hwnd, |h| {
                         // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
@@ -937,6 +1013,8 @@ pub fn run(
         device: None,
         battery: None,
         driver_conflict: false,
+        driver_leftover: false,
+        exit_deadline: None,
         active_profile: None,
         icon: battery_icon(None, false),
         icon_key: (None, false),

@@ -28,8 +28,12 @@ pub fn pick_image(owner: Option<HWND>) -> Option<String> {
     )
 }
 
-pub fn pick_gif(owner: Option<HWND>) -> Option<String> {
-    pick(owner, "GIF (*.gif)\0*.gif\0\0", "GIF seç\0")
+pub fn pick_media(owner: Option<HWND>) -> Option<String> {
+    pick(
+        owner,
+        "Resim ve GIF (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0\0",
+        "Resim ya da GIF seç\0",
+    )
 }
 
 /// `filter` ve `title` sıfır sonlandırmalı (filtre çift sıfırlı) olmalı.

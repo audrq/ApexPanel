@@ -225,6 +225,8 @@ pub struct ScreenCtl {
     warning: Option<String>,
     /// Süren yüklemenin yuvası ve özeti.
     pending: Option<(usize, u64)>,
+    /// Süren iş ekran silme.
+    erasing: bool,
     /// Son bilinen değerler (fare uyurken korunur).
     battery: Option<u8>,
     dpi: Option<u32>,
@@ -244,6 +246,7 @@ impl ScreenCtl {
             error: None,
             warning: None,
             pending: None,
+            erasing: false,
             battery: None,
             dpi: None,
             profile: String::new(),
@@ -296,6 +299,7 @@ impl ScreenCtl {
         // Yarım kalan yükleme "son gönderilen" görünmesin.
         let _ = std::fs::remove_file(self.dir.join(slot_file(slot)));
         self.pending = Some((slot, hash));
+        self.erasing = false;
         self.busy = true;
         self.progress = 0;
         self.error = None;
@@ -327,6 +331,29 @@ impl ScreenCtl {
         }
         self.begin(slot, hash, false, now)?;
         Ok(true)
+    }
+
+    /// Ekran silmeyi başlatır: "son gönderilen" özetleri ve küçük resimler silmeden ÖNCE
+    /// unutulur (aynı resim yeniden gönderilebilsin). `last_unix` otomatik panonun hemen
+    /// ardından yazmasını önler.
+    pub fn start_erase(&mut self, now: Now) -> Result<Outcome, String> {
+        self.check_idle()?;
+        let mut log = self.log.clone();
+        log.hashes = Default::default();
+        log.last_unix = now.unix;
+        self.save_log(&log)
+            .map_err(|e| format!("Yazma sayacı kaydedilemedi, silinmedi: {e}"))?;
+        self.log = log;
+        for slot in 0..=GIF_SLOT {
+            let _ = std::fs::remove_file(self.dir.join(slot_file(slot)));
+        }
+        self.pending = None;
+        self.erasing = true;
+        self.busy = true;
+        self.progress = 0;
+        self.error = None;
+        self.rendered = None;
+        Ok(Outcome::Upload(ScreenJob::Erase, Vec::new()))
     }
 
     fn check_idle(&self) -> Result<(), String> {
@@ -503,6 +530,7 @@ impl ScreenCtl {
         ScreenStatus {
             busy: self.busy,
             progress: self.progress,
+            erasing: self.busy && self.erasing,
             error: self.error.clone(),
             warning: self.warning.clone(),
             writes_today,
@@ -717,6 +745,25 @@ mod tests {
             c.send_gif(&cfg, &path, Fit::Contain, false, false, now(0)),
             Ok(Outcome::Upload(ScreenJob::Gif { .. }, _))
         ));
+    }
+
+    #[test]
+    fn erase_forgets_last_sent_content() {
+        let t = Tmp::new("erase");
+        let cfg = cfg(WidgetKind::Text);
+        let mut c = ScreenCtl::new(t.0.clone(), now(0));
+        assert_eq!(send(&mut c, &cfg, false, 0), Ok(true));
+        assert!(c.start_erase(now(0)).is_err(), "yükleme sürerken silinmez");
+        c.finish(Ok(()), Some(vec![0; 128 * 128 * 3]));
+        assert_eq!(send(&mut c, &cfg, false, 100), Ok(false));
+        assert!(matches!(
+            c.start_erase(now(100)),
+            Ok(Outcome::Upload(ScreenJob::Erase, _))
+        ));
+        assert!(c.status(&cfg, now(100)).erasing);
+        assert!(c.status(&cfg, now(100)).layers.iter().all(Option::is_none));
+        c.finish(Ok(()), None);
+        assert_eq!(send(&mut c, &cfg, false, 200), Ok(true));
     }
 
     #[test]

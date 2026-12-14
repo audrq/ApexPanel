@@ -170,12 +170,6 @@ pub fn display_kind(code: [u8; 4], pending: bool) -> Kind {
     }
 }
 
-/// Bekleyen "Klavye" seçimi yalnızca kod hâlâ `[0;4]` iken sürer; başka bir kod gelince (tuş
-/// yakalandı, başka tür seçildi, geri alındı) biter.
-pub fn pending_stays(code: [u8; 4]) -> bool {
-    kind_of(code) == Kind::Disabled
-}
-
 /// Kodun türünün alt listesindeki sırası; alt listesi olmayan türlerde 0.
 pub fn sub_index(code: [u8; 4]) -> i32 {
     items(kind_of(code))
@@ -572,12 +566,9 @@ mod tests {
         // Tuşsuz "Klavye" seçimi devre dışı koddur ama Klavye görünür.
         assert_eq!(display_kind([0; 4], true), Kind::Keyboard);
         assert_eq!(display_kind([0; 4], false), Kind::Disabled);
-        assert!(pending_stays([0; 4]));
-        // Kod değişince (ya da geri alınınca) bekleme biter; gerçek koda göre tür görünür.
-        assert!(!pending_stays(LEFT_CLICK));
-        assert!(!pending_stays(key_code(224, 0, 0)));
+        // Kod doluysa gerçek koda göre tür görünür.
         assert_eq!(display_kind(LEFT_CLICK, true), Kind::Mouse);
-        // Değiştirici "Yok"a dönünce kod yine [0;4]: satır bekleyen Klavye olarak kalmalı.
+        // Değiştirici "Yok"a dönünce kod [0;4] olur: satır bekleyen Klavye olarak kalmalı.
         assert_eq!(key_code(0, 0, 0), [0; 4]);
     }
 }

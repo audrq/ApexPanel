@@ -28,6 +28,8 @@ pub enum ScreenJob {
     Layer { layer: u8, rgb: Vec<u8> },
     /// GIF dosyasını işçi okur.
     Gif { path: String, fit: Fit },
+    /// Ekran belleğinin tümünü sil (~55 sn).
+    Erase,
 }
 
 pub enum ScreenEvent {
@@ -47,6 +49,8 @@ pub enum AppEvent {
     DpiStage(u8),
     ProfileApplied(String),
     DriverConflict(bool),
+    /// Çakışma yalnızca açık kalmış `iot_driver` sürecinden mi (orijinal arayüz kapalı)?
+    DriverLeftover(bool),
     /// İlk yazmadan önce alınan yedeğin yolu; hub config'e kaydeder.
     BackupSaved(String),
     /// İlk çalıştırmada farenin o anki ayarları; hub varsayılan profil olarak kaydeder

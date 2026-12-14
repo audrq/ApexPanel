@@ -43,6 +43,9 @@ const LISTENER_HEALTHY: Duration = Duration::from_secs(10);
 /// Bekleme alt sınırı (zamanlayıcılar geçmişteyse dönmeyi önler).
 const MIN_WAIT: Duration = Duration::from_millis(10);
 
+/// Ekran silmenin aygıtta sürdüğü süre (sn).
+const ERASE_SECONDS: u32 = 55;
+
 /// Çıkış istendi: yeni yazma başlamaz; sürmekte olan uygulama tamamlanır.
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
@@ -212,6 +215,8 @@ fn job_frames(job: ScreenJob) -> Result<(u8, Vec<Frame>), UploadError> {
                 .collect();
             Ok((0, frames))
         }
+        // `erase_job`a gider, buraya gelmez.
+        ScreenJob::Erase => Err(UploadError::Invalid("Silmede kare yok".into())),
     }
 }
 
@@ -261,6 +266,8 @@ struct Worker {
     status: DeviceStatus,
     last_error: Option<String>,
     next_driver: Instant,
+    /// Son bildirilen "yalnızca iot_driver açık" durumu.
+    leftover: bool,
     next_scan: Instant,
     next_battery: Instant,
     next_listener: Instant,
@@ -291,6 +298,7 @@ pub fn spawn(sink: EventSink, init: WorkerInit) -> Sender<DeviceCmd> {
                 status: DeviceStatus::default(),
                 last_error: None,
                 next_driver: now,
+                leftover: false,
                 next_scan: now,
                 next_battery: now,
                 next_listener: now,
@@ -432,6 +440,11 @@ impl Worker {
     fn check_driver(&mut self) {
         self.next_driver = Instant::now() + DRIVER_EVERY;
         let running = guard::original_driver_running();
+        let leftover = running && guard::leftover_helper_only();
+        if leftover != self.leftover {
+            self.leftover = leftover;
+            self.sink.send(AppEvent::DriverLeftover(leftover));
+        }
         if running == self.gate.conflict {
             return;
         }
@@ -796,7 +809,10 @@ impl Worker {
     /// orijinal sürücü de aynı aralıkla denetlenir.
     fn screen_job(&mut self, job: ScreenJob) {
         let mut preview = None;
-        let result = self.upload_job(job, &mut preview);
+        let result = match job {
+            ScreenJob::Erase => self.erase_job(),
+            job => self.upload_job(job, &mut preview),
+        };
         self.sink.send(AppEvent::Screen(ScreenEvent::Done {
             result: result.as_ref().map(|_| ()).map_err(|e| e.to_string()),
             preview,
@@ -836,6 +852,27 @@ impl Worker {
             &std::thread::sleep,
             &mut |p| sink.send(AppEvent::Screen(ScreenEvent::Progress(p))),
         )
+    }
+
+    /// Siler ve aygıt bitirene dek işçiyi (dolayısıyla öteki aygıt trafiğini) bekletir.
+    fn erase_job(&mut self) -> Result<(), UploadError> {
+        if !self.write_allowed() {
+            return Err(self.screen_refusal());
+        }
+        let link = self.link.as_deref().ok_or_else(|| self.screen_refusal())?;
+        screen::erase(&DongleScreen::new(link)?)?;
+        for s in 0..ERASE_SECONDS {
+            // Beklemeyi yalnız çıkış keser: `rescan` ilgisiz bir USB aygıtıyla da kalkar ve
+            // flash silinirken alıcıya trafik gitmemeli.
+            if let Some(e) = abort_reason(SHUTTING_DOWN.load(Ordering::SeqCst), false) {
+                return Err(e);
+            }
+            self.sink.send(AppEvent::Screen(ScreenEvent::Progress(
+                (s * 100 / ERASE_SECONDS) as u8,
+            )));
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        Ok(())
     }
 
     fn clock_sync(&mut self) -> Result<(), UploadError> {

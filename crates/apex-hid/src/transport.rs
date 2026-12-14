@@ -2,7 +2,7 @@
 
 use apex_proto::cmd::{RELAY_READ, RELAY_STATUS};
 use apex_proto::screen::{CLOCK_CMD, DATA_CMD, PREPARE_CMD};
-use apex_proto::{check_packet, relay_ready, Packet, SafetyError, SafetyMode};
+use apex_proto::{check_erase, check_packet, relay_ready, Packet, SafetyError, SafetyMode};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -162,6 +162,19 @@ impl Transport {
     ) -> Result<[u8; 64], HidError> {
         check_packet(p, mode)?;
         // Kilit, başka bir çağıranın zaman aşımı bayrağını görebilmemiz için bayraktan önce alınır.
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.exchange_locked(p, delay)
+    }
+
+    /// Ekran belleğini silen 44 paketi (yalnızca `check_erase`ten geçen) ALICIYA gönderilir,
+    /// `delay` sonra cevap okunur. Çağıran taşıyıcının alıcı olduğunu bilmelidir.
+    pub fn erase_screen(
+        &self,
+        p: &Packet,
+        mode: SafetyMode,
+        delay: Duration,
+    ) -> Result<[u8; 64], HidError> {
+        check_erase(p, mode)?;
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         self.exchange_locked(p, delay)
     }

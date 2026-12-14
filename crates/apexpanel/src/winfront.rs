@@ -7,8 +7,8 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    SetForegroundWindow, ShowWindow, SW_RESTORE,
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
+    SetForegroundWindow, ShowWindow, SW_RESTORE, WM_CLOSE,
 };
 
 struct Search {
@@ -16,10 +16,14 @@ struct Search {
     pid: Option<u32>,
     exe: String,
     found: HWND,
+    /// Gizlenmiş pencere de sayılsın (kapanmakta olan süreç).
+    hidden: bool,
+    /// Eşleşen her pencereye `WM_CLOSE` gönderilsin.
+    close: bool,
 }
 
 /// Sürecin exe yolu (küçük harf); alınamazsa boş.
-fn image_path(pid: u32) -> String {
+pub(crate) fn image_path(pid: u32) -> String {
     // SAFETY: yalnızca sorgu hakkıyla açılan tutamaç aynı fonksiyonda kapatılır; tampon yerel.
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -50,7 +54,7 @@ unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
     let s = unsafe { &mut *(lparam as *mut Search) };
     // SAFETY: hwnd EnumWindows'tan gelir; tamponlar yerel.
     unsafe {
-        if IsWindowVisible(hwnd) == 0 {
+        if !s.hidden && IsWindowVisible(hwnd) == 0 {
             return 1;
         }
         let mut buf = [0u16; 256];
@@ -62,7 +66,10 @@ unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
         GetWindowThreadProcessId(hwnd, &mut pid);
         if wanted(s, pid, || image_path(pid)) {
             s.found = hwnd;
-            return 0;
+            if !s.close {
+                return 0;
+            }
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
     }
     1
@@ -71,6 +78,32 @@ unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
 /// Başlığı `title` olan ve (`pid` verilmişse o sürece, verilmemişse bu exe'nin bir sürecine ait)
 /// üst düzey pencereyi bulur; simgedeyse eski hâline getirip öne alır. Bulunduysa `true`.
 pub fn bring_to_front(title: &str, pid: Option<u32>) -> bool {
+    let found = find(title, pid, false, false);
+    if found.is_null() {
+        return false;
+    }
+    // SAFETY: tutamaç az önce bulundu; pencere arada kapandıysa çağrılar etkisizdir.
+    unsafe {
+        // Yalnızca simgedeyse eski hâline getirilir; ekranı kaplayan pencere küçültülmez.
+        if IsIconic(found) != 0 {
+            ShowWindow(found, SW_RESTORE);
+        }
+        SetForegroundWindow(found);
+    }
+    true
+}
+
+/// Bu exe'nin `title` başlıklı tüm pencerelerine `WM_CLOSE` gönderir.
+pub fn close_windows(title: &str) {
+    find(title, None, true, true);
+}
+
+/// Bu exe'nin `title` başlıklı (gizli de olsa) bir penceresi var mı?
+pub fn window_exists(title: &str) -> bool {
+    !find(title, None, true, false).is_null()
+}
+
+fn find(title: &str, pid: Option<u32>, hidden: bool, close: bool) -> HWND {
     let exe = std::env::current_exe()
         .map(|p| path_key(&p))
         .unwrap_or_default();
@@ -79,20 +112,14 @@ pub fn bring_to_front(title: &str, pid: Option<u32>) -> bool {
         pid,
         exe,
         found: std::ptr::null_mut(),
+        hidden,
+        close,
     };
     // SAFETY: `visit` yalnızca bu çağrı süresince, `s` yaşarken çağrılır.
     unsafe {
         EnumWindows(Some(visit), &mut s as *mut Search as LPARAM);
-        if s.found.is_null() {
-            return false;
-        }
-        // Yalnızca simgedeyse eski hâline getirilir; ekranı kaplayan pencere küçültülmez.
-        if IsIconic(s.found) != 0 {
-            ShowWindow(s.found, SW_RESTORE);
-        }
-        SetForegroundWindow(s.found);
     }
-    true
+    s.found
 }
 
 fn path_key(p: &Path) -> String {
@@ -109,6 +136,8 @@ mod tests {
             pid,
             exe: exe.into(),
             found: std::ptr::null_mut(),
+            hidden: false,
+            close: false,
         }
     }
 

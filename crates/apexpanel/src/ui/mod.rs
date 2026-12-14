@@ -26,8 +26,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::null;
 use std::rc::Rc;
-use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
+};
 
 slint::include_modules!();
 
@@ -35,8 +37,41 @@ slint::include_modules!();
 /// Arka plan parçasının gizli pencere başlığı "ApexPanelHub" olduğundan çakışmaz.
 pub(crate) const PENCERE_BASLIGI: &str = "ApexPanel";
 
+/// Tek örnek kilidi: ayar süreci yaşadığı sürece (pencere kapandıktan sonraki kayıt dahil) durur.
+const AYAR_KILIDI: &str = "Local\\ApexPanel-Ayar";
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Bir ayar süreci (`--ui`) hâlâ çalışıyor mu?
+pub(crate) fn running() -> bool {
+    mutex_exists(AYAR_KILIDI)
+}
+
+fn mutex_exists(name: &str) -> bool {
+    let name = wide(name);
+    // SAFETY: ad sıfır sonlandırmalı; açılan tutamaç hemen kapatılır.
+    unsafe {
+        let h = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+        if h.is_null() {
+            return false;
+        }
+        CloseHandle(h);
+        true
+    }
+}
+
+/// Son düzenlemeden kayda dek beklenen süre.
+const APPLY_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
+/// Kapanışta kaydın cevabı için en uzun bekleme.
+pub(crate) const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Alt şeritteki durum metni; `pending` iken düğmeler gizlenir.
+fn set_status(win: &AppWindow, pending: bool, text: &str, error: bool) {
+    win.set_auto_pending(pending);
+    win.set_apply_status(text.into());
+    win.set_apply_error(error);
 }
 
 type Done = Box<dyn FnOnce(&Rc<Shell>, Result<PipeResponse, ClientError>)>;
@@ -64,6 +99,12 @@ pub struct Shell {
     background_running: Cell<bool>,
     pending: RefCell<HashMap<u64, Done>>,
     next_id: Cell<u64>,
+    /// Art arda gelen düzenlemeleri tek kayda indirir.
+    debounce: slint::Timer,
+    /// Geciktirmeyi son başlatan düzenleme.
+    seen: RefCell<Option<crate::config::Config>>,
+    /// Cevabı beklenen kayıt.
+    inflight: RefCell<Option<crate::config::Config>>,
     /// "Ekran" sayfasının geçici durumu.
     screen: screen_page::View,
 }
@@ -152,6 +193,103 @@ impl Shell {
         screen_page::refresh(self, &win, &st, ready);
         battery_page::refresh(&win, &st, ready);
         about_page::refresh(&win, &st, self.background_running.get());
+        drop(st);
+        self.schedule_apply(&win);
+    }
+
+    /// Kaydedilecek yeni bir değişiklik varsa geciktirmeyi yeniden başlatır.
+    fn schedule_apply(&self, win: &AppWindow) {
+        let next = self
+            .state
+            .borrow()
+            .auto_save_config()
+            .filter(|_| self.loaded.get());
+        if next.is_none() {
+            self.debounce.stop();
+            self.seen.replace(None);
+            if !self.saving.get() {
+                let mut st = self.state.borrow_mut();
+                st.dirty = st.cfg != st.saved;
+                win.set_dirty(st.dirty);
+                if win.get_auto_pending() {
+                    set_status(win, false, "", false);
+                }
+            }
+            return;
+        }
+        if *self.seen.borrow() == next {
+            return;
+        }
+        self.seen.replace(next);
+        set_status(win, true, "Uygulanıyor…", false);
+        self.debounce
+            .start(slint::TimerMode::SingleShot, APPLY_DELAY, || {
+                if let Some(sh) = SHELL.with(|s| s.borrow().clone()) {
+                    sh.auto_save();
+                }
+            });
+    }
+
+    /// Config şu an kaydedilemiyorsa nedeni.
+    fn blocked(&self) -> Option<String> {
+        let st = self.state.borrow();
+        if st.cfg.profiles.is_empty() {
+            return Some(
+                "Henüz profil yok (fare bağlanınca oluşur); kaydedilirse profiller silinirdi."
+                    .into(),
+            );
+        }
+        st.cfg
+            .profiles
+            .iter()
+            .filter_map(|p| keys::parse_codes(&p.keys))
+            .find_map(|c| keys::validate(&c).err())
+    }
+
+    /// Geciktirme doldu: ekran dışındaki değişiklikleri kaydeder. Kayıt sürüyorsa bitince
+    /// `schedule_apply` yeniden başlatır.
+    fn auto_save(self: &Rc<Self>) {
+        if self.saving.get() {
+            return;
+        }
+        let Some(sent) = self.state.borrow().auto_save_config() else {
+            return;
+        };
+        if let Some(why) = self.blocked() {
+            if let Some(w) = self.win.upgrade() {
+                set_status(&w, false, &why, true);
+            }
+            return;
+        }
+        let original = sent.clone();
+        self.store(
+            sent,
+            move |st, returned| st.apply_auto_saved(&original, returned),
+            |_, _| {},
+        );
+    }
+
+    /// Pencere kapandı: bekleyen değişikliği gönderir ve süren kaydın bitmesini bekler. Olay
+    /// döngüsü durduğu için cevap köprü iş parçacığından doğrudan alınır.
+    fn flush(&self) {
+        let pending = self
+            .state
+            .borrow()
+            .flush_config(self.inflight.borrow().as_ref())
+            .filter(|_| self.loaded.get() && self.blocked().is_none());
+        let req = match pending {
+            Some(config) => PipeRequest::SetConfig {
+                config: Box::new(config),
+            },
+            // Köprü sırayla çalışır: bunun cevabı gelince süren kayıt da bitmiştir.
+            None if self.saving.get() => PipeRequest::Status,
+            None => return,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.bridge.send(req, move |_| {
+            let _ = tx.send(());
+        });
+        let _ = rx.recv_timeout(FLUSH_WAIT);
     }
 
     fn handle_status(self: &Rc<Self>, r: Result<StatusData, ClientError>) {
@@ -161,6 +299,9 @@ impl Shell {
             w.set_status_text(text.into());
             w.set_connected(connected);
             w.set_error_text(err.unwrap_or_default().into());
+            let st = r.as_ref().ok();
+            w.set_driver_conflict(st.is_some_and(|s| s.driver_conflict));
+            w.set_driver_leftover(st.is_some_and(|s| s.driver_leftover));
             about_page::refresh(&w, &self.state.borrow(), running);
         }
         self.background_running.set(running);
@@ -218,20 +359,11 @@ impl Shell {
         if self.saving.get() || !self.state.borrow().dirty {
             return;
         }
-        if self.state.borrow().cfg.profiles.is_empty() {
-            self.info(
-                "Henüz profil yok (fare bağlanınca oluşur); kaydedilirse profiller silinirdi.",
-                true,
-            );
+        if let Some(why) = self.blocked() {
+            self.info(why, true);
             return;
         }
-        if keys_page::has_pending() {
-            self.info(
-                "Klavye türü seçilen bir tuşa henüz tuş atanmadı: tuşu seçin ya da türü değiştirin.",
-                true,
-            );
-            return;
-        }
+        self.debounce.stop();
         let sent = self.state.borrow().cfg.clone();
         let original = sent.clone();
         self.store(
@@ -273,8 +405,10 @@ impl Shell {
         then: impl FnOnce(&Rc<Shell>, bool) + 'static,
     ) {
         self.saving.set(true);
+        self.inflight.replace(Some(sent.clone()));
         if let Some(w) = self.win.upgrade() {
             w.set_saving(true);
+            set_status(&w, true, "Uygulanıyor…", false);
         }
         self.request(
             PipeRequest::SetConfig {
@@ -282,13 +416,25 @@ impl Shell {
             },
             move |sh, res| {
                 sh.saving.set(false);
+                let sent = sh.inflight.take();
                 sh.save_gen.set(sh.save_gen.get() + 1);
                 if let Some(w) = sh.win.upgrade() {
                     w.set_saving(false);
                 }
                 let mut ok = false;
                 match Shell::ok_data(res) {
-                    Err(e) => sh.info(format!("Kaydedilemedi: {e}"), true),
+                    Err(e) => {
+                        let text = format!("Kaydedilemedi: {e}");
+                        if let Some(w) = sh.win.upgrade() {
+                            set_status(&w, false, &text, true);
+                        }
+                        sh.info(text, true);
+                        // Arada yeni düzenleme yapıldıysa o da gönderilir; aynısı yinelenmez.
+                        if sent.is_some_and(|s| sh.state.borrow().has_unsent(&s)) {
+                            sh.seen.replace(None);
+                            sh.refresh_all();
+                        }
+                    }
                     Ok(d) => {
                         let warnings: Vec<String> = d
                             .get("warnings")
@@ -300,15 +446,21 @@ impl Shell {
                         {
                             Some(returned) => {
                                 apply(&mut sh.state.borrow_mut(), returned);
+                                sh.seen.replace(None);
+                                if let Some(w) = sh.win.upgrade() {
+                                    set_status(&w, false, "Uygulandı", false);
+                                }
                                 sh.refresh_all();
-                                if warnings.is_empty() {
-                                    sh.info("Kaydedildi ve uygulandı.", false);
-                                } else {
+                                if !warnings.is_empty() {
                                     sh.info(format!("Kaydedildi. {}", warnings.join(" · ")), false);
                                 }
                                 ok = true;
                             }
-                            None => sh.info("Kaydedildi ama cevap çözülemedi.", true),
+                            None => {
+                                if let Some(w) = sh.win.upgrade() {
+                                    set_status(&w, false, "Kaydedildi ama cevap çözülemedi.", true);
+                                }
+                            }
                         }
                     }
                 }
@@ -328,13 +480,21 @@ impl Shell {
             sh.refresh_all();
         });
         let sh = self.clone();
+        win.on_kill_helper_clicked(move || {
+            sh.request(PipeRequest::KillHelper, |sh, res| {
+                if let Err(e) = Shell::ok_data(res) {
+                    sh.info(e, true);
+                }
+            });
+        });
+        let sh = self.clone();
         win.on_info_dismissed(move || sh.info("", false));
     }
 }
 
 /// Ayar penceresini çalıştırır; çıkış kodunu döndürür.
 pub fn run() -> i32 {
-    let name = wide("Local\\ApexPanel-Ayar");
+    let name = wide(AYAR_KILIDI);
     // SAFETY: ad sıfır sonlandırmalı; tutamaç süreç sonuna dek bilerek açık tutulur.
     let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
     // SAFETY: CreateMutexW'den hemen sonra çağrılır.
@@ -371,6 +531,9 @@ pub fn run() -> i32 {
         background_running: Cell::new(false),
         pending: RefCell::new(HashMap::new()),
         next_id: Cell::new(0),
+        debounce: Default::default(),
+        seen: RefCell::new(None),
+        inflight: RefCell::new(None),
         screen: Default::default(),
     });
     SHELL.with(|s| *s.borrow_mut() = Some(shell.clone()));
@@ -390,6 +553,7 @@ pub fn run() -> i32 {
     shell.load_config();
 
     let ok = pencere.run().is_ok();
+    shell.flush();
     // Pencere kapanınca süreç hemen biter: köprüyü beklemek (süren bir boru isteği 120 sn'ye kadar
     // sürebilir) süreci ve tek örnek kilidini görünmez biçimde açık tutardı. Çıkışta işletim sistemi
     // iş parçacığını, boruyu ve mutex'i serbest bırakır.
@@ -433,4 +597,22 @@ fn pencere_simgesi(pencere: &AppWindow) {
 /// Çalışan ayar penceresini bulup öne getirir (aynı exe'ye ait, başlığı eşleşen pencere).
 fn one_getir() {
     crate::winfront::bring_to_front(PENCERE_BASLIGI, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutex_exists_only_while_held() {
+        let name = format!("Local\\ApexPanel-Test-{}", std::process::id());
+        assert!(!mutex_exists(&name));
+        let w = wide(&name);
+        // SAFETY: ad sıfır sonlandırmalı; tutamaç aşağıda kapatılır.
+        let h = unsafe { CreateMutexW(null(), 0, w.as_ptr()) };
+        assert!(mutex_exists(&name));
+        // SAFETY: az önce oluşturulan tutamaç.
+        unsafe { CloseHandle(h) };
+        assert!(!mutex_exists(&name));
+    }
 }

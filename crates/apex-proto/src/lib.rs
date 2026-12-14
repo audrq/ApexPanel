@@ -20,5 +20,6 @@ pub use encode::{
 };
 pub use packet::Packet;
 pub use safety::{
-    check, check_packet, SafetyError, SafetyMode, BLOCKED, DONGLE_RANGE_ALLOWED, WRITE_ALLOWED,
+    check, check_erase, check_packet, SafetyError, SafetyMode, BLOCKED, DONGLE_RANGE_ALLOWED,
+    WRITE_ALLOWED,
 };

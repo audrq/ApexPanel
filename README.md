@@ -14,11 +14,11 @@ Orijinal programın yerine geçer: arka planda ~1,3 MB bellekle çalışır, aya
 
 ## Kurulum
 
-1. [Releases](https://github.com/audrq/ApexPanel/releases) sayfasından son `ApexPanel-x.y.z.zip` dosyasını indirin.
-2. Zip'i bir klasöre açın ve `kur.cmd` dosyasına çift tıklayın.
+1. [Releases](https://github.com/audrq/ApexPanel/releases) sayfasından `ApexPanel-Kurulum.exe` dosyasını indirin ve çalıştırın.
+2. Windows SmartScreen uyarırsa **Ek bilgi > Yine de çalıştır** seçin.
 
 Program `%LOCALAPPDATA%\Programs\ApexPanel` içine kurulur ve Windows açılışında başlar.
-Kaldırmak için kurulu klasördeki `kaldir.cmd`'yi çalıştırın. Ayrıntılar: [tools/paket/KULLANIM.md](tools/paket/KULLANIM.md).
+Kaldırmak için Windows **Ayarlar > Uygulamalar** içinde ApexPanel'i kaldırın. Ayrıntılar: [tools/paket/KULLANIM.md](tools/paket/KULLANIM.md).
 
 ## Bilmeniz gerekenler
 

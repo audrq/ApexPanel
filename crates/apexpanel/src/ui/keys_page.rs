@@ -41,11 +41,6 @@ fn clear_pending() {
     PENDING.with(|p| p.set([false; USER_KEYS]));
 }
 
-/// Tuş seçilmemiş "Klavye" satırı var mı? (Kaydetmeden önce uyarılır.)
-pub fn has_pending() -> bool {
-    PENDING.with(|p| p.get().iter().any(|&x| x))
-}
-
 /// Profil ya da config yerine geçtiğinde (seçim değişimi, geri al, arka plandan yeni config)
 /// geçici arayüz durumunu sıfırlar: bekleyen "Klavye" seçimleri ve tuş yakalama.
 pub fn reset_transient(win: &AppWindow) {
@@ -69,6 +64,37 @@ fn current_codes(sh: &Shell) -> Option<[[u8; 4]; USER_KEYS]> {
     sh.state.borrow().profile().and_then(codes_of)
 }
 
+/// Arayüzde görünen kodlar: bekleyen "Klavye" satırı boş görünür. Config'e yazılmadığından
+/// seçim tamamlanmadan atılırsa (profil değişimi, pencerenin kapanması) önceki atama kalır.
+fn shown(mut codes: [[u8; 4]; USER_KEYS], pending: [bool; USER_KEYS]) -> [[u8; 4]; USER_KEYS] {
+    for (c, p) in codes.iter_mut().zip(pending) {
+        if p {
+            *c = [0; 4];
+        }
+    }
+    codes
+}
+
+fn shown_codes(sh: &Shell) -> Option<[[u8; 4]; USER_KEYS]> {
+    current_codes(sh).map(|c| shown(c, PENDING.with(Cell::get)))
+}
+
+/// Satırı "tuş bekliyor" durumuna alır; config'e dokunmaz. Görünen atamalarda sol tık
+/// kalmayacaksa seçim reddedilir.
+fn hold_row(sh: &Shell, row: usize) {
+    if let Some(mut codes) = shown_codes(sh) {
+        if let Some(c) = codes.get_mut(row) {
+            *c = [0; 4];
+            if keys::has_left_click(&codes) {
+                set_pending(row, true);
+            } else {
+                sh.info(LEFT_CLICK_MSG, true);
+            }
+        }
+    }
+    sh.refresh_all();
+}
+
 /// Satırın etkin türü (bekleyen "Klavye" seçimi dahil).
 fn effective_kind(row: usize, code: [u8; 4]) -> Kind {
     keys::display_kind(code, pending(row))
@@ -84,6 +110,7 @@ fn apply_row(sh: &Shell, row: usize, new: [u8; 4]) -> bool {
         return false;
     };
     if *slot == new {
+        set_pending(row, false);
         sh.refresh_all();
         return true;
     }
@@ -93,6 +120,7 @@ fn apply_row(sh: &Shell, row: usize, new: [u8; 4]) -> bool {
         sh.refresh_all();
         return false;
     }
+    set_pending(row, false);
     change(sh, |p| p.keys = keys::to_hex(&codes));
     true
 }
@@ -155,12 +183,13 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         } else {
             Vec::new()
         };
+        clear_pending();
         change(&s, |p| p.keys = keys);
     });
 
     let s = sh.clone();
     g.on_kind_selected(move |row, idx| {
-        let (Some(kind), Some(codes)) = (Kind::from_index(idx), current_codes(&s)) else {
+        let (Some(kind), Some(codes)) = (Kind::from_index(idx), shown_codes(&s)) else {
             s.refresh_all();
             return;
         };
@@ -175,11 +204,8 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             return;
         }
         if kind == Kind::Keyboard {
-            // Tuş yakalanana dek kod "devre dışı"dır; Klavye türü arayüzde bekler.
-            if apply_row(&s, row, [0; 4]) {
-                set_pending(row, true);
-                s.refresh_all();
-            }
+            // Tuş yakalanana dek config'deki önceki atama kalır; Klavye türü arayüzde bekler.
+            hold_row(&s, row);
             return;
         }
         set_pending(row, false);
@@ -194,7 +220,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     let s = sh.clone();
     g.on_sub_selected(move |row, sub| {
         let row = row.max(0) as usize;
-        let new = current_codes(&s)
+        let new = shown_codes(&s)
             .and_then(|c| c.get(row).copied())
             .and_then(|code| keys::code_for(keys::kind_of(code), sub));
         match new {
@@ -209,15 +235,16 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_modifier_selected(move |row, idx| {
         let row = row.max(0) as usize;
         let m = MODIFIERS.get(idx.max(0) as usize).map(|(_, m)| *m);
-        let code = current_codes(&s).and_then(|c| c.get(row).copied());
+        let code = shown_codes(&s).and_then(|c| c.get(row).copied());
         match (m, code) {
             (Some(m), Some(code)) => {
                 let (_, k1, k2) = keys::key_fields(code);
                 let new = keys::key_code(m, k1, k2);
-                if apply_row(&s, row, new) {
-                    // Değiştirici ve tuş birlikte boşaldıysa satır "Klavye" kalır (devre dışı değil).
-                    set_pending(row, new == [0; 4]);
-                    s.refresh_all();
+                // Değiştirici ve tuş birlikte boşaldıysa satır "Klavye" olarak bekler.
+                if new == [0; 4] {
+                    hold_row(&s, row);
+                } else {
+                    apply_row(&s, row, new);
                 }
             }
             _ => s.refresh_all(),
@@ -248,7 +275,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             win.global::<KeysState>().set_capture_row(-1);
         }
         let row = row.max(0) as usize;
-        let Some(code) = current_codes(&s).and_then(|c| c.get(row).copied()) else {
+        let Some(code) = shown_codes(&s).and_then(|c| c.get(row).copied()) else {
             return;
         };
         let (m, k1, k2) = keys::key_fields(code);
@@ -264,7 +291,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     let s = sh.clone();
     g.on_second_cleared(move |row| {
         let row = row.max(0) as usize;
-        match current_codes(&s).and_then(|c| c.get(row).copied()) {
+        match shown_codes(&s).and_then(|c| c.get(row).copied()) {
             Some(code) => {
                 let (m, k1, _) = keys::key_fields(code);
                 apply_row(&s, row, keys::key_code(m, k1, 0));
@@ -304,10 +331,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                     }
                     let warn = warning_for(&codes);
                     if warn.is_empty() {
-                        sh.info(
-                            "Tuş atamaları okundu; kaydetmek için \"Kaydet ve uygula\".",
-                            false,
-                        );
+                        sh.info("Tuş atamaları okundu.", false);
                     } else {
                         sh.info(format!("Tuş atamaları okundu. {warn}"), true);
                     }
@@ -335,7 +359,9 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
             .map_or(-1, |i| i as i32),
     );
 
-    let codes = p.and_then(codes_of);
+    let codes = p
+        .and_then(codes_of)
+        .map(|c| shown(c, PENDING.with(Cell::get)));
     g.set_use_keys(codes.is_some());
     g.set_warn_text(codes.as_ref().map(warning_for).unwrap_or_default().into());
 
@@ -345,9 +371,6 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
         .enumerate()
         .map(|(i, &code)| {
             let kind = keys::display_kind(code, pending(i));
-            if !keys::pending_stays(code) {
-                set_pending(i, false);
-            }
             let (m, k1, k2) = keys::key_fields(code);
             KeyRow {
                 title: ROW_TITLES[i].into(),
@@ -358,7 +381,7 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
                 key1: keys::hid_name(k1).into(),
                 key2: keys::hid_name(k2).into(),
                 describe: if kind == Kind::Keyboard && code == [0; 4] {
-                    "Tuş seçilmedi".into()
+                    "Tuş seçilmedi (önceki atama korunuyor)".into()
                 } else {
                     keys::describe(code).into()
                 },
@@ -378,5 +401,22 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
         while vm.row_count() > rows.len() {
             vm.remove(vm.row_count() - 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_keyboard_choice_keeps_previous_assignment() {
+        let saved = DEFAULT_MATRIX;
+        let mut pending = [false; USER_KEYS];
+        pending[1] = true;
+        // Bekleyen satır arayüzde boş görünür; config'deki kodlar değişmez.
+        assert_eq!(shown(saved, pending)[1], [0; 4]);
+        assert_eq!(saved, DEFAULT_MATRIX);
+        // Seçim atılınca (profil değişimi, kapanış) önceki atama görünür.
+        assert_eq!(shown(saved, [false; USER_KEYS]), saved);
     }
 }

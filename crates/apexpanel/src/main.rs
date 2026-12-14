@@ -7,6 +7,7 @@ mod events;
 mod foreground;
 mod hub;
 mod icon;
+mod install;
 mod ipc;
 mod logic;
 mod osd;
@@ -53,6 +54,11 @@ fn main() {
     // SAFETY: süreç başında, hiçbir pencere yaratılmadan çağrılır; başarısızlık zararsızdır.
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
+    // Kurulum/kaldırma tek örnek kilidinden önce.
+    if install::handle() {
+        return;
     }
 
     // Ayar penceresi ayrı süreçtir; arka plan parçası Slint'e dokunmaz.

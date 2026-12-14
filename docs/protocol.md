@@ -120,11 +120,12 @@ Kaynak: orijinal sürücünün JS'i (`setTFTLCDDataRGBImg`, `getTFTLCDDataRGBImg
 | 37 veri (BIT7) | `[1..4]` başlıktakiyle aynı, `[4..6]` paket sırası u16 LE, `[6]` geçerli bayt (<=56), `[8..64]` veri; 3 ms arayla (orijinalde 1 ms bekleme + ara servis gecikmesi), cevap okunmaz |
 | Sabit resim | kare sayısı 1, `[1]` = katman 0..4 |
 | GIF | kare sayısı n (<=194), `[1]` = kare sırası; 165 yalnızca ilk kareden önce; dikdörtgen tüm karelerin birleşimi |
-| Depolama | **flash** (kare sınırı 4096'lık kesimlerle hesaplanıyor; 44 `FLASHCHIPERASSE` ~55 sn'de ekranı siliyor). RAM'e anlık yazma yolu bulunamadı. 44 ApexPanel'de YASAK |
+| Depolama | **flash** (kare sınırı 4096'lık kesimlerle hesaplanıyor; 44 `FLASHCHIPERASSE` ~55 sn'de ekranı siliyor). RAM'e anlık yazma yolu bulunamadı |
+| 44 ekranı temizle | JS'ten (orijinalin setFlashChipErase / 一键清屏), cihazda henüz doğrulanmadı. 64 bayt: `[0]`=44, `[7]` BIT7, kalanı 0; alıcının kendisine (röle yok). ~100 ms sonra cevap okunur, başarı `[0..5]` = 44, 170, 170, 85, 85. TÜM resim ve GIF'ler silinir (tek tek silme yok), ~55 sn sürer, geri alınamaz; bu sürede ApexPanel aygıtla konuşmaz |
 | Geri okuma | yok (165 yalnızca hazır bayrağı döndürür) |
 | Katman seçimi | gösterilen katmanı seçen bir komut bulunamadı |
 
-Güvenlik: `WRITE_ALLOWED` = 5, 37, 40, 80, 83, 84, 165; 165 bit7 taşısa da yazma sayılır (ReadOnly kipinde reddedilir); `check_packet` 37/40/165 yük sınırlarını denetler; bu komutlar fareye röleyle ve kablolu yoldan gönderilemez. Yıpranma sınırları (`logic/screen_policy.rs`): otomatik pano varsayılan kapalı, en az 30 dk arayla, günde en çok 24; elle gönderimde 10 sn; günde 50 yazmadan sonra her gönderim onay ister; değişmeyen içerik yazılmaz; sayaç yazmadan önce `%APPDATA%\ApexPanel\screen\log.json`'a işlenir. `apexprobe screen-test --yaz` ve `clock --yaz` bu sayacı artırmaz.
+Güvenlik: `WRITE_ALLOWED` = 5, 37, 40, 80, 83, 84, 165 (44 listede değil, ayrı kapıdan geçer); 165 bit7 taşısa da yazma sayılır (ReadOnly kipinde reddedilir); `check_packet` 37/40/165 yük sınırlarını denetler; bu komutlar fareye röleyle ve kablolu yoldan gönderilemez. Yıpranma sınırları (`logic/screen_policy.rs`): otomatik pano varsayılan kapalı, en az 30 dk arayla, günde en çok 24; elle gönderimde 10 sn; günde 50 yazmadan sonra her gönderim onay ister; değişmeyen içerik yazılmaz; sayaç yazmadan önce `%APPDATA%\ApexPanel\screen\log.json`'a işlenir. `apexprobe screen-test --yaz` ve `clock --yaz` bu sayacı artırmaz.
 
 **Cihazda doğrulandı (2026-12-14, fotoğraf):** `screen-test --katman 5` ile 165 + 37 akışı, sütun öncelikli RGB565 büyük-endian düzeni ve katman yazımı doğru. 37 paketleri 1 ms arayla gönderilince alıcı bir kısmını sessizce kaçırıyor (görüntü parçalanıyor, sonda beyaz şerit); `apexprobe screen-tune` ile (tek kare, 586 paket) 5, 3 ve 2 ms düzgün çıktı (kare başına 3,5 / 2,3 / 1,7 sn); 1 ms arayla paket başına `GetFeature` okumak (`--oku`) da bozuk: cevap her seferinde bayat `A5 01` ve akış denetimi vermiyor. Uygulama ve keşif aracı `CHUNK_GAP_MS` = 3 kullanır (tam kare ~2,3 sn; 2 ms'lik sınıra bir adım pay).
 
@@ -142,6 +143,7 @@ Açık (elle denemede bakılacak): 165'in silmeyi ne zaman yaptığı, katmanlar
 | 5 | Ekran içeriği geri okunabilir mi | Hayır: 165 yalnızca hazır bayrağı döndürüyor (JS + kayıt) |
 
 ## Yasak komutlar (asla gönderilmez)
+Tek istisna 44: yalnızca yazma kipinde, birebir "ekranı temizle" paketi olarak ve yalnızca alıcıya (`safety::check_erase` + `Transport::erase_screen`; `check`/`check_packet` 44'ü reddetmeyi sürdürür). 172 yasak kalır.
 0 SET_REV, 1 SET_WIRELESS_SYNC, 2 SET_RESERT, 44/172 FLASHCHIPERASSE, 48/176 OLED_BOOT, 49/177 OLED_BOOTSTART,
 başka ailelerden 64, 65, 67, 68, 127, 192, 193, 195, 196. Ek olarak 0xFE (uzunluk bildirimi) ve F6 gönderilmez.
 Alıcının kendi komut alanı (0xF0-0xFF) GET = SET | 0x80 kuralına uymaz (`FE 40`, `F6 05` ayar komutları). Güvenlik süzgeci bu aralıkta yalnızca F1, F7, FC, FD'ye izin verir; aralıktaki öteki her değer yasaktır (`safety::DONGLE_RANGE_ALLOWED`).

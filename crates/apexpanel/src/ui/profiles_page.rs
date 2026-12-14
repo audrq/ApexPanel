@@ -1,8 +1,8 @@
 //! "Profiller" sayfasının Slint ↔ `EditState` bağlantısı: profil listesi, oyun bağları, geçiş
-//! gecikmesi. Düzenlemeler yerel config'i değiştirir ve `dirty` yapar; kaydetme ortak alt çubuktan.
+//! gecikmesi. Düzenlemeler yerel config'i değiştirir ve `dirty` yapar; kayıt kendiliğinden olur.
 //! Yalnızca "sabitle" ve "şimdi uygula" hemen boruya gider (kaydedilmiş config üzerinde çalışır).
 
-use super::{filedlg, model, AppWindow, GameRow, ProfileRow, ProfilesState, Shell};
+use super::{filedlg, keys_page, model, AppWindow, GameRow, ProfileRow, ProfilesState, Shell};
 use crate::ipc::PipeRequest;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -26,7 +26,7 @@ pub fn close_dialog(win: &AppWindow) {
 }
 
 const SAVE_FIRST: &str =
-    "Önce kaydedin: bu işlem hemen çalışır ve kaydedilmemiş değişiklikleri görmez.";
+    "Kaydedilmemiş değişiklik var: uygulanmasını bekleyin (ekran ayarları için \"Kaydet\").";
 
 /// Kaydedilmemiş değişiklik varsa uyarı verip `true` döner.
 fn unsaved_blocks(sh: &Shell) -> bool {
@@ -116,6 +116,7 @@ fn confirm_dialog(sh: &Rc<Shell>, text: &str) {
     match res {
         Ok(()) => {
             close_dialog(&win);
+            keys_page::reset_transient(&win);
             sh.refresh_all();
         }
         Err(e) => g.set_dialog_error(e.into()),

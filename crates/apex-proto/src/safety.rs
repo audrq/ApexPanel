@@ -1,6 +1,6 @@
 use crate::cmd::{GETTFTLCDDATA, SETTFTLCDDATA, SET_OLEDCLOCK};
 use crate::packet::Packet;
-use crate::screen::{valid_frame, valid_time, ClockTime, CHUNK, SCREEN_H, SCREEN_W};
+use crate::screen::{erase_packet, valid_frame, valid_time, ClockTime, CHUNK, SCREEN_H, SCREEN_W};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +93,17 @@ pub fn check_packet(p: &Packet, mode: SafetyMode) -> Result<(), SafetyError> {
         Ok(())
     } else {
         Err(SafetyError::BadPayload(p.cmd()))
+    }
+}
+
+/// Ekran silme (44) için tek kapı: `BLOCKED` içinde kalır; `check`/`check_packet` her zaman
+/// reddeder. Yalnızca yazma kipinde ve `erase_packet` ile birebir aynı paket geçer
+/// (`Transport::erase_screen`; röle yolu bunu kullanmaz).
+pub fn check_erase(p: &Packet, mode: SafetyMode) -> Result<(), SafetyError> {
+    if mode == SafetyMode::Write && *p == erase_packet() {
+        Ok(())
+    } else {
+        Err(SafetyError::Blocked(p.cmd()))
     }
 }
 
@@ -364,6 +375,29 @@ mod tests {
         rejected(Packet::new(40), "boş paket");
         for at in [1, 6, 15, 63] {
             rejected(with(p, at, 1), "boş alan");
+        }
+    }
+
+    #[test]
+    fn erase_passes_only_as_exact_write_packet() {
+        let p = erase_packet();
+        assert_eq!((p.0[0], p.0[7]), (44, 0xFF - 44));
+        assert!(check_erase(&p, SafetyMode::Write).is_ok());
+        assert!(check_erase(&p, SafetyMode::ReadOnly).is_err());
+        assert!(
+            check_packet(&p, SafetyMode::Write).is_err(),
+            "genel yol kapalı"
+        );
+        for at in [1, 6, 7, 8, 63] {
+            let mut q = p;
+            q.0[at] ^= 1;
+            assert!(check_erase(&q, SafetyMode::Write).is_err(), "{at}");
+        }
+        for c in [172u8, 48, 37] {
+            assert!(
+                check_erase(&Packet::new(c), SafetyMode::Write).is_err(),
+                "{c}"
+            );
         }
     }
 

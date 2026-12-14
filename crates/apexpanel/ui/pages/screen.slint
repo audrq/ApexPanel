@@ -58,6 +58,10 @@ export global ScreenState {
     in property <bool> gif-chosen;
     in property <string> gif-info;
     in property <[ScreenThumb]> thumbs;
+    // Önizlemede tuval yerine seçilen GIF gösteriliyor.
+    in-out property <bool> show-gif;
+    in property <image> gif-preview;
+    in-out property <bool> erasing;
 
     callback shown();
     callback canvas-pressed(float, float);
@@ -95,7 +99,8 @@ export global ScreenState {
     callback clock-sync-toggled(bool);
     callback clock-now();
     callback gif-toggled(bool);
-    callback gif-pick();
+    callback media-pick();
+    callback erase();
     callback gif-fit-selected(int);
     callback gif-send();
 }
@@ -173,8 +178,14 @@ component ColorPicker inherits VerticalLayout {
 
 export component ScreenPage inherits Rectangle {
     // Tuval 128x128'in 3 katı; küçük pencerede küçülür.
-    property <length> side: max(256px, min(384px, min(root.height - 130px, root.width - 400px)));
+    property <length> side: max(256px, min(384px, min(root.height - 170px, root.width - 400px)));
     property <float> scale: self.side / 128px;
+    // Gelişmiş bölümler; sayfa her açılışta kapalı gelir.
+    property <bool> show-editor;
+    property <bool> show-options;
+    property <bool> show-auto;
+    property <bool> show-thumbs;
+    property <bool> erase-ask;
 
     init => { ScreenState.shown(); }
 
@@ -184,11 +195,17 @@ export component ScreenPage inherits Rectangle {
         padding-bottom: 14px;
         spacing: 24px;
 
-        // Sol sütun: tuval ve gönderme (hep görünür).
+        // Sol sütun: seç, önizle, gönder (hep görünür).
         VerticalLayout {
             width: root.side;
             spacing: 8px;
             alignment: start;
+
+            Button {
+                text: "Resim ya da GIF seç";
+                enabled: ScreenState.ready && !ScreenState.busy;
+                clicked => { ScreenState.media-pick(); }
+            }
 
             Rectangle {
                 width: root.side;
@@ -201,7 +218,16 @@ export component ScreenPage inherits Rectangle {
                     source: ScreenState.canvas;
                     image-rendering: pixelated;
                 }
-                if ScreenState.has-selection: Rectangle {
+                if ScreenState.show-gif: Rectangle {
+                    background: black;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: ScreenState.gif-preview;
+                        image-rendering: pixelated;
+                    }
+                }
+                if ScreenState.has-selection && !ScreenState.show-gif: Rectangle {
                     x: ScreenState.sel-x * 1px * root.scale;
                     y: ScreenState.sel-y * 1px * root.scale;
                     width: ScreenState.sel-w * 1px * root.scale;
@@ -219,7 +245,7 @@ export component ScreenPage inherits Rectangle {
                     }
                 }
                 touch := TouchArea {
-                    enabled: ScreenState.ready;
+                    enabled: ScreenState.ready && !ScreenState.show-gif;
                     mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.default;
                     pointer-event(e) => {
                         if (e.button == PointerEventButton.left) {
@@ -239,26 +265,54 @@ export component ScreenPage inherits Rectangle {
                 }
             }
 
-            HorizontalLayout {
-                spacing: 8px;
-                Label { text: "Katman"; }
-                ComboBox {
-                    label: "Katman";
-                    width: 64px;
-                    model: ["1", "2", "3", "4", "5"];
-                    current-index <=> ScreenState.layer;
+            if ScreenState.show-gif: VerticalLayout {
+                spacing: 6px;
+                Hint { text: ScreenState.gif-info; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Sığdırma"; }
+                    ComboBox {
+                        label: "Sığdırma";
+                        model: ["Sığdır", "Kapla", "Uzat"];
+                        current-index <=> ScreenState.gif-fit;
+                        selected => { ScreenState.gif-fit-selected(self.current-index); }
+                    }
                 }
-                Button {
-                    text: "Ekrana gönder";
-                    primary: true;
-                    enabled: ScreenState.ready && !ScreenState.busy && ScreenState.design-index >= 0;
-                    clicked => { ScreenState.send(); }
+                HorizontalLayout {
+                    spacing: 12px;
+                    cross-axis-alignment: center;
+                    Label {
+                        text: "GIF gönderimi (deneysel)";
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        label: "GIF gönderimi (deneysel)";
+                        checked <=> ScreenState.gif-enabled;
+                        enabled: ScreenState.ready;
+                        toggled => { ScreenState.gif-toggled(self.checked); }
+                    }
+                }
+                Hint { text: "Cihazda henüz denenmedi ve belleğe çok yazar; önce sabit resim gönderimini deneyin, sonra açın."; }
+            }
+            Button {
+                text: "Gönder";
+                primary: true;
+                enabled: ScreenState.ready && !ScreenState.busy
+                    && (ScreenState.show-gif ? ScreenState.gif-enabled && ScreenState.gif-chosen
+                        : ScreenState.design-index >= 0);
+                clicked => {
+                    if (ScreenState.show-gif) {
+                        ScreenState.gif-send();
+                    } else {
+                        ScreenState.send();
+                    }
                 }
             }
             if ScreenState.busy: VerticalLayout {
                 spacing: 2px;
                 ProgressBar { progress: ScreenState.progress; }
-                Hint { text: "Yükleniyor… %\{round(ScreenState.progress * 100)}"; }
+                Hint { text: (ScreenState.erasing ? "Ekran temizleniyor… %" : "Yükleniyor… %") + round(ScreenState.progress * 100); }
             }
             if ScreenState.confirm-text != "": VerticalLayout {
                 spacing: 6px;
@@ -296,11 +350,60 @@ export component ScreenPage inherits Rectangle {
                 }
                 Hint {
                     text: ScreenState.ready
-                        ? "Parçacıkları tuvalde sürükleyin, köşedeki tutamaçla boyutlandırın; boş alanı sürükleyince arka plan resmi kayar. Resim dosyasını pencereye de bırakabilirsiniz."
+                        ? "Resim ya da GIF seçip \"Gönder\"e basın. Dosyayı pencereye de bırakabilirsiniz."
                         : "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir.";
                 }
 
-                Section {
+                VerticalLayout {
+                    padding-top: 8px;
+                    spacing: 6px;
+                    Button {
+                        text: "Ekranı temizle";
+                        enabled: ScreenState.ready && !ScreenState.busy && !root.erase-ask;
+                        clicked => { root.erase-ask = true; }
+                    }
+                    if root.erase-ask: VerticalLayout {
+                        spacing: 6px;
+                        Label {
+                            text: "Standdaki TÜM resimler ve GIF'ler silinecek. İşlem yaklaşık 55 saniye sürer ve geri alınamaz.";
+                            wrap: word-wrap;
+                            font-size: 12px;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Button {
+                                text: "Evet, hepsini sil";
+                                enabled: ScreenState.ready && !ScreenState.busy;
+                                clicked => {
+                                    root.erase-ask = false;
+                                    ScreenState.erase();
+                                }
+                            }
+                            Button {
+                                text: "Vazgeç";
+                                clicked => { root.erase-ask = false; }
+                            }
+                        }
+                    }
+                }
+
+                Button {
+                    flat: true;
+                    icon: root.show-editor ? "\u{E70D}" : "\u{E76C}";
+                    text: "Tasarım düzenleyici";
+                    clicked => {
+                        root.show-editor = !root.show-editor;
+                        if (root.show-editor) {
+                            ScreenState.show-gif = false;
+                        }
+                    }
+                }
+                if root.show-editor: Hint {
+                    text: "Parçacıkları tuvalde sürükleyin, köşedeki tutamaçla boyutlandırın; boş alanı sürükleyince arka plan resmi kayar.";
+                }
+
+                if root.show-editor: Section {
                     title: "Tasarım";
                     ComboBox {
                         model: ScreenState.designs;
@@ -342,7 +445,7 @@ export component ScreenPage inherits Rectangle {
                     Hint { text: "Tasarımlar \"Kaydet ve uygula\" ya da \"Ekrana gönder\" ile kaydedilir."; }
                 }
 
-                if ScreenState.design-index >= 0: Section {
+                if root.show-editor && ScreenState.design-index >= 0: Section {
                     title: "Parçacıklar";
                     for name[i] in ScreenState.widgets: Rectangle {
                         height: 26px;
@@ -377,7 +480,7 @@ export component ScreenPage inherits Rectangle {
                     }
                 }
 
-                if ScreenState.widget-index >= 0: Section {
+                if root.show-editor && ScreenState.widget-index >= 0: Section {
                     title: "Seçili parçacık";
                     if ScreenState.widget-kind == 5: TextField {
                         text <=> ScreenState.widget-text;
@@ -431,7 +534,7 @@ export component ScreenPage inherits Rectangle {
                     }
                 }
 
-                if ScreenState.design-index >= 0: Section {
+                if root.show-editor && ScreenState.design-index >= 0: Section {
                     title: "Arka plan";
                     ColorPicker {
                         enabled: ScreenState.ready;
@@ -480,7 +583,29 @@ export component ScreenPage inherits Rectangle {
                     }
                 }
 
-                Section {
+                Button {
+                    flat: true;
+                    icon: root.show-options ? "\u{E70D}" : "\u{E76C}";
+                    text: "Gönderme ayarları";
+                    clicked => { root.show-options = !root.show-options; }
+                }
+                if root.show-options: Section {
+                    title: "Katman";
+                    ComboBox {
+                        label: "Katman";
+                        model: ["1", "2", "3", "4", "5"];
+                        current-index <=> ScreenState.layer;
+                    }
+                    Hint { text: "Sabit resmin yazılacağı katman."; }
+                }
+
+                Button {
+                    flat: true;
+                    icon: root.show-auto ? "\u{E70D}" : "\u{E76C}";
+                    text: "Otomatik güncelleme ve saat";
+                    clicked => { root.show-auto = !root.show-auto; }
+                }
+                if root.show-auto: Section {
                     title: "Otomatik güncelleme";
                     HorizontalLayout {
                         spacing: 12px;
@@ -534,7 +659,7 @@ export component ScreenPage inherits Rectangle {
                     Hint { text: "Saat bu yüzden panoda yok; standın kendi saatini eşitleyin."; }
                 }
 
-                Section {
+                if root.show-auto: Section {
                     title: "Standın saati";
                     Button {
                         text: "Saati eşitle";
@@ -557,47 +682,13 @@ export component ScreenPage inherits Rectangle {
                     }
                 }
 
-                Section {
-                    title: "GIF";
-                    HorizontalLayout {
-                        spacing: 12px;
-                        cross-axis-alignment: center;
-                        Label {
-                            text: "GIF gönderimi (deneysel)";
-                            wrap: word-wrap;
-                            horizontal-stretch: 1;
-                        }
-                        Toggle {
-                            label: "GIF gönderimi (deneysel)";
-                            checked <=> ScreenState.gif-enabled;
-                            enabled: ScreenState.ready;
-                            toggled => { ScreenState.gif-toggled(self.checked); }
-                        }
-                    }
-                    Hint { text: "Cihazda henüz denenmedi ve belleğe çok yazar; önce sabit resim gönderimini deneyin, sonra açın."; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Button {
-                            text: "GIF seç";
-                            enabled: ScreenState.ready && ScreenState.gif-enabled;
-                            clicked => { ScreenState.gif-pick(); }
-                        }
-                        ComboBox {
-                            model: ["Sığdır", "Kapla", "Uzat"];
-                            enabled: ScreenState.ready && ScreenState.gif-enabled;
-                            current-index <=> ScreenState.gif-fit;
-                            selected => { ScreenState.gif-fit-selected(self.current-index); }
-                        }
-                    }
-                    if ScreenState.gif-info != "": Hint { text: ScreenState.gif-info; }
-                    Button {
-                        text: "GIF'i gönder";
-                        enabled: ScreenState.ready && ScreenState.gif-enabled && ScreenState.gif-chosen && !ScreenState.busy;
-                        clicked => { ScreenState.gif-send(); }
-                    }
+                Button {
+                    flat: true;
+                    icon: root.show-thumbs ? "\u{E70D}" : "\u{E76C}";
+                    text: "Standdaki son görüntüler";
+                    clicked => { root.show-thumbs = !root.show-thumbs; }
                 }
-
-                Section {
+                if root.show-thumbs: Section {
                     title: "Standdaki son görüntüler";
                     Hint { text: "Programın gönderdiği son görüntüler; standın ekranı geri okunamaz."; }
                     Rectangle {

@@ -18,8 +18,8 @@ use apex_proto::keys::{
     parse_code_hex, KeyAction, LEFT_CLICK, MATRIX_LEN, USER_KEYS,
 };
 use apex_proto::screen::{
-    clock_packet, content_rect, data_packets, encode_pixels, prepare_packet, prepare_ready,
-    ClockTime, FrameHeader, Rect, CHUNK_GAP_MS, SCREEN_H, SCREEN_W,
+    clock_packet, content_rect, data_packets, encode_pixels, erase_ok, erase_packet,
+    prepare_packet, prepare_ready, ClockTime, FrameHeader, Rect, CHUNK_GAP_MS, SCREEN_H, SCREEN_W,
 };
 use apex_proto::{
     apply_checksum, check, decode_dongle_status, decode_dpi, decode_input_report, decode_options0,
@@ -209,6 +209,8 @@ pub enum Command {
     WiredCheck(WiredCheckArgs),
     /// Stand ekranına (128×128) sınama deseni yükle; `--yaz` gerekir
     ScreenTest(ScreenTestArgs),
+    /// Standdaki TÜM resim ve GIF'leri sil (geri alınamaz, ~55 sn); `--yaz` gerekir
+    ScreenErase(ScreenEraseArgs),
     /// En küçük güvenli paket aralığını ikiye bölerek bulur (her denemede sorar); `--yaz` gerekir
     ScreenTune(ScreenTuneArgs),
     /// Standın saatini yerel saatle eşitle; `--yaz` gerekir
@@ -347,6 +349,7 @@ pub fn run() -> Result<(), ProbeError> {
         Command::SetProfile(a) => cmd_set_profile(&a),
         Command::WiredCheck(a) => cmd_wired_check(&a),
         Command::ScreenTest(a) => cmd_screen_test(&a),
+        Command::ScreenErase(a) => cmd_screen_erase(&a),
         Command::ScreenTune(a) => cmd_screen_tune(&a),
         Command::Clock(a) => cmd_clock(&a),
     }
@@ -2274,6 +2277,38 @@ fn local_clock_time() -> ClockTime {
     }
 }
 
+#[derive(Debug, Args)]
+pub struct ScreenEraseArgs {
+    #[command(flatten)]
+    pub flag: WriteFlag,
+}
+
+fn cmd_screen_erase(a: &ScreenEraseArgs) -> Result<(), ProbeError> {
+    let packet = erase_packet();
+    if !a.flag.yaz {
+        println!("standdaki TÜM resim ve GIF'ler silinirdi: 1 paket (44)");
+        println!("paket:\n{}", hexdump(&packet.0));
+        println!("--yaz yok: paket gönderilmedi");
+        return Ok(());
+    }
+    refuse_if_driver_running()?;
+    require_dongle(DeviceArg::Dongle)?;
+    let info = pick_device(DeviceArg::Dongle)?;
+    let t = Transport::open(&info)?;
+    // Sürücü arada açılmış olabilir; göndermeden hemen önce bir kez daha denetle.
+    refuse_if_driver_running()?;
+    let resp = t.erase_screen(&packet, SafetyMode::Write, Duration::from_millis(100))?;
+    println!("cevap:\n{}", hexdump(&resp));
+    if erase_ok(&resp) {
+        println!("BAŞARILI: silme yaklaşık 55 sn sürer; bu sürede standa dokunmayın");
+        Ok(())
+    } else {
+        Err(ProbeError(
+            "BAŞARISIZ: beklenen cevap 2C AA AA 55 55".into(),
+        ))
+    }
+}
+
 fn cmd_clock(a: &ClockArgs) -> Result<(), ProbeError> {
     let time = local_clock_time();
     let packet = clock_packet(&time).map_err(err_text)?;
@@ -3313,6 +3348,15 @@ mod tests {
             assert_eq!(pattern_pixel(&rgb, 127, y), [255, 255, 0], "y={y}");
         }
         assert_eq!(pattern_pixel(&rgb, 64, 20), [0, 0, 128]);
+    }
+
+    #[test]
+    fn screen_erase_parses() {
+        let c = Cli::try_parse_from(["apexprobe", "screen-erase"]).unwrap();
+        let Command::ScreenErase(a) = c.command else {
+            panic!()
+        };
+        assert!(!a.flag.yaz);
     }
 
     #[test]

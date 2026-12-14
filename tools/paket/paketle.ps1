@@ -37,27 +37,11 @@ if (-not (Test-Path -LiteralPath $exeKaynak -PathType Leaf)) {
     throw "Derleme çıktısı bulunamadı: $exeKaynak"
 }
 
-$geciciKlasor = Join-Path ([IO.Path]::GetTempPath()) ('ApexPanel-paket-' + [Guid]::NewGuid().ToString('N'))
 $distKlasor = Join-Path $kok 'dist'
-New-Item -ItemType Directory -Force -Path $geciciKlasor | Out-Null
 New-Item -ItemType Directory -Force -Path $distKlasor | Out-Null
+$kurulumYolu = Join-Path $distKlasor 'ApexPanel-Kurulum.exe'
+Copy-Item -LiteralPath $exeKaynak -Destination $kurulumYolu -Force
 
-try {
-    Copy-Item -LiteralPath $exeKaynak -Destination (Join-Path $geciciKlasor 'apexpanel.exe')
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'kur.ps1') -Destination (Join-Path $geciciKlasor 'kur.ps1')
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'kur.cmd') -Destination (Join-Path $geciciKlasor 'kur.cmd')
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'kaldir.ps1') -Destination (Join-Path $geciciKlasor 'kaldir.ps1')
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'kaldir.cmd') -Destination (Join-Path $geciciKlasor 'kaldir.cmd')
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'KULLANIM.md') -Destination (Join-Path $geciciKlasor 'KULLANIM.md')
-
-    $zipYolu = Join-Path $distKlasor ('ApexPanel-' + $surum + '.zip')
-    Compress-Archive -Path (Join-Path $geciciKlasor '*') -DestinationPath $zipYolu -Force
-} finally {
-    if (Test-Path -LiteralPath $geciciKlasor) {
-        Remove-Item -LiteralPath $geciciKlasor -Recurse -Force
-    }
-}
-
-$paket = Get-Item -LiteralPath $zipYolu
-Write-Host ('Paket oluşturuldu: ' + $zipYolu)
+$paket = Get-Item -LiteralPath $kurulumYolu
+Write-Host ('Kurulum dosyası oluşturuldu (sürüm ' + $surum + '): ' + $kurulumYolu)
 Write-Host ('Boyutu: ' + $paket.Length + ' bayt')

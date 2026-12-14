@@ -1,6 +1,6 @@
 //! "Pil ve gösterge" sayfasının Slint ↔ `EditState` bağlantısı: pil bildirimi ve eşikleri, DPI
 //! göstergesi ve açılışta başlatma. Düzenlemeler yerel config'i değiştirir ve `dirty` yapar;
-//! kaydetme ortak alt çubuktan.
+//! kayıt kendiliğinden olur.
 
 use super::{model, AppWindow, BatteryState, Shell};
 use crate::config::OsdPosition;

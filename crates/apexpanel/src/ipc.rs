@@ -44,8 +44,12 @@ pub enum PipeRequest {
         #[serde(default)]
         wear_ok: bool,
     },
+    /// Standdaki tüm resim ve GIF'leri siler.
+    ScreenErase,
     ScreenStatus,
     ClockSync,
+    /// Açık kalmış `iot_driver` sürecini kapatır (yalnızca orijinal arayüz kapalıyken).
+    KillHelper,
 }
 
 /// `screen_status` cevabı.
@@ -54,6 +58,9 @@ pub struct ScreenStatus {
     pub busy: bool,
     /// Yükleme yüzdesi.
     pub progress: u8,
+    /// Süren iş ekran silme.
+    #[serde(default)]
+    pub erasing: bool,
     pub error: Option<String>,
     /// Otomatik panonun çizim uyarısı (hata değil).
     #[serde(default)]
@@ -130,6 +137,9 @@ pub struct StatusData {
     /// Son aygıt/yazma hatası; bir profil başarıyla uygulanınca temizlenir.
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Çakışma yalnızca açık kalmış `iot_driver` sürecinden.
+    #[serde(default)]
+    pub driver_leftover: bool,
 }
 
 #[cfg(test)]
@@ -215,6 +225,7 @@ mod tests {
         let old = r#"{"connected":true,"mouse_awake":true,"battery":null,"active_profile":"A","pinned":null,"driver_conflict":false,"dpi_stages":[],"active_stage":0,"config_broken":false}"#;
         let st: StatusData = serde_json::from_str(old).unwrap();
         assert_eq!(st.last_error, None);
+        assert!(!st.driver_leftover);
     }
 
     #[test]

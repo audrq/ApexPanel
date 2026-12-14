@@ -32,6 +32,13 @@ export component AppWindow inherits Window {
     // Ortak alt çubuk.
     in property <bool> dirty: false;
     in property <bool> saving: false;
+    // Kendiliğinden kayıt: bekliyor ya da sürüyor; durum metni.
+    in-out property <bool> auto-pending: false;
+    in-out property <string> apply-status: "";
+    in property <bool> apply-error: false;
+    // Orijinal yazılım açıkken (ya da arka plan süreci kalmışken) gösterilen uyarı.
+    in property <bool> driver-conflict: false;
+    in property <bool> driver-leftover: false;
     // Bilgi çubuğu (uyarılar, sonuç iletileri); boşsa görünmez.
     in property <string> info-text: "";
     in property <bool> info-error: false;
@@ -39,6 +46,7 @@ export component AppWindow inherits Window {
     callback save-clicked();
     callback revert-clicked();
     callback info-dismissed();
+    callback kill-helper-clicked();
 
     property <[string]> pages: ["Fare", "Tuşlar", "Profiller", "Ekran", "Pil ve gösterge", "Yedek ve hakkında"];
 
@@ -114,6 +122,32 @@ export component AppWindow inherits Window {
             }
         }
 
+        // Orijinal yazılım uyarısı.
+        if root.driver-conflict: Rectangle {
+            background: Theme.danger.with-alpha(0.16);
+            vertical-stretch: 0;
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 32px;
+                padding-right: 32px;
+                spacing: 12px;
+                Text {
+                    text: root.driver-leftover
+                        ? "Orijinal yazılımın arka plan süreci (iot_driver) açık kalmış; fare bu yüzden görünmüyor."
+                        : "Orijinal sürücü çalışıyor — yazma durduruldu. Devam etmek için önce onu kapatın.";
+                    color: Theme.fg;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                if root.driver-leftover: Button {
+                    text: "Süreci kapat";
+                    clicked => { root.kill-helper-clicked(); }
+                }
+            }
+        }
+
         // Seçili sayfa.
         Rectangle {
             vertical-stretch: 1;
@@ -164,16 +198,26 @@ export component AppWindow inherits Window {
                 padding-left: 32px;
                 padding-right: 32px;
                 spacing: 10px;
-                alignment: end;
-                Button {
-                    text: "Geri al";
-                    enabled: root.dirty && !root.saving;
-                    clicked => { root.revert-clicked(); }
+                Text {
+                    text: root.apply-status;
+                    color: root.apply-error ? Theme.danger : Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                    horizontal-stretch: 1;
                 }
-                Button {
-                    text: root.saving ? "Uygulanıyor…" : "Kaydet ve uygula";
+                // Yalnızca kendiliğinden kaydedilemeyen (ekran ayarı, hata) durumda görünür.
+                if root.dirty && !root.auto-pending && !root.saving: Button {
+                    text: "Geri al";
+                    clicked => {
+                        root.apply-status = "";
+                        root.revert-clicked();
+                    }
+                }
+                if root.dirty && !root.auto-pending && !root.saving: Button {
+                    text: "Kaydet";
                     primary: true;
-                    enabled: root.dirty && !root.saving;
                     clicked => { root.save-clicked(); }
                 }
             }

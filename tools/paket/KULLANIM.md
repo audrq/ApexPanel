@@ -2,21 +2,22 @@
 
 ## Kurulum
 
-1. Zip dosyasını bir klasöre açın.
-2. `kur.cmd` dosyasına çift tıklayın.
+1. `ApexPanel-Kurulum.exe` dosyasını indirip çalıştırın.
+2. Windows SmartScreen uyarırsa **Ek bilgi > Yine de çalıştır** seçin.
+3. "ApexPanel kurulsun mu?" sorusuna **Tamam** deyin.
 
-Program `%LOCALAPPDATA%\Programs\ApexPanel` içine kurulur ve
-argümansız başlatılır. Başlat menüsündeki `ApexPanel` kısayolu
-ayar penceresini açar. Kurulumdan sonra zip klasörü silinebilir;
-programı oradan değil kurulu kopyadan çalıştırın. Yeniden kurulum
-(güncelleme) ayarlarınızı ve açılışta başlatma seçiminizi korur.
+Program `%LOCALAPPDATA%\Programs\ApexPanel` içine kurulur, başlatılır ve
+ayar penceresi açılır. Başlat menüsündeki `ApexPanel` kısayolu da ayar
+penceresini açar. Kurulumdan sonra indirilen dosya silinebilir. Güncelleme
+için yeni sürümün kurulum dosyasını çalıştırmak yeterlidir; ayarlarınız ve
+açılışta başlatma seçiminiz korunur.
 
 ## Kaldırma
 
-Kurulu klasördeki `kaldir.cmd` dosyasına çift tıklayın. Program
-kapatılır, Başlat menüsü kısayolu ve açılışta başlatma kaydı silinir
-ve kurulu klasör kaldırılır. Ayar klasörü
-`%APPDATA%\ApexPanel` silinmez; içindeki ayarlar ve yedekler korunur.
+Windows **Ayarlar > Uygulamalar > Yüklü uygulamalar** içinde `ApexPanel`
+için **Kaldır** seçin. Program kapatılır, Başlat menüsü kısayolu, açılışta
+başlatma kaydı ve kurulu klasör silinir. Ayar klasörü `%APPDATA%\ApexPanel`
+silinmez; içindeki ayarlar ve yedekler korunur.
 
 ## Tepsi simgesi
 

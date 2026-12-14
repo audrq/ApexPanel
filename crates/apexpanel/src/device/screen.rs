@@ -1,5 +1,6 @@
 //! Stand ekranına yükleme ve saat eşitleme. Ekran paketleri alıcının KENDİSİNE gider (röle yok);
-//! kablolu farede ekran yoktur. 37 ve 165 yalnızca `upload`dan, 40 yalnızca `set_clock`tan çıkar.
+//! kablolu farede ekran yoktur. 37 ve 165 yalnızca `upload`dan, 40 yalnızca `set_clock`tan, 44 yalnızca `erase`den
+//! çıkar.
 //!
 //! İşçi alıcıya bağlıyken: `DongleScreen::new(link)` ile ekranı alır. `upload` uzun sürer
 //! (tam ekran ~600 paket) ve çağıranın iş parçacığında koşar; `abort` alıcının çıkarılmasını ve
@@ -8,8 +9,9 @@
 use super::mouse::MouseLink;
 use apex_hid::{guard, HidError, Transport};
 use apex_proto::screen::{
-    clock_packet, content_rect, data_packets, encode_pixels, prepare_packet, prepare_ready,
-    ClockTime, FrameHeader, Rect, CHUNK, CHUNK_GAP_MS, LAYERS, MAX_FRAMES, SCREEN_H, SCREEN_W,
+    clock_packet, content_rect, data_packets, encode_pixels, erase_ok, erase_packet,
+    prepare_packet, prepare_ready, ClockTime, FrameHeader, Rect, CHUNK, CHUNK_GAP_MS, LAYERS,
+    MAX_FRAMES, SCREEN_H, SCREEN_W,
 };
 use apex_proto::{Packet, SafetyMode};
 use std::fmt;
@@ -30,6 +32,8 @@ pub trait ScreenLink {
     fn prepare(&self, p: &Packet) -> Result<[u8; 64], HidError>;
     /// 37 ya da 40 gönderir; cevap okunmaz.
     fn data(&self, p: &Packet) -> Result<(), HidError>;
+    /// 44 gönderir ve cevabını okur.
+    fn erase(&self, p: &Packet) -> Result<[u8; 64], HidError>;
     /// Orijinal sürücünün TAZE denetimi.
     fn driver_running(&self) -> bool;
 }
@@ -55,6 +59,11 @@ impl ScreenLink for DongleScreen<'_> {
 
     fn data(&self, p: &Packet) -> Result<(), HidError> {
         self.transport.send_only(p, SafetyMode::Write)
+    }
+
+    fn erase(&self, p: &Packet) -> Result<[u8; 64], HidError> {
+        self.transport
+            .erase_screen(p, SafetyMode::Write, PREPARE_DELAY)
     }
 
     fn driver_running(&self) -> bool {
@@ -199,6 +208,19 @@ pub fn upload(
     Ok(())
 }
 
+/// Standdaki TÜM resim ve GIF'leri siler (geri alınamaz). Aygıt silmeyi yaklaşık 55 sn
+/// sürdürür; bu süre boyunca beklemek çağıranın işidir.
+pub fn erase(link: &dyn ScreenLink) -> Result<(), UploadError> {
+    if link.driver_running() {
+        return Err(UploadError::DriverRunning);
+    }
+    if erase_ok(&link.erase(&erase_packet())?) {
+        Ok(())
+    } else {
+        Err(invalid("Stand silme komutunu onaylamadı"))
+    }
+}
+
 /// Standın saatini ayarlar; `t` sistem saatinden gelmelidir.
 pub fn set_clock(link: &dyn ScreenLink, t: &ClockTime) -> Result<(), UploadError> {
     let p = clock_packet(t).map_err(invalid)?;
@@ -225,6 +247,8 @@ mod tests {
         driver_after: Cell<Option<usize>>,
         /// Bu kadar paketten sonra gönderim hata verir (alıcı çıkarıldı).
         fail_after: Cell<Option<usize>>,
+        /// Silme cevabı onaylasın mı.
+        erase_ok: bool,
     }
 
     impl Fake {
@@ -257,6 +281,14 @@ mod tests {
             }
             self.sent.borrow_mut().push(*p);
             Ok(())
+        }
+        fn erase(&self, p: &Packet) -> Result<[u8; 64], HidError> {
+            self.sent.borrow_mut().push(*p);
+            let mut r = [0u8; 64];
+            if self.erase_ok {
+                r[..5].copy_from_slice(&[44, 170, 170, 85, 85]);
+            }
+            Ok(r)
         }
         fn driver_running(&self) -> bool {
             self.driver_after
@@ -447,6 +479,18 @@ mod tests {
             minute: 30,
             second: 0,
         }
+    }
+
+    #[test]
+    fn erase_checks_driver_and_response() {
+        let mut link = Fake::default();
+        assert!(matches!(erase(&link), Err(UploadError::Invalid(_))));
+        link.erase_ok = true;
+        assert_eq!(erase(&link), Ok(()));
+        assert_eq!(link.count(44), 2);
+        link.driver_after.set(Some(0));
+        assert_eq!(erase(&link), Err(UploadError::DriverRunning));
+        assert_eq!(link.count(44), 2);
     }
 
     #[test]

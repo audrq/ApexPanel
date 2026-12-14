@@ -23,6 +23,7 @@ const ID_EXIT: u32 = 901;
 const ID_SETTINGS: u32 = 902;
 
 pub const TIP_CONFLICT: &str = "Orijinal AJAZZ sürücüsü açık — cihaz bırakıldı";
+pub const TIP_LEFTOVER: &str = "iot_driver süreci açık kalmış — cihaz bırakıldı";
 pub const TIP_DISCONNECTED: &str = "Stand bağlı değil";
 pub const TIP_BROKEN: &str = "Ayar dosyası bozuk — değişiklikler kaydedilmiyor";
 
@@ -57,12 +58,15 @@ fn truncate_utf16(s: &str, max: usize) -> String {
 /// Tepsi ipucu metni. Windows ipucunu 127 UTF-16 birimiyle sınırlar.
 pub fn tooltip(
     conflict: bool,
+    leftover: bool,
     connected: bool,
     battery: Option<u8>,
     profile: &str,
     config_broken: bool,
 ) -> String {
-    let main = if conflict {
+    let main = if conflict && leftover {
+        TIP_LEFTOVER.to_string()
+    } else if conflict {
         TIP_CONFLICT.to_string()
     } else if !connected {
         TIP_DISCONNECTED.to_string()
@@ -251,7 +255,7 @@ mod tests {
     #[test]
     fn tooltip_normal_with_battery() {
         assert_eq!(
-            tooltip(false, true, Some(86), "Varsayılan", false),
+            tooltip(false, false, true, Some(86), "Varsayılan", false),
             "ApexPanel — Pil %86 — Profil: Varsayılan"
         );
     }
@@ -259,24 +263,35 @@ mod tests {
     #[test]
     fn tooltip_unknown_battery() {
         assert_eq!(
-            tooltip(false, true, None, "Oyun", false),
+            tooltip(false, false, true, None, "Oyun", false),
             "ApexPanel — Pil bilinmiyor — Profil: Oyun"
         );
     }
 
     #[test]
     fn tooltip_conflict_wins_over_disconnected() {
-        assert_eq!(tooltip(true, false, Some(50), "X", false), TIP_CONFLICT);
+        assert_eq!(
+            tooltip(true, false, false, Some(50), "X", false),
+            TIP_CONFLICT
+        );
+    }
+
+    #[test]
+    fn tooltip_conflict_names_leftover_helper() {
+        assert_eq!(tooltip(true, true, false, None, "X", false), TIP_LEFTOVER);
     }
 
     #[test]
     fn tooltip_disconnected() {
-        assert_eq!(tooltip(false, false, None, "X", false), TIP_DISCONNECTED);
+        assert_eq!(
+            tooltip(false, false, false, None, "X", false),
+            TIP_DISCONNECTED
+        );
     }
 
     #[test]
     fn tooltip_broken_config_warning_added() {
-        let t = tooltip(false, true, Some(10), "A", true);
+        let t = tooltip(false, false, true, Some(10), "A", true);
         assert!(t.starts_with("ApexPanel — Pil %10"));
         assert!(t.ends_with("Ayar dosyası bozuk — değişiklikler kaydedilmiyor"));
     }
@@ -284,7 +299,7 @@ mod tests {
     #[test]
     fn tooltip_never_exceeds_127_units() {
         let long = "ğ".repeat(200);
-        let t = tooltip(false, true, Some(100), &long, true);
+        let t = tooltip(false, false, true, Some(100), &long, true);
         assert!(t.encode_utf16().count() <= 127);
     }
 

@@ -258,11 +258,13 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     let s = sh.clone();
     g.on_gif_toggled(move |on| edit(&s, |st| st.edit_screen(|c| c.gif_enabled = on)));
     let s = sh.clone();
-    g.on_gif_pick(move || {
-        if let Some(path) = filedlg::pick_gif(filedlg::active_window()) {
-            choose_gif(&s, path);
+    g.on_media_pick(move || {
+        if let Some(path) = filedlg::pick_media(filedlg::active_window()) {
+            choose_media(&s, path);
         }
     });
+    let s = sh.clone();
+    g.on_erase(move || submit(&s, PipeRequest::ScreenErase));
     // Sığdırma kare sayısını değiştirmez (gönderirken okunur); yalnızca eski onay düşer.
     let s = sh.clone();
     g.on_gif_fit_selected(move |_| cancel_confirm(&s));
@@ -538,6 +540,35 @@ fn choose_gif(sh: &Shell, path: String) {
     *sh.screen.gif.borrow_mut() = chosen;
 }
 
+/// Sade akış: GIF ise GIF gönderimine, resimse parçacıksız "Resim" tasarımının arka planına.
+fn choose_media(sh: &Shell, path: String) {
+    let Some(win) = sh.win.upgrade() else {
+        return;
+    };
+    let g = win.global::<ScreenState>();
+    cancel_confirm(sh);
+    let gif = Path::new(&path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    if gif {
+        // Önizleme: ilk kare.
+        let preview = apex_screen::load_image(Path::new(&path)).map(|img| {
+            Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                img.as_raw(),
+                img.width(),
+                img.height(),
+            ))
+        });
+        choose_gif(sh, path);
+        g.set_show_gif(g.get_gif_chosen());
+        g.set_gif_preview(preview.unwrap_or_default());
+    } else if check_image(sh, &path) {
+        g.set_show_gif(false);
+        edit(sh, EditState::picture_design);
+        set_background(sh, path);
+    }
+}
+
 /// Pencereye bırakılan dosya: GIF açıksa GIF bölümüne; yoksa seçili resim parçacığına ya da
 /// arka plana.
 fn drop_file(sh: &Shell, path: &Path) {
@@ -555,7 +586,7 @@ fn drop_file(sh: &Shell, path: &Path) {
         .unwrap_or_default();
     let path = path.to_string_lossy().into_owned();
     if ext == "gif" && g.get_gif_enabled() {
-        choose_gif(sh, path);
+        choose_media(sh, path);
     } else if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif") {
         sh.info("Yalnızca png, jpg ve gif dosyaları kullanılabilir.", true);
     } else if sh.state.borrow().design().is_none() {
@@ -621,6 +652,10 @@ fn submit(sh: &Rc<Shell>, req: PipeRequest) {
     }
     cancel_confirm(sh);
     set_busy(sh, true, 0);
+    if let Some(w) = sh.win.upgrade() {
+        w.global::<ScreenState>()
+            .set_erasing(req == PipeRequest::ScreenErase);
+    }
     let unsaved = sh.state.borrow().screen_unsaved();
     if unsaved {
         sh.save_screen_then(move |sh, ok| {
@@ -707,9 +742,16 @@ fn apply_status(sh: &Shell, st: ScreenStatus) {
         return;
     }
     let finished = sh.screen.busy.get() && !st.busy;
+    let erased = g.get_erasing();
     set_busy(sh, st.busy, st.progress);
+    g.set_erasing(st.erasing);
     if finished && st.error.is_none() {
-        sh.info("Yükleme tamamlandı.", false);
+        let done = if erased {
+            "Ekran temizlendi."
+        } else {
+            "Yükleme tamamlandı."
+        };
+        sh.info(done, false);
     }
     g.set_error(st.error.or(st.warning).unwrap_or_default().into());
 }

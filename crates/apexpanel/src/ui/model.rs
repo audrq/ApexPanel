@@ -15,7 +15,7 @@ pub const MAX_THRESHOLDS: usize = 4;
 const OSD_DURATION_RANGE: (u32, u32) = (500, 5000);
 
 /// Pencerenin düzenlediği durum. Sayfalar `cfg` üzerinde değişiklik yapar ve `dirty` işaretler;
-/// "Kaydet ve uygula" sonrası `replace_saved`, "Geri al" ile `revert` çağrılır.
+/// Kayıt cevabı `apply_auto_saved` ya da `apply_saved` ile işlenir, "Geri al" `revert` çağırır.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EditState {
     pub cfg: Config,
@@ -52,6 +52,59 @@ impl EditState {
             self.saved = returned;
             self.dirty = true;
         }
+    }
+
+    /// Kendiliğinden kaydedilecek config; kaydedilecek değişiklik yoksa `None`. Ekran bölümü
+    /// kaydedilmiş hâlinde kalır: stand ekranına giden içerik yalnızca düğmeyle kaydedilir.
+    pub fn auto_save_config(&self) -> Option<Config> {
+        let c = Config {
+            screen: self.saved.screen.clone(),
+            ..self.cfg.clone()
+        };
+        (c != self.saved).then_some(c)
+    }
+
+    /// Kendiliğinden kaydın cevabı: ekran düzenlemesi ve bu arada yapılan düzenlemeler korunur.
+    pub fn apply_auto_saved(&mut self, sent: &Config, returned: Config) {
+        let screen = (self.cfg.screen != self.saved.screen).then(|| self.cfg.screen.clone());
+        let unchanged = Config {
+            screen: sent.screen.clone(),
+            ..self.cfg.clone()
+        } == *sent;
+        if unchanged {
+            self.reload(returned);
+        } else {
+            self.cfg.backup_path = returned.backup_path.clone();
+            self.cfg.screen = returned.screen.clone();
+            self.saved = returned;
+        }
+        if let Some(screen) = screen {
+            self.cfg.screen = screen;
+        }
+        self.dirty = self.cfg != self.saved;
+    }
+
+    /// Pencere kapanırken gönderilmesi gereken config. `inflight`: cevabı henüz gelmemiş kayıt;
+    /// onun ekran bölümü ezilmez ve aynı içerik ikinci kez gönderilmez. Karşılaştırma `inflight`
+    /// iledir: kaydedilmiş değere geri alınan bir düzenleme de gönderilmelidir.
+    pub fn flush_config(&self, inflight: Option<&Config>) -> Option<Config> {
+        let Some(f) = inflight else {
+            return self.auto_save_config();
+        };
+        let c = Config {
+            screen: f.screen.clone(),
+            ..self.cfg.clone()
+        };
+        (c != *f).then_some(c)
+    }
+
+    /// `sent` kaydında yer almayan, kendiliğinden kaydedilecek bir düzenleme var mı? Ekran
+    /// farkı sayılmaz: o düğmeyi bekler.
+    pub fn has_unsent(&self, sent: &Config) -> bool {
+        self.auto_save_config().is_some_and(|mut c| {
+            c.screen = sent.screen.clone();
+            c != *sent
+        })
     }
 
     /// Son alınan config'e döner.
@@ -310,6 +363,31 @@ impl EditState {
             ],
             ..Design::default()
         });
+    }
+
+    /// Sade akışın tasarımı: parçacıksız "Resim" (yoksa oluşturulur); arka planına resim konur.
+    pub fn picture_design(&mut self) {
+        let found = self
+            .cfg
+            .screen
+            .designs
+            .iter()
+            .position(|d| d.widgets.is_empty() && d.name.starts_with("Resim"));
+        match found {
+            Some(i) => self.select_design(i),
+            None => {
+                let name = if self.cfg.screen.design("Resim").is_none() {
+                    "Resim".into()
+                } else {
+                    self.free_design_name("Resim")
+                };
+                self.push_design(Design {
+                    name,
+                    widgets: Vec::new(),
+                    ..Design::default()
+                });
+            }
+        }
     }
 
     pub fn copy_design(&mut self) {
@@ -695,6 +773,13 @@ pub fn status_line(r: &Result<StatusData, ClientError>) -> (String, bool, Option
         Err(e) => (e.to_string(), false, None),
         Ok(st) => {
             let err = st.last_error.clone().filter(|e| !e.is_empty());
+            if st.driver_conflict && st.driver_leftover {
+                return (
+                    "iot_driver süreci açık — yazma durduruldu".into(),
+                    false,
+                    err,
+                );
+            }
             if st.driver_conflict {
                 return (
                     "Orijinal sürücü çalışıyor — yazma durduruldu".into(),
@@ -849,10 +934,63 @@ mod tests {
         });
         assert_eq!(c.0, "Orijinal sürücü çalışıyor — yazma durduruldu");
         assert_eq!(c.2.as_deref(), Some("x"));
+        let l = st(&|s| {
+            s.driver_conflict = true;
+            s.driver_leftover = true;
+        });
+        assert_eq!(l.0, "iot_driver süreci açık — yazma durduruldu");
         assert_eq!(
             status_line(&Err(ClientError::NoServer)),
             ("Arka plan çalışmıyor".into(), false, None)
         );
+    }
+
+    #[test]
+    fn auto_save_skips_screen_and_keeps_later_edits() {
+        let mut st = EditState::new(Config::default());
+        assert_eq!(st.auto_save_config(), None);
+        st.cfg.screen.auto_min_minutes += 1;
+        st.dirty = true;
+        assert_eq!(st.auto_save_config(), None);
+        st.set_switch_delay(900);
+        let sent = st.auto_save_config().unwrap();
+        assert_eq!(sent.screen, st.saved.screen);
+        assert_eq!(st.flush_config(Some(&sent)), None);
+        // Cevap beklenirken yeni düzenleme: korunur ve sonra gönderilir.
+        st.set_switch_delay(1200);
+        assert!(st.flush_config(Some(&sent)).is_some());
+        st.apply_auto_saved(&sent, sent.clone());
+        assert_eq!(st.cfg.switch_delay_ms, 1200);
+        let again = st.auto_save_config().unwrap();
+        st.apply_auto_saved(&again, again.clone());
+        assert_eq!(st.auto_save_config(), None);
+        // Ekran düzenlemesi düğmeyi bekler.
+        assert!(st.dirty);
+        assert_ne!(st.cfg.screen, st.saved.screen);
+    }
+
+    #[test]
+    fn flush_sends_value_reverted_while_in_flight() {
+        let mut st = EditState::new(Config::default());
+        let old = st.cfg.switch_delay_ms;
+        st.set_switch_delay(old + 100);
+        let sent = st.auto_save_config().unwrap();
+        st.set_switch_delay(old);
+        assert_eq!(st.auto_save_config(), None);
+        assert_eq!(st.flush_config(Some(&sent)).unwrap().switch_delay_ms, old);
+    }
+
+    #[test]
+    fn failed_save_with_screen_edit_is_not_resent() {
+        let mut st = EditState::new(Config::default());
+        st.cfg.screen.auto_min_minutes += 1;
+        st.set_switch_delay(900);
+        let sent = st.cfg.clone();
+        assert!(!st.has_unsent(&sent));
+        st.set_switch_delay(1200);
+        assert!(st.has_unsent(&sent));
+        // Yalnızca ekran kaydında bekleyen öteki düzenlemeler henüz gönderilmemiştir.
+        assert!(st.has_unsent(&st.screen_save_config()));
     }
 
     #[test]
