@@ -3,8 +3,10 @@
 
 mod bridge;
 mod client;
+mod filedlg;
 mod model;
 mod mouse_page;
+mod profiles_page;
 
 use crate::ipc::{PipeRequest, PipeResponse, StatusData, PIPE_NAME};
 use bridge::Bridge;
@@ -110,6 +112,7 @@ impl Shell {
         };
         win.set_dirty(dirty);
         mouse_page::refresh(&win, &names, &selected, profile.as_ref());
+        profiles_page::refresh(&win, &self.state.borrow());
     }
 
     fn handle_status(self: &Rc<Self>, r: Result<StatusData, ClientError>) {
@@ -245,6 +248,7 @@ pub fn run() -> i32 {
     SHELL.with(|s| *s.borrow_mut() = Some(shell.clone()));
     shell.install(&pencere);
     mouse_page::install(&shell, &pencere);
+    profiles_page::install(&shell, &pencere);
     shell.refresh_all();
 
     // İlk durum ve config yoklamayı beklemeden istenir (yoklama 1 sn sonra başlar).

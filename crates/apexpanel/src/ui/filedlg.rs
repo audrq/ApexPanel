@@ -1,0 +1,42 @@
+//! Win32 "Aç" iletişim kutusuyla exe seçimi.
+
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+
+/// Etkin pencere (arayüz iş parçacığının penceresi); `pick_exe`ya sahip olarak verilir.
+pub fn active_window() -> Option<HWND> {
+    // SAFETY: parametresiz sorgu; dönen tutamaç yalnızca hemen kullanılır.
+    let h = unsafe { GetActiveWindow() };
+    (!h.is_null()).then_some(h)
+}
+
+/// Kullanıcıya bir `.exe` seçtirir; tam yolu döndürür, vazgeçilirse `None`. Çağıran iş
+/// parçacığını iletişim kutusu kapanana dek bloklar (modal).
+pub fn pick_exe(owner: Option<HWND>) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let filter: Vec<u16> = "Programlar (*.exe)\0*.exe\0\0".encode_utf16().collect();
+    let title: Vec<u16> = "Program seç\0".encode_utf16().collect();
+    // SAFETY: OPENFILENAMEW tümüyle sıfırlanıp ardından gerekli alanlar dolduruluyor; işaret
+    // edilen tamponlar (buf, filter, title) çağrı boyunca yaşıyor.
+    unsafe {
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner.unwrap_or(null_mut());
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.lpstrInitialDir = null();
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+        if GetOpenFileNameW(&mut ofn) == 0 {
+            return None;
+        }
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]))
+}

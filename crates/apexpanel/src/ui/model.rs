@@ -2,7 +2,7 @@
 //! profil ve "kaydedilmedi" bayrağı; DPI kademesi düzenleme yardımcıları.
 
 use super::client::ClientError;
-use crate::config::{Config, Profile, MAX_STAGES};
+use crate::config::{Config, GameBinding, Profile, MAX_STAGES};
 use crate::ipc::StatusData;
 
 const DPI_MIN: u32 = 50;
@@ -74,6 +74,178 @@ impl EditState {
     pub fn profile_names(&self) -> Vec<String> {
         self.cfg.profiles.iter().map(|p| p.name.clone()).collect()
     }
+
+    /// Yeni profil açar (`from` verilirse kopyası), seçer ve `dirty` işaretler.
+    pub fn create_profile(&mut self, name: &str, from: Option<&str>) -> Result<(), String> {
+        create_profile(&mut self.cfg, name, from)?;
+        self.selected = name.trim().to_string();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Profili yeniden adlandırır; seçili profil buysa seçim yeni adı izler.
+    pub fn rename_profile(&mut self, old: &str, new: &str) -> Result<(), String> {
+        rename_profile(&mut self.cfg, old, new)?;
+        if self.selected == old {
+            self.selected = new.trim().to_string();
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Profili siler (bağlı oyun sayısı döner); seçili profil silindiyse varsayılana düşer.
+    pub fn delete_profile(&mut self, name: &str) -> Result<usize, String> {
+        let n = delete_profile(&mut self.cfg, name)?;
+        if self.selected == name {
+            self.selected = default_selection(&self.cfg);
+        }
+        self.dirty = true;
+        Ok(n)
+    }
+
+    /// Varsayılan profili değiştirir; değişiklik varsa `dirty` işaretler.
+    pub fn set_default(&mut self, name: &str) {
+        if self.cfg.profile(name).is_some() && self.cfg.default_profile != name {
+            self.cfg.default_profile = name.to_string();
+            self.dirty = true;
+        }
+    }
+
+    /// Geçiş gecikmesini 300–10000 ms'ye kırparak yazar; değişiklik varsa `dirty` işaretler.
+    pub fn set_switch_delay(&mut self, ms: u32) {
+        let ms = ms.clamp(SWITCH_DELAY_RANGE.0, SWITCH_DELAY_RANGE.1);
+        if self.cfg.switch_delay_ms != ms {
+            self.cfg.switch_delay_ms = ms;
+            self.dirty = true;
+        }
+    }
+}
+
+pub const SWITCH_DELAY_RANGE: (u32, u32) = (300, 10000);
+const PROFILE_NAME_MAX: usize = 32;
+
+fn valid_name(cfg: &Config, name: &str, except: Option<&str>) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Profil adı boş olamaz".into());
+    }
+    if name.chars().count() > PROFILE_NAME_MAX {
+        return Err(format!(
+            "Profil adı en fazla {PROFILE_NAME_MAX} karakter olabilir"
+        ));
+    }
+    if cfg
+        .profiles
+        .iter()
+        .any(|p| p.name == name && except != Some(p.name.as_str()))
+    {
+        return Err(format!("\"{name}\" adlı bir profil zaten var"));
+    }
+    Ok(name.to_string())
+}
+
+/// Yeni profil: `from` verilirse onun kopyası, yoksa varsayılan değerler (tuş ataması yok,
+/// uyku süresi farenin değerinde kalır).
+pub fn create_profile(cfg: &mut Config, name: &str, from: Option<&str>) -> Result<(), String> {
+    let name = valid_name(cfg, name, None)?;
+    let mut p = match from {
+        Some(f) => cfg
+            .profile(f)
+            .cloned()
+            .ok_or_else(|| format!("Kopyalanacak profil bulunamadı: {f}"))?,
+        None => Profile {
+            keys: Vec::new(),
+            sleep_s: None,
+            ..Profile::default()
+        },
+    };
+    p.name = name;
+    cfg.profiles.push(p);
+    Ok(())
+}
+
+/// Profili yeniden adlandırır; oyun bağları, varsayılan ve sabitlenmiş profil adları birlikte
+/// güncellenir.
+pub fn rename_profile(cfg: &mut Config, old: &str, new: &str) -> Result<(), String> {
+    if cfg.profile(old).is_none() {
+        return Err(format!("Profil bulunamadı: {old}"));
+    }
+    let new = valid_name(cfg, new, Some(old))?;
+    if new == old {
+        return Ok(());
+    }
+    for p in cfg.profiles.iter_mut().filter(|p| p.name == old) {
+        p.name = new.clone();
+    }
+    for g in cfg.games.iter_mut().filter(|g| g.profile == old) {
+        g.profile = new.clone();
+    }
+    if cfg.default_profile == old {
+        cfg.default_profile = new.clone();
+    }
+    if cfg.pinned_profile.as_deref() == Some(old) {
+        cfg.pinned_profile = Some(new);
+    }
+    Ok(())
+}
+
+/// Profili siler: varsayılan silinemez; ona bağlı oyunlar silinir (sayısı döner), sabitlenmişse
+/// sabitleme kalkar.
+pub fn delete_profile(cfg: &mut Config, name: &str) -> Result<usize, String> {
+    if cfg.profile(name).is_none() {
+        return Err(format!("Profil bulunamadı: {name}"));
+    }
+    if cfg.default_profile == name {
+        return Err("Varsayılan profil silinemez; önce başka bir profili varsayılan yapın".into());
+    }
+    cfg.profiles.retain(|p| p.name != name);
+    let before = cfg.games.len();
+    cfg.games.retain(|g| g.profile != name);
+    if cfg.pinned_profile.as_deref() == Some(name) {
+        cfg.pinned_profile = None;
+    }
+    Ok(before - cfg.games.len())
+}
+
+fn file_name(path: &str) -> &str {
+    path.trim().rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// Oyunu profile bağlar; yalnızca dosya adı saklanır (`C:\Oyun\CS2.exe` → `CS2.exe`). Aynı
+/// dosya adı (büyük/küçük harf duyarsız) zaten bağlıysa profili güncellenir.
+pub fn bind_game(cfg: &mut Config, exe_path: &str, profile: &str) -> Result<(), String> {
+    let exe = file_name(exe_path).trim();
+    if exe.is_empty() {
+        return Err("Program adı boş olamaz".into());
+    }
+    if !exe.to_ascii_lowercase().ends_with(".exe") || exe.len() <= 4 {
+        return Err("Program adı \".exe\" ile bitmeli (ör. cs2.exe)".into());
+    }
+    if cfg.profile(profile).is_none() {
+        return Err(format!("Profil bulunamadı: {profile}"));
+    }
+    match cfg
+        .games
+        .iter_mut()
+        .find(|g| file_name(&g.exe).eq_ignore_ascii_case(exe))
+    {
+        Some(g) => {
+            g.exe = exe.to_string();
+            g.profile = profile.to_string();
+        }
+        None => cfg.games.push(GameBinding {
+            exe: exe.to_string(),
+            profile: profile.to_string(),
+        }),
+    }
+    Ok(())
+}
+
+/// Oyun bağını kaldırır (dosya adı büyük/küçük harf duyarsız eşleşir).
+pub fn unbind_game(cfg: &mut Config, exe: &str) {
+    let name = file_name(exe);
+    cfg.games
+        .retain(|g| !file_name(&g.exe).eq_ignore_ascii_case(name));
 }
 
 /// Durum şeridi: (ana satır, bağlı mı, hata satırı). Hata satırı yalnızca `last_error` doluyken.
@@ -271,5 +443,133 @@ mod tests {
         let sent = st.cfg.clone();
         st.apply_saved(&sent, c2);
         assert_eq!(st.selected, "Varsayılan");
+    }
+
+    fn cfg3() -> Config {
+        let p = |n: &str| Profile {
+            name: n.into(),
+            ..Profile::default()
+        };
+        Config {
+            default_profile: "Varsayılan".into(),
+            pinned_profile: Some("Oyun".into()),
+            profiles: vec![p("Varsayılan"), p("Oyun"), p("Ofis")],
+            games: vec![
+                GameBinding {
+                    exe: "cs2.exe".into(),
+                    profile: "Oyun".into(),
+                },
+                GameBinding {
+                    exe: "word.exe".into(),
+                    profile: "Ofis".into(),
+                },
+            ],
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn rename_updates_games_default_and_pin() {
+        let mut c = cfg3();
+        rename_profile(&mut c, "Oyun", "FPS").unwrap();
+        assert!(c.profile("FPS").is_some() && c.profile("Oyun").is_none());
+        assert_eq!(c.games[0].profile, "FPS");
+        assert_eq!(c.games[1].profile, "Ofis");
+        assert_eq!(c.pinned_profile.as_deref(), Some("FPS"));
+        rename_profile(&mut c, "Varsayılan", "Ana").unwrap();
+        assert_eq!(c.default_profile, "Ana");
+        assert!(rename_profile(&mut c, "Ana", "Ofis").is_err());
+        assert!(rename_profile(&mut c, "Ana", "  ").is_err());
+        assert!(rename_profile(&mut c, "Yok", "X").is_err());
+        // Aynı ada (boşluk kırpılarak) yeniden adlandırma zararsızdır.
+        rename_profile(&mut c, "Ana", " Ana ").unwrap();
+        assert_eq!(c.default_profile, "Ana");
+    }
+
+    #[test]
+    fn delete_default_refused() {
+        let mut c = cfg3();
+        let before = c.clone();
+        assert!(delete_profile(&mut c, "Varsayılan").is_err());
+        assert_eq!(c, before);
+        assert!(delete_profile(&mut c, "Yok").is_err());
+    }
+
+    #[test]
+    fn delete_removes_bound_games_and_pin() {
+        let mut c = cfg3();
+        assert_eq!(delete_profile(&mut c, "Oyun").unwrap(), 1);
+        assert!(c.profile("Oyun").is_none());
+        assert_eq!(c.games.len(), 1);
+        assert_eq!(c.games[0].exe, "word.exe");
+        assert_eq!(c.pinned_profile, None);
+        assert_eq!(delete_profile(&mut c, "Ofis").unwrap(), 1);
+        assert!(c.games.is_empty());
+    }
+
+    #[test]
+    fn create_rejects_duplicate_and_empty() {
+        let mut c = cfg3();
+        assert!(create_profile(&mut c, "", None).is_err());
+        assert!(create_profile(&mut c, "   ", None).is_err());
+        assert!(create_profile(&mut c, "Oyun", None).is_err());
+        assert!(create_profile(&mut c, &"a".repeat(33), None).is_err());
+        assert!(create_profile(&mut c, "Yeni", Some("Yok")).is_err());
+        assert_eq!(c.profiles.len(), 3);
+        // Boş yeni profil: varsayılan değerler, tuş ataması yok, uyku süresi farenin değerinde.
+        create_profile(&mut c, " Yeni ", None).unwrap();
+        let p = c.profile("Yeni").unwrap();
+        assert!(p.keys.is_empty() && p.sleep_s.is_none());
+        // Kopya: ayarlar taşınır.
+        c.profiles[1].dpi_stages = vec![400, 800];
+        c.profiles[1].keys = vec!["01 00 F0 00".into(); 6];
+        c.profiles[1].sleep_s = Some(60);
+        create_profile(&mut c, "Kopya", Some("Oyun")).unwrap();
+        let k = c.profile("Kopya").unwrap();
+        assert_eq!(k.dpi_stages, vec![400, 800]);
+        assert_eq!(k.keys.len(), 6);
+        assert_eq!(k.sleep_s, Some(60));
+    }
+
+    #[test]
+    fn bind_game_stores_file_name_case_insensitive() {
+        let mut c = cfg3();
+        bind_game(&mut c, r"C:\Oyunlar\Valorant.exe", "Oyun").unwrap();
+        assert_eq!(c.games.last().unwrap().exe, "Valorant.exe");
+        // Aynı dosya adı (farklı harf, farklı yol) yeni giriş açmaz, profili günceller.
+        bind_game(&mut c, "D:/x/VALORANT.EXE", "Ofis").unwrap();
+        assert_eq!(c.games.len(), 3);
+        assert_eq!(c.games[2].exe, "VALORANT.EXE");
+        assert_eq!(c.games[2].profile, "Ofis");
+        assert!(bind_game(&mut c, "readme.txt", "Oyun").is_err());
+        assert!(bind_game(&mut c, "", "Oyun").is_err());
+        assert!(bind_game(&mut c, "a.exe", "Yok").is_err());
+        unbind_game(&mut c, "valorant.exe");
+        assert_eq!(c.games.len(), 2);
+        unbind_game(&mut c, "yok.exe");
+        assert_eq!(c.games.len(), 2);
+    }
+
+    #[test]
+    fn edit_state_selection_follows_rename_and_delete() {
+        let mut st = EditState::new(cfg3());
+        st.selected = "Oyun".into();
+        st.rename_profile("Oyun", "FPS").unwrap();
+        assert_eq!(st.selected, "FPS");
+        assert!(st.dirty && st.profile().is_some());
+        st.delete_profile("FPS").unwrap();
+        assert_eq!(st.selected, "Varsayılan");
+        st.create_profile("Yeni", Some("Ofis")).unwrap();
+        assert_eq!(st.selected, "Yeni");
+        // Başka bir profilin silinmesi seçimi bozmaz.
+        st.delete_profile("Ofis").unwrap();
+        assert_eq!(st.selected, "Yeni");
+        // Başarısız işlem durumu kirletmez.
+        let mut s2 = EditState::new(cfg3());
+        assert!(s2.delete_profile("Varsayılan").is_err());
+        assert!(!s2.dirty);
+        s2.set_switch_delay(5);
+        assert_eq!(s2.cfg.switch_delay_ms, 300);
+        assert!(s2.dirty);
     }
 }
