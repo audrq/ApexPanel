@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+toml = "1"
 serde_json = "1"
 apex-proto = { path = "../apex-proto" }
 apex-hid = { path = "../apex-hid" }
