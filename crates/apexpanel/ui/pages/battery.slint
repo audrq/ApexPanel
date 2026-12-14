@@ -1,16 +1,188 @@
-import { VerticalBox } from "std-widgets.slint";
+import { Button, ComboBox, GroupBox, ScrollView, SpinBox, Switch, Palette } from "std-widgets.slint";
 
-// "Pil ve gösterge" sayfası (yer tutucu).
-export component BatteryPage inherits VerticalBox {
-    alignment: start;
-    padding: 24px;
-    Text {
-        text: "Pil ve gösterge";
-        font-size: 24px;
-        font-weight: 600;
-    }
-    Text {
-        text: "Hazırlanıyor";
-        opacity: 0.7;
+// "Pil ve gösterge" sayfasının durumu. Rust (`ui/battery_page.rs`) doldurur; değişiklikler geri
+// çağrılarla Rust'a gider, `EditState` değişir ve değerler geri yazılır.
+export global BatteryState {
+    in property <bool> ready: false;
+    in-out property <bool> notify: true;
+    in property <[int]> thresholds;
+    in property <bool> can-add-threshold: true;
+    in-out property <int> new-threshold: 20;
+    in-out property <bool> osd-enabled: true;
+    in-out property <int> osd-duration: 1500;
+    in-out property <int> osd-position: 0;
+    in-out property <bool> autostart: true;
+
+    callback notify-toggled(bool);
+    callback threshold-added(int);
+    callback threshold-removed(int);
+    callback osd-toggled(bool);
+    callback osd-duration-changed(int);
+    callback osd-position-selected(int);
+    callback autostart-toggled(bool);
+}
+
+component SectionTitle inherits Text {
+    font-size: 15px;
+    font-weight: 600;
+    color: Palette.foreground;
+}
+
+component Hint inherits Text {
+    font-size: 12px;
+    color: Palette.foreground.with-alpha(0.65);
+    wrap: word-wrap;
+}
+
+export component BatteryPage inherits Rectangle {
+    ScrollView {
+        VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            alignment: start;
+
+            Text {
+                text: "Pil ve gösterge";
+                font-size: 24px;
+                font-weight: 600;
+                color: Palette.foreground;
+            }
+            if !BatteryState.ready: Hint {
+                text: "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir.";
+            }
+
+            // Pil bildirimi ve eşikleri.
+            GroupBox {
+                title: "Pil";
+                content-padding: 8px;
+                VerticalLayout {
+                    spacing: 10px;
+                    Switch {
+                        text: "Pil azalınca bildir";
+                        checked <=> BatteryState.notify;
+                        enabled: BatteryState.ready;
+                        toggled => { BatteryState.notify-toggled(self.checked); }
+                    }
+                    Hint {
+                        text: "Pil yüzdesi bir eşiğin altına indiğinde bildirim gösterilir.";
+                    }
+                    SectionTitle { text: "Eşikler"; }
+                    if BatteryState.thresholds.length == 0: Hint {
+                        text: "Henüz eşik eklenmedi.";
+                    }
+                    for t in BatteryState.thresholds: HorizontalLayout {
+                        height: 36px;
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: "%\{t}";
+                            width: 56px;
+                            color: Palette.foreground;
+                            vertical-alignment: center;
+                        }
+                        Button {
+                            text: "Kaldır";
+                            enabled: BatteryState.ready;
+                            clicked => { BatteryState.threshold-removed(t); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        SpinBox {
+                            width: 120px;
+                            minimum: 1;
+                            maximum: 100;
+                            step-size: 1;
+                            enabled: BatteryState.ready;
+                            value <=> BatteryState.new-threshold;
+                        }
+                        Button {
+                            text: "Eşik ekle";
+                            enabled: BatteryState.ready && BatteryState.can-add-threshold;
+                            clicked => { BatteryState.threshold-added(BatteryState.new-threshold); }
+                        }
+                    }
+                    Hint {
+                        text: "En çok 4 eşik eklenebilir; liste büyükten küçüğe sıralı tutulur.";
+                    }
+                }
+            }
+
+            // DPI göstergesi.
+            GroupBox {
+                title: "DPI göstergesi";
+                content-padding: 8px;
+                VerticalLayout {
+                    spacing: 10px;
+                    Switch {
+                        text: "Göstergeyi göster";
+                        checked <=> BatteryState.osd-enabled;
+                        enabled: BatteryState.ready;
+                        toggled => { BatteryState.osd-toggled(self.checked); }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: "Süre";
+                            color: Palette.foreground;
+                            vertical-alignment: center;
+                        }
+                        SpinBox {
+                            width: 150px;
+                            minimum: 500;
+                            maximum: 5000;
+                            step-size: 100;
+                            enabled: BatteryState.ready;
+                            value <=> BatteryState.osd-duration;
+                            edited(v) => { BatteryState.osd-duration-changed(v); }
+                        }
+                        Text {
+                            text: "ms";
+                            color: Palette.foreground;
+                            vertical-alignment: center;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: "Konum";
+                            color: Palette.foreground;
+                            vertical-alignment: center;
+                        }
+                        ComboBox {
+                            width: 200px;
+                            model: ["Alt orta", "Üst orta", "Orta"];
+                            current-index <=> BatteryState.osd-position;
+                            enabled: BatteryState.ready;
+                            selected(v) => { BatteryState.osd-position-selected(self.current-index); }
+                        }
+                    }
+                    Hint {
+                        text: "Gösterge, DPI kademesi değiştiğinde bu süre boyunca görünür (500–5000 ms).";
+                    }
+                }
+            }
+
+            // Açılışta başlatma.
+            GroupBox {
+                title: "Başlangıç";
+                content-padding: 8px;
+                VerticalLayout {
+                    spacing: 10px;
+                    Switch {
+                        text: "Windows açılınca başlat";
+                        checked <=> BatteryState.autostart;
+                        enabled: BatteryState.ready;
+                        toggled => { BatteryState.autostart-toggled(self.checked); }
+                    }
+                    Hint {
+                        text: "Bu sayfadaki değişiklikler \"Kaydet ve uygula\" ile etkinleşir.";
+                    }
+                }
+            }
+        }
     }
 }

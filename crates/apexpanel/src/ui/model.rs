@@ -2,12 +2,15 @@
 //! profil ve "kaydedilmedi" bayrağı; DPI kademesi düzenleme yardımcıları.
 
 use super::client::ClientError;
-use crate::config::{Config, GameBinding, Profile, MAX_STAGES};
+use crate::config::{Config, GameBinding, OsdPosition, Profile, MAX_STAGES};
 use crate::ipc::StatusData;
 
 const DPI_MIN: u32 = 50;
 const DPI_MAX: u32 = 42000;
 const NEW_STAGE_STEP: u32 = 400;
+/// Pil eşiği sayısı üst sınırı.
+pub const MAX_THRESHOLDS: usize = 4;
+const OSD_DURATION_RANGE: (u32, u32) = (500, 5000);
 
 /// Pencerenin düzenlediği durum. Sayfalar `cfg` üzerinde değişiklik yapar ve `dirty` işaretler;
 /// "Kaydet ve uygula" sonrası `replace_saved`, "Geri al" ile `revert` çağrılır.
@@ -116,6 +119,63 @@ impl EditState {
         let ms = ms.clamp(SWITCH_DELAY_RANGE.0, SWITCH_DELAY_RANGE.1);
         if self.cfg.switch_delay_ms != ms {
             self.cfg.switch_delay_ms = ms;
+            self.dirty = true;
+        }
+    }
+
+    /// Pil bildirimini açar/kapatır; değişiklik varsa `dirty` işaretler.
+    pub fn set_battery_notify(&mut self, notify: bool) {
+        if self.cfg.battery.notify != notify {
+            self.cfg.battery.notify = notify;
+            self.dirty = true;
+        }
+    }
+
+    /// Pil eşiği ekler (1–100, yinelenemez, en çok 4); başarıda `dirty` işaretler.
+    pub fn add_threshold(&mut self, pct: u8) -> Result<(), String> {
+        add_threshold(&mut self.cfg, pct)?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Pil eşiğini kaldırır; eşik varsa `dirty` işaretler.
+    pub fn remove_threshold(&mut self, pct: u8) {
+        let before = self.cfg.battery.thresholds.len();
+        remove_threshold(&mut self.cfg, pct);
+        if self.cfg.battery.thresholds.len() != before {
+            self.dirty = true;
+        }
+    }
+
+    /// Gösterge süresini 500–5000 ms'ye kırparak yazar; değişiklik varsa `dirty` işaretler.
+    pub fn set_osd_duration(&mut self, ms: u32) {
+        let before = self.cfg.osd.duration_ms;
+        set_osd_duration(&mut self.cfg, ms);
+        if self.cfg.osd.duration_ms != before {
+            self.dirty = true;
+        }
+    }
+
+    /// DPI göstergesini açar/kapatır; değişiklik varsa `dirty` işaretler.
+    pub fn set_osd_enabled(&mut self, enabled: bool) {
+        if self.cfg.osd.enabled != enabled {
+            self.cfg.osd.enabled = enabled;
+            self.dirty = true;
+        }
+    }
+
+    /// Göstergenin konumunu değiştirir; değişiklik varsa `dirty` işaretler.
+    pub fn set_osd_position(&mut self, position: OsdPosition) {
+        if self.cfg.osd.position != position {
+            self.cfg.osd.position = position;
+            self.dirty = true;
+        }
+    }
+
+    /// Windows açılışında başlatmayı açar/kapatır; değişiklik varsa `dirty` işaretler.
+    pub fn set_autostart(&mut self, autostart: bool) {
+        if self.cfg.autostart != autostart {
+            self.cfg.autostart = autostart;
             self.dirty = true;
         }
     }
@@ -246,6 +306,66 @@ pub fn unbind_game(cfg: &mut Config, exe: &str) {
     let name = file_name(exe);
     cfg.games
         .retain(|g| !file_name(&g.exe).eq_ignore_ascii_case(name));
+}
+
+/// Pil eşiği ekler: 1–100 aralığında, yinelenemez, en çok `MAX_THRESHOLDS` tane; liste büyükten
+/// küçüğe sıralı kalır.
+pub fn add_threshold(cfg: &mut Config, pct: u8) -> Result<(), String> {
+    if !(1..=100).contains(&pct) {
+        return Err(format!("Eşik %{pct} 1–100 aralığında olmalı"));
+    }
+    if cfg.battery.thresholds.contains(&pct) {
+        return Err(format!("%{pct} eşiği zaten var"));
+    }
+    if cfg.battery.thresholds.len() >= MAX_THRESHOLDS {
+        return Err(format!("En fazla {MAX_THRESHOLDS} pil eşiği olabilir"));
+    }
+    cfg.battery.thresholds.push(pct);
+    cfg.battery.thresholds.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(())
+}
+
+/// Pil eşiğini kaldırır (eşik yoksa dokunmaz).
+pub fn remove_threshold(cfg: &mut Config, pct: u8) {
+    cfg.battery.thresholds.retain(|&t| t != pct);
+}
+
+/// Gösterge süresini 500–5000 ms'ye kırparak yazar.
+pub fn set_osd_duration(cfg: &mut Config, ms: u32) {
+    cfg.osd.duration_ms = ms.clamp(OSD_DURATION_RANGE.0, OSD_DURATION_RANGE.1);
+}
+
+/// Yedek etiketi: `backup-YYYYMMDD-HHMMSS.json` adlı dosyada "13.12.2026 23:19" gibi tarih,
+/// diğer adlarda yalnızca dosya adı; yedek yoksa "Henüz yedek alınmadı".
+pub fn backup_label(path: Option<&str>) -> String {
+    let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return "Henüz yedek alınmadı".into();
+    };
+    let name = file_name(path);
+    match backup_stamp(name) {
+        Some((yil, ay, gun, saat, dakika)) => {
+            format!("{gun:02}.{ay:02}.{yil:04} {saat:02}:{dakika:02}")
+        }
+        None => name.to_string(),
+    }
+}
+
+/// `backup-YYYYMMDD-HHMMSS.json` adından (yıl, ay, gün, saat, dakika) çıkarır; ad kalıba
+/// uymuyorsa `None`.
+fn backup_stamp(name: &str) -> Option<(u32, u32, u32, u32, u32)> {
+    let rest = name.strip_prefix("backup-")?.strip_suffix(".json")?;
+    let (tarih, saat) = rest.split_once('-')?;
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if tarih.len() != 8 || saat.len() != 6 || !digits(tarih) || !digits(saat) {
+        return None;
+    }
+    Some((
+        tarih[0..4].parse().ok()?,
+        tarih[4..6].parse().ok()?,
+        tarih[6..8].parse().ok()?,
+        saat[0..2].parse().ok()?,
+        saat[2..4].parse().ok()?,
+    ))
 }
 
 /// Durum şeridi: (ana satır, bağlı mı, hata satırı). Hata satırı yalnızca `last_error` doluyken.
@@ -571,5 +691,87 @@ mod tests {
         s2.set_switch_delay(5);
         assert_eq!(s2.cfg.switch_delay_ms, 300);
         assert!(s2.dirty);
+    }
+
+    #[test]
+    fn threshold_add_sorts_and_rejects_duplicates_and_range() {
+        let mut c = Config::default();
+        c.battery.thresholds.clear();
+        add_threshold(&mut c, 20).unwrap();
+        add_threshold(&mut c, 5).unwrap();
+        add_threshold(&mut c, 50).unwrap();
+        assert_eq!(c.battery.thresholds, vec![50, 20, 5]);
+        assert!(add_threshold(&mut c, 20).is_err(), "yinelenen eşik");
+        assert!(add_threshold(&mut c, 0).is_err(), "alt sınır dışı");
+        assert!(add_threshold(&mut c, 101).is_err(), "üst sınır dışı");
+        assert_eq!(c.battery.thresholds, vec![50, 20, 5]);
+        // `EditState` sarmalayıcısı başarıda `dirty` yapar, hatada dokunmaz.
+        let mut st = EditState::new(c);
+        assert!(!st.dirty);
+        assert!(st.add_threshold(20).is_err());
+        assert!(!st.dirty);
+        st.add_threshold(30).unwrap();
+        assert!(st.dirty);
+        assert_eq!(st.cfg.battery.thresholds, vec![50, 30, 20, 5]);
+        st.remove_threshold(30);
+        assert_eq!(st.cfg.battery.thresholds, vec![50, 20, 5]);
+    }
+
+    #[test]
+    fn threshold_max_four() {
+        let mut c = Config::default();
+        c.battery.thresholds.clear();
+        for pct in [10, 20, 30, 40] {
+            add_threshold(&mut c, pct).unwrap();
+        }
+        let err = add_threshold(&mut c, 50).unwrap_err();
+        assert!(err.contains('4'), "{err}");
+        assert_eq!(c.battery.thresholds, vec![40, 30, 20, 10]);
+        // Kaldırınca yer açılır; olmayan eşiğin kaldırılması zararsızdır.
+        remove_threshold(&mut c, 30);
+        assert_eq!(c.battery.thresholds, vec![40, 20, 10]);
+        remove_threshold(&mut c, 30);
+        assert_eq!(c.battery.thresholds, vec![40, 20, 10]);
+        add_threshold(&mut c, 50).unwrap();
+        assert_eq!(c.battery.thresholds, vec![50, 40, 20, 10]);
+    }
+
+    #[test]
+    fn osd_duration_clamped() {
+        let mut c = Config::default();
+        set_osd_duration(&mut c, 100);
+        assert_eq!(c.osd.duration_ms, 500);
+        set_osd_duration(&mut c, 90_000);
+        assert_eq!(c.osd.duration_ms, 5000);
+        set_osd_duration(&mut c, 1700);
+        assert_eq!(c.osd.duration_ms, 1700);
+        let mut st = EditState::new(c);
+        assert!(!st.dirty);
+        st.set_osd_duration(1700);
+        assert!(!st.dirty, "aynı değer `dirty` yapmaz");
+        st.set_osd_duration(2500);
+        assert!(st.dirty);
+    }
+
+    #[test]
+    fn backup_label_formats_date_and_handles_none() {
+        assert_eq!(backup_label(None), "Henüz yedek alınmadı");
+        assert_eq!(backup_label(Some("  ")), "Henüz yedek alınmadı");
+        assert_eq!(
+            backup_label(Some(
+                r"C:\Users\kullanici\AppData\Roaming\ApexPanel\backup-20261213-231900.json"
+            )),
+            "13.12.2026 23:19"
+        );
+        assert_eq!(
+            backup_label(Some("D:/yedekler/backup-20260101-000000.json")),
+            "01.01.2026 00:00"
+        );
+        // Kalıba uymayan ad yalnızca dosya adı olarak gösterilir.
+        assert_eq!(backup_label(Some(r"C:\yedekler\eski-yedek.json")), "eski-yedek.json");
+        assert_eq!(
+            backup_label(Some(r"C:\yedekler\backup-2026-1213.json")),
+            "backup-2026-1213.json"
+        );
     }
 }

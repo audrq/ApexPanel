@@ -1,6 +1,8 @@
 //! Ayar penceresi (`apexpanel.exe --ui`): arka plan parçasından ayrı, Slint tabanlı süreç.
 //! Arka plan parçası bu modüle hiç dokunmaz; pencere kapanınca süreç biter.
 
+mod about_page;
+mod battery_page;
 mod bridge;
 mod client;
 mod filedlg;
@@ -51,6 +53,8 @@ pub struct Shell {
     loaded: Cell<bool>,
     loading: Cell<bool>,
     saving: Cell<bool>,
+    /// Arka plan parçasının çalışıp çalışmadığı (son durum cevabına göre).
+    background_running: Cell<bool>,
     pending: RefCell<HashMap<u64, Done>>,
     next_id: Cell<u64>,
 }
@@ -101,28 +105,26 @@ impl Shell {
         let Some(win) = self.win.upgrade() else {
             return;
         };
-        let (dirty, names, selected, profile) = {
-            let st = self.state.borrow();
-            (
-                st.dirty,
-                st.profile_names(),
-                st.selected.clone(),
-                st.profile().cloned(),
-            )
-        };
-        win.set_dirty(dirty);
-        mouse_page::refresh(&win, &names, &selected, profile.as_ref());
-        profiles_page::refresh(&win, &self.state.borrow());
+        let st = self.state.borrow();
+        win.set_dirty(st.dirty);
+        let names = st.profile_names();
+        mouse_page::refresh(&win, &names, &st.selected, st.profile());
+        profiles_page::refresh(&win, &st);
+        battery_page::refresh(&win, &st, self.loaded.get());
+        about_page::refresh(&win, &st, self.background_running.get());
     }
 
     fn handle_status(self: &Rc<Self>, r: Result<StatusData, ClientError>) {
+        let running = r.is_ok();
         let (text, connected, err) = model::status_line(&r);
         if let Some(w) = self.win.upgrade() {
             w.set_status_text(text.into());
             w.set_connected(connected);
             w.set_error_text(err.unwrap_or_default().into());
+            about_page::refresh(&w, &self.state.borrow(), running);
         }
-        if r.is_ok() {
+        self.background_running.set(running);
+        if running {
             self.load_config();
         }
     }
@@ -242,6 +244,7 @@ pub fn run() -> i32 {
         loaded: Cell::new(false),
         loading: Cell::new(false),
         saving: Cell::new(false),
+        background_running: Cell::new(false),
         pending: RefCell::new(HashMap::new()),
         next_id: Cell::new(0),
     });
@@ -249,6 +252,8 @@ pub fn run() -> i32 {
     shell.install(&pencere);
     mouse_page::install(&shell, &pencere);
     profiles_page::install(&shell, &pencere);
+    battery_page::install(&shell, &pencere);
+    about_page::install(&shell, &pencere);
     shell.refresh_all();
 
     // İlk durum ve config yoklamayı beklemeden istenir (yoklama 1 sn sonra başlar).
