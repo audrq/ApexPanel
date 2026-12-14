@@ -22,13 +22,14 @@ Her faz kendi sohbetinde yürür (`Faz N: <ad>`). Her fazın planı `docs/superp
 - Gerçek hub ile pencere akışları (tepsi, profiller ve sabitleme, fare sayfası ve OSD, yedekten geri yükleme, açık/koyu tema) 2026-12-14 kullanıcı tarafından doğrulandı. Faz 3'ün elle doğrulamaları tamam.
 
 **Faz 4 sonucu:** Pencereye "Ekran" sayfası eklendi: 128×128 tuvalde sürükle-bırak tasarım (pil yüzdesi/çubuğu, DPI, profil, tarih, metin, resim; arka plan rengi ya da kırpılabilir resim), 5 katmana gönderme, deneysel GIF, standdaki son görüntüler, saat eşitleme, isteğe bağlı otomatik pano. Yeni `apex-screen` crate'i pencere ile arka planın ortak çizicisi; `apex_proto::screen` paketleri kurar. Ekran içeriği flash'a yazıldığı için panoda saat parçacığı yok, otomatik güncelleme varsayılan kapalı (en az 30 dk, günde 24), 50 yazmadan sonra onay istenir. Ölçüm (release, 2026-12-14): arka plan boşta 1,6 MB özel çalışma kümesi, 60 sn'de 78 ms CPU; pencere 5,2 MB (Ekran sayfasında 26–29 MB özel, 41–49 MB çalışma kümesi); exe 9,9 MB (sınır 10 MB'a yakın). Plan: [2026-12-14-faz4-stand-ekrani.md](superpowers/plans/2026-12-14-faz4-stand-ekrani.md).
-- Cihaza ekran ya da saat paketi henüz hiç gönderilmedi; protokol JS'ten çıkarıldı. Sırayla elle denenecek (orijinal sürücü kapalı):
-  1. `apexprobe clock --yaz`: standın saati doğru mu.
-  2. `apexprobe screen-test --yaz --katman 5`: köşeler sol üst kırmızı, sağ üst yeşil, sol alt mavi, sağ alt beyaz; üst blokların altında sarı şerit. Katman 5'in ekranda nasıl seçildiği.
-  3. Ekran sayfasından tasarım ve resim gönderme; güç kesip takınca görüntü duruyor mu.
-  4. Yükleme sürerken alıcıyı çıkarma; yeniden takıp tekrar gönderme.
-  5. Deneysel GIF (2-3 kare); resim katmanlarının üzerine yazıp yazmadığı.
-  6. Otomatik pano: pil/DPI değişince güncelleniyor mu, sayaçlar doğru mu.
-  7. Sayfada dosya seç pencereleri ve Explorer'dan dosya sürükleme.
+- Cihazda doğrulandı (2026-12-14): `screen-test --katman 5` 10 ms paket aralığıyla doğru görüntü verdi (1 ms'de parçalanıyordu); standın tuşu GIF, resim ve saat ekranları arasında geçiyor.
+- Kalan elle denemeler, sırayla (orijinal sürücü kapalı):
+  1. Saat ekranındaki saat doğru mu.
+  2. Ekran sayfasından katman 1'e tek bir resim; tuşla gezince sınama deseni hâlâ bir yerde mi, GIF bozulmuş mu.
+  3. Standın fişini çekip takınca resim ve GIF duruyor mu, saat ne oluyor.
+  4. Yükleme sürerken alıcıyı çıkarma; takıp yeniden gönderme.
+  5. Deneysel GIF (2-3 kare).
+  6. Otomatik pano: pil/DPI değişince güncelleme ve sayaçlar.
+  7. Dosya seç pencereleri ve Explorer'dan sürükleme.
 
 Faz 2'den 4'e kadar olan fazların ayrıntılı planları, Faz 1'de doğrulanan protokole göre yazılır.

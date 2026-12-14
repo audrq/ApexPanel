@@ -128,7 +128,9 @@ Güvenlik: `WRITE_ALLOWED` = 5, 37, 40, 80, 83, 84, 165; 165 bit7 taşısa da ya
 
 **Cihazda doğrulandı (2026-12-14, fotoğraf):** `screen-test --katman 5` ile 165 + 37 akışı, sütun öncelikli RGB565 büyük-endian düzeni ve katman yazımı doğru. 37 paketleri 1 ms arayla gönderilince alıcı bir kısmını sessizce kaçırıyor (görüntü parçalanıyor, sonda beyaz şerit); 10 ms arayla görüntü eksiksiz. Uygulama ve keşif aracı `CHUNK_GAP_MS` = 10 kullanır (tam kare ~7 sn). Daha küçük değer denenmedi.
 
-Açık (elle denemede bakılacak): 165'in silmeyi ne zaman yaptığı, cevapsız 37 paketlerinin kaybolup kaybolmadığı, GIF'in resim katmanlarının üzerine yazıp yazmadığı, gösterilen katmanın nasıl seçildiği, güç kesilince görüntünün kalıp kalmadığı.
+**Standdaki ekran sırası (kullanıcı gözlemi, 2026-12-14):** standdaki tuş üç ekran arasında sırayla geçiyor: GIF, sabit resim, saat. Saat görünümünü seçen bir komut yok; standın tuşu seçiyor. Orijinal arayüz sabit resim için katman 1-5 sunuyor (cihaz tanımı `layer 1-5`), ama tuş sırasında tek bir sabit resim ekranı var. Katman 5'e yazılan sınama deseni ekranda göründü. Katmanlar ayrı ayrı saklanıyor mu, yoksa stand yalnızca son yazılanı mı gösteriyor: **bilinmiyor**; arayüzdeki "Katman 1-5" seçimi bu netleşene kadar değiştirilmedi.
+
+Açık (elle denemede bakılacak): 165'in silmeyi ne zaman yaptığı, katmanların davranışı, GIF'in resim katmanlarıyla aynı alanı kullanıp kullanmadığı (katman 5 yazımından sonra GIF ekranı hâlâ sırada), güç kesilince görüntünün kalıp kalmadığı.
 
 ## Tasarımdaki 5 bilinmeyenin durumu
 | # | Bilinmeyen | Durum |
