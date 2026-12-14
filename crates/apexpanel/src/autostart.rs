@@ -50,7 +50,8 @@ fn open(access: u32) -> io::Result<HKEY> {
 }
 
 pub fn set(enabled: bool, exe: &Path) -> io::Result<()> {
-    if is_set(exe) == enabled {
+    // Kapatırken eşleşme aranmaz: eski bir exe yolunu gösteren kayıt da silinmelidir.
+    if enabled && is_set(exe) {
         return Ok(());
     }
     let key = open(KEY_SET_VALUE)?;
@@ -124,5 +125,9 @@ mod tests {
         assert!(is_set(exe));
         set(false, exe).unwrap();
         assert!(!is_set(exe));
+        // Eski yola ait kayıt da kapatınca silinir.
+        set(true, Path::new(r"C:\ApexPanel-eski\apexpanel.exe")).unwrap();
+        set(false, exe).unwrap();
+        assert!(!is_set(Path::new(r"C:\ApexPanel-eski\apexpanel.exe")));
     }
 }
