@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Button, ErrorText, Hint, Label, ProgressBar, Segmented, SpinBox, TextField, Toggle } from "../widgets.slint";
+import { Button, Card, CardTitle, ErrorText, Hint, Label, ProgressBar, Segmented, SpinBox, TextField, Toggle } from "../widgets.slint";
 import { Theme } from "../theme.slint";
 
 export struct ScreenThumb { label: string, image: image, present: bool }
@@ -75,27 +75,6 @@ export global ScreenState {
     callback erase();
     callback picture-fit-selected(int);
     callback gif-send();
-}
-
-component Card inherits Rectangle {
-    in property <length> gap: 4px;
-    in property <length> inner: 10px;
-    background: Theme.surface;
-    border-width: 1px;
-    border-color: Theme.line;
-    border-radius: 10px;
-    VerticalLayout {
-        padding: root.inner;
-        spacing: root.gap;
-        alignment: start;
-        @children
-    }
-}
-
-component CardTitle inherits Text {
-    color: Theme.fg;
-    font-size: 15px;
-    font-weight: 700;
 }
 
 // Kesik çizgili bırakma alanı; tıklayınca dosya seçtirir.
