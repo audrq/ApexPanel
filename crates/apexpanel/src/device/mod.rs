@@ -64,6 +64,8 @@ pub struct WorkerInit {
     pub backup_path: Option<String>,
     /// Config'te varsayılan profil yoksa farenin ayarları ilk çalıştırmada okunup bildirilir.
     pub need_first_profile: bool,
+    /// Config'teki `wired-write`: kablolu farede ayar yazma (varsayılan kapalı).
+    pub wired_write: bool,
 }
 
 /// Bekleyen profili ne zaman uygulayabileceğimizi söyleyen saf durum: yalnızca bağlı, fare
@@ -215,6 +217,7 @@ struct Worker {
     listener_fails: u32,
     backup_path: Option<String>,
     need_first: bool,
+    wired_write: bool,
     status: DeviceStatus,
     last_error: Option<String>,
     next_driver: Instant,
@@ -244,6 +247,7 @@ pub fn spawn(sink: EventSink, init: WorkerInit) -> Sender<DeviceCmd> {
                 listener_fails: 0,
                 backup_path: init.backup_path,
                 need_first: init.need_first_profile,
+                wired_write: init.wired_write,
                 status: DeviceStatus::default(),
                 last_error: None,
                 next_driver: now,
@@ -441,7 +445,7 @@ impl Worker {
         };
         let inner: Box<dyn MouseLink> = match info.kind {
             DeviceKind::Dongle => Box::new(DongleLink(t)),
-            DeviceKind::WiredMouse => Box::new(WiredLink(t)),
+            DeviceKind::WiredMouse => Box::new(WiredLink::new(t, self.wired_write)),
         };
         self.link = Some(Box::new(GuardedLink::new(
             inner,
@@ -1048,6 +1052,68 @@ mod tests {
         );
         assert!(gate.pending.is_none(), "profil atıldı, yeniden denenmez");
         assert!(mouse::WIRED_WRITE_MSG.contains("Kablolu bağlantıda ayar yazma henüz doğrulanmadı"));
+    }
+
+    #[test]
+    fn wired_write_goes_through_same_gates() {
+        let wired = |write: bool| mouse::fake::WiredFake {
+            mouse: std::rc::Rc::new(FakeMouse::new()),
+            write,
+        };
+
+        // Bayrak kapalı: kablolu bağlantıya hiç SET gitmez (yedek bile alınmaz).
+        let t = Tmp::new("wired-off");
+        let m = wired(false);
+        let (mut backup, mut gate) = (None, ready_gate());
+        gate.set_pending(profile("Oyun", 250), 1);
+        assert_eq!(
+            run_pending(&mut gate, &m, &mut backup, &t.0),
+            Step::ReadOnly
+        );
+        assert_eq!(m.mouse.calls(), 0);
+
+        // Bayrak açık: önce yedek, sonra SET'ler, en son geri okuma.
+        let t = Tmp::new("wired-on");
+        let m = wired(true);
+        let (mut backup, mut gate) = (None, ready_gate());
+        gate.set_pending(profile("Oyun", 250), 1);
+        let step = run_pending(&mut gate, &m, &mut backup, &t.0);
+        assert!(matches!(step, Step::Applied { .. }), "{step:?}");
+        assert!(backup.as_ref().is_some_and(|p| Path::new(p).is_file()));
+        let sets = m.mouse.sets();
+        assert_eq!(sets[0], 5, "önce yuva değişir");
+        assert!(sets.contains(&83) && sets.iter().all(|c| [5, 83, 84].contains(c)));
+        assert_eq!(
+            m.mouse.0.borrow().o0[1][9],
+            apex_proto::rate_code(250).unwrap()
+        );
+        let log = m.mouse.0.borrow().log.clone();
+        let last_set = log.iter().rposition(|(c, _)| c & 0x80 == 0).unwrap();
+        assert!(last_set + 1 < log.len(), "son SET'ten sonra geri okuma var");
+
+        // Orijinal sürücü çalışıyorsa bayrak açık olsa da hiçbir SET gitmez.
+        let t = Tmp::new("wired-driver");
+        let m = std::rc::Rc::new(wired(true));
+        let g = GuardedLink::new(Box::new(m.clone()), Box::new(|| true));
+        let (mut backup, mut gate) = (None, ready_gate());
+        gate.set_pending(profile("Oyun", 250), 1);
+        assert_eq!(
+            run_pending(&mut gate, &g, &mut backup, &t.0),
+            Step::Conflict
+        );
+        assert!(m.mouse.sets().is_empty());
+        assert!(gate.pending.is_some(), "profil korunur");
+
+        // Yedek alınamazsa (klasör yok) SET gitmez.
+        let t = Tmp::new("wired-nobackup");
+        let file = t.0.join("dosya");
+        std::fs::write(&file, "x").unwrap();
+        let m = wired(true);
+        let (mut backup, mut gate) = (None, ready_gate());
+        gate.set_pending(profile("Oyun", 250), 1);
+        let step = run_pending(&mut gate, &m, &mut backup, &file.join("alt"));
+        assert!(matches!(step, Step::BackupFailed(_)), "{step:?}");
+        assert!(m.mouse.sets().is_empty());
     }
 
     #[test]

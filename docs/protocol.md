@@ -9,7 +9,7 @@ Kayıtlar (`docs/captures/`): [write-probe.txt](captures/write-probe.txt) (Faz 2
 | Stand/2.4G alıcı: VID 0x3151, PID 0x5007 | Doğrulandı (2026-12-13) |
 | Komut arayüzü MI_02: usage_page **0xFFFF** (JS'teki 0xFF00 yanlış), usage 2, feature report 65 bayt (report id 0 + 64), giriş/çıkış raporu yok | Doğrulandı (2026-12-13) |
 | MI_01 COL04: usage_page 0xFFFF, usage 1, 4 baytlık giriş raporu (bildirimler) | Doğrulandı (2026-12-13) |
-| Fare, kablolu: VID 0x3151, PID 0x4026, aynı arayüz düzeni varsayımı | Doğrulanmadı: kablolu fare Faz 1'de denenmedi |
+| Fare, kablolu: VID 0x3151, PID 0x4026, aynı arayüz düzeni varsayımı | Doğrulanmadı: kablolu fare Faz 1'de denenmedi. Faz 3: `apexprobe wired-check --yaz` ile doğrulanacak; uygulamada `wired-write` bayrağıyla açılır (config.toml, varsayılan kapalı) |
 | Orijinal sürücü süreci `iot_driver_v193.exe` (sonek sürüme göre değişir); koruma `iot_driver` ile başlayan `.exe` adlarını yakalıyor | Doğrulandı (2026-12-13) |
 
 ## Paket ve sağlama

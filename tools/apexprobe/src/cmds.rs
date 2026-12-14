@@ -201,6 +201,8 @@ pub enum Command {
     GetProfile,
     /// Etkin profili değiştir; `--yaz` gerekir
     SetProfile(SetProfileArgs),
+    /// Kablolu fareyi (PID 0x4026) doğrudan okur; `--yaz` ile yazma yolunu üç adımda doğrular
+    WiredCheck(WiredCheckArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -333,6 +335,7 @@ pub fn run() -> Result<(), ProbeError> {
         Command::SetKey(a) => cmd_set_key(&a),
         Command::GetProfile => cmd_get_profile(),
         Command::SetProfile(a) => cmd_set_profile(&a),
+        Command::WiredCheck(a) => cmd_wired_check(&a),
     }
 }
 
@@ -601,9 +604,14 @@ fn mouse_items() -> Vec<MouseItem> {
     items
 }
 
-/// Fare okumalarını röleyle yapar; yalnızca aygıt G/Ç zaman aşımında (`Timeout`) aktarımı yeniden açar
+/// Fare okumalarını alıcıda röleyle, kablolu farede doğrudan yapar; yalnızca aygıt G/Ç zaman aşımında (`Timeout`) aktarımı yeniden açar
 /// (açılamazsa hata yayılır, örn. orijinal sürücü çalışıyorsa).
-fn probe_mouse(info: &DeviceInfo, gap: Duration) -> Result<Vec<Probe>, ProbeError> {
+fn probe_mouse(
+    info: &DeviceInfo,
+    device: DeviceArg,
+    gap: Duration,
+    delay: Duration,
+) -> Result<Vec<Probe>, ProbeError> {
     let mut t = Transport::open(info)?;
     let mut out = Vec::new();
     for (i, (key, name, value, bytes)) in mouse_items().into_iter().enumerate() {
@@ -613,7 +621,7 @@ fn probe_mouse(info: &DeviceInfo, gap: Duration) -> Result<Vec<Probe>, ProbeErro
         let (request, result) = match build_mouse_request(value, &bytes) {
             Err(e) => (None, Err(ProbeFail::Other(e.0))),
             Ok(p) => {
-                let r = t.exchange_mouse(&p, SafetyMode::ReadOnly);
+                let r = mouse_exchange(&t, device, &p, delay);
                 if matches!(r, Err(HidError::Timeout)) {
                     t = Transport::open(info)?;
                 }
@@ -657,31 +665,56 @@ fn relay_status_hex(info: &DeviceInfo) -> String {
     }
 }
 
-fn cmd_backup(c: &Common) -> Result<(), ProbeError> {
-    let (info, probes) = probe_all(c, Duration::from_millis(50))?;
-    let (cevaplar, gecerli) = backup_answers(&probes);
-    // Röle (fare okuması, F7) yalnızca alıcıda vardır; kablolu fareye gönderilmez.
-    let relay = if c.device == DeviceArg::Dongle {
-        let mouse = probe_mouse(&info, Duration::from_millis(50))?;
-        let (fare, fare_gecerli) = backup_answers(&mouse);
-        Some((fare, fare_gecerli, relay_status_hex(&info)))
-    } else {
-        None
-    };
-    let now = chrono::Local::now();
+/// Yedek belgesi. "fare" bölümü iki bağlantıda da aynı biçimde (211, 212_p0/212_p1, 208/208_p1, ...);
+/// `durum_f7` yalnızca alıcıda vardır (röle).
+fn backup_doc(
+    tarih: &str,
+    c: &Common,
+    product: &str,
+    cevaplar: (serde_json::Map<String, serde_json::Value>, usize),
+    fare: (serde_json::Map<String, serde_json::Value>, usize),
+    durum_f7: Option<String>,
+) -> serde_json::Value {
     let mut doc = serde_json::json!({
-        "tarih": now.to_rfc3339(),
-        "aygıt": format!("{} ({})", c.device.name(), info.product),
+        "tarih": tarih,
+        "aygıt": format!("{} ({})", c.device.name(), product),
         "pos": c.pos.name(),
         "algo": c.algo.name(),
-        "gecerli_sayisi": gecerli,
-        "cevaplar": cevaplar,
+        "gecerli_sayisi": cevaplar.1,
+        "cevaplar": cevaplar.0,
     });
-    if let (Some((fare, fare_gecerli, durum_f7)), Some(obj)) = (relay, doc.as_object_mut()) {
-        obj.insert("fare_gecerli_sayisi".into(), fare_gecerli.into());
-        obj.insert("fare".into(), fare.into());
-        obj.insert("durum_f7".into(), durum_f7.into());
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert("fare_gecerli_sayisi".into(), fare.1.into());
+        obj.insert("fare".into(), fare.0.into());
+        if let Some(f7) = durum_f7 {
+            obj.insert("durum_f7".into(), f7.into());
+        }
     }
+    doc
+}
+
+fn cmd_backup(c: &Common) -> Result<(), ProbeError> {
+    let (info, probes) = probe_all(c, Duration::from_millis(50))?;
+    let cevaplar = backup_answers(&probes);
+    // Fare okumaları alıcıda röleyle, kablolu farede doğrudan yapılır (röle komutları kablolu
+    // fareye gönderilmez); "fare" bölümü iki durumda da aynı biçimdedir.
+    let mouse = probe_mouse(
+        &info,
+        c.device,
+        Duration::from_millis(50),
+        Duration::from_millis(c.delay_ms),
+    )?;
+    let fare = backup_answers(&mouse);
+    let durum_f7 = (c.device == DeviceArg::Dongle).then(|| relay_status_hex(&info));
+    let now = chrono::Local::now();
+    let doc = backup_doc(
+        &now.to_rfc3339(),
+        c,
+        &info.product,
+        cevaplar,
+        fare,
+        durum_f7,
+    );
     let appdata =
         std::env::var("APPDATA").map_err(|_| ProbeError("APPDATA ortam değişkeni yok".into()))?;
     let dir = PathBuf::from(appdata).join("ApexPanel");
@@ -1508,6 +1541,328 @@ fn cmd_set_profile(a: &SetProfileArgs) -> Result<(), ProbeError> {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Kablolu fare: `wired-check`. Röle yok; istekler `Transport::exchange` ile doğrudan gider.
+// Okuma her zaman serbest; yazma yalnızca `--yaz` ile, geçerli yedekle ve üç küçük adımda:
+// (a) 83'ü değişikliksiz geri yaz, (b) debounce'u değiştirip özgün değere döndür, (c) 84'ü
+// değişikliksiz geri yaz. Her adımdan sonra geri okunur; uyuşmazlıkta özgün değer geri yazılır.
+// ---------------------------------------------------------------------------------------------
+
+/// Kablolu farede exchange gecikmesi (uygulamadaki `WIRED_DELAY` ile aynı).
+const WIRED_DELAY: Duration = Duration::from_millis(10);
+/// Kablolu bağlantıda uygulamanın yazdığı en yüksek tarama hızı; `wired-check` hızı hiç değiştirmez.
+const WIRED_MAX_RATE_HZ: u32 = 1000;
+/// Debounce sınaması için hedefin üst sınırı (ms).
+const WIRED_DEBOUNCE_MAX: u8 = 10;
+
+#[derive(Debug, Args)]
+pub struct WiredCheckArgs {
+    #[command(flatten)]
+    pub flag: WriteFlag,
+}
+
+/// `wired-check`in aygıt G/Ç'si: sınama sahte bir aygıtla yapılabilsin diye ayrı.
+trait WiredIo {
+    /// Okuma (`ReadOnly`); doğrudan alınan ham cevap.
+    fn get(&self, p: &Packet) -> Result<[u8; 64], HidError>;
+    /// SET (`Write`); cevap (ack) yok sayılır, G/Ç hatası döner.
+    fn set(&self, p: &Packet) -> Result<(), HidError>;
+}
+
+impl WiredIo for Transport {
+    fn get(&self, p: &Packet) -> Result<[u8; 64], HidError> {
+        self.exchange(p, SafetyMode::ReadOnly, WIRED_DELAY)
+    }
+
+    fn set(&self, p: &Packet) -> Result<(), HidError> {
+        self.exchange(p, SafetyMode::Write, WIRED_DELAY).map(|_| ())
+    }
+}
+
+/// Doğrudan (röle olmadan) alınan cevabı röle akışı gibi komut yankısına göre denetler.
+fn echo_checked(p: &Packet, r: [u8; 64]) -> Result<[u8; 64], HidError> {
+    if r[0] == p.cmd() {
+        Ok(r)
+    } else {
+        Err(HidError::InvalidResponse {
+            expected: p.cmd(),
+            got: r[0],
+            raw: Box::new(r),
+        })
+    }
+}
+
+/// Fare cevabını `device`a göre alır: alıcıda röleyle, kablolu farede doğrudan.
+fn mouse_exchange(
+    t: &Transport,
+    device: DeviceArg,
+    p: &Packet,
+    delay: Duration,
+) -> Result<[u8; 64], HidError> {
+    match device {
+        DeviceArg::Dongle => t.exchange_mouse(p, SafetyMode::ReadOnly),
+        DeviceArg::Wired => echo_checked(p, t.exchange(p, SafetyMode::ReadOnly, delay)?),
+    }
+}
+
+/// Debounce sınaması için hedef: özgün değerden farklı ve `WIRED_DEBOUNCE_MAX` ms'yi aşmayan
+/// en küçük sapma (altındaysa +1, 10 ve üstündeyse 9).
+pub fn debounce_target(orig: u8) -> u8 {
+    if orig < WIRED_DEBOUNCE_MAX {
+        orig + 1
+    } else {
+        WIRED_DEBOUNCE_MAX - 1
+    }
+}
+
+/// Doğrudan okur ve cevabın geçerli olduğunu doğrular (`read_mouse`un kablolu karşılığı).
+fn wired_read(io: &dyn WiredIo, req: &Packet) -> Result<[u8; 64], ProbeError> {
+    let r = io.get(req)?;
+    if validity(req, &r) != "geçerli" {
+        return Err(ProbeError(format!(
+            "geçersiz cevap (bayat tampon ya da boş):\n{}",
+            hexdump(&r)
+        )));
+    }
+    Ok(r)
+}
+
+/// 208 (yankısız): yuvanın matrisi; matrise benzemiyorsa hata.
+fn wired_read_matrix(io: &dyn WiredIo, slot: u8) -> Result<[u8; 64], ProbeError> {
+    let r = io.get(&build_get_keymatrix(slot))?;
+    if !matrix_plausible(&r) {
+        return Err(ProbeError(format!(
+            "208 cevabı (yuva {slot}) matrise benzemiyor (bayat ya da boş tampon):\n{}",
+            hexdump(&r)
+        )));
+    }
+    Ok(r)
+}
+
+/// Orijinal ayarı geri yazar (değişikliksiz `plan`), bekler, geri okur; `[8..64]` özgünle aynı mı.
+fn wired_restore(
+    io: &dyn WiredIo,
+    plan: &Plan,
+    req: &Packet,
+    original: &[u8; 64],
+    settle: Duration,
+    emit: &mut dyn FnMut(String),
+) -> bool {
+    emit(format!(
+        "özgün değer geri yazılıyor, paket:\n{}",
+        hexdump(&plan.packet.0)
+    ));
+    let sent = io.set(&plan.packet);
+    sleep(settle);
+    let read = wired_read(io, req);
+    let ok = match (&sent, &read) {
+        (Ok(()), Ok(after)) => {
+            emit(format!(
+                "geri okuma [8..64]: {}",
+                diff_report(original, after)
+            ));
+            original[8..64] == after[8..64]
+        }
+        _ => {
+            if let Err(e) = &sent {
+                emit(format!("geri yazma hatası: {e}"));
+            }
+            if let Err(e) = &read {
+                emit(format!("geri okuma hatası: {e}"));
+            }
+            false
+        }
+    };
+    emit(if ok {
+        "özgün değer geri yüklendi (doğrulandı)".to_string()
+    } else {
+        "UYARI: özgün değer geri DOĞRULANAMADI; yedekten elle geri yükleyin".to_string()
+    });
+    ok
+}
+
+/// (b) adımı: debounce'u `target`a yazar ve geri okur; özgün değere dönüş çağıranın işidir.
+/// `sent` SET'in gönderilmeye başlandığını işaretler (hata olsa da özgün değer geri yazılır).
+fn wired_debounce_step(
+    io: &dyn WiredIo,
+    req: &Packet,
+    before: &[u8; 64],
+    target: u8,
+    settle: Duration,
+    sent: &mut bool,
+    emit: &mut dyn FnMut(String),
+) -> Result<(), ProbeError> {
+    let plan = build_set_debounce(before, target)?;
+    emit(format!(
+        "(b) debounce {} -> {target} ms, paket:\n{}",
+        decode_options0(before).map_err(err_text)?.debounce_ms,
+        hexdump(&plan.packet.0)
+    ));
+    *sent = true;
+    io.set(&plan.packet)?;
+    sleep(settle);
+    let after = wired_read(io, req)?;
+    emit(format!(
+        "geri okuma [8..64]: {}",
+        diff_report(before, &after)
+    ));
+    let (ob, oa) = (
+        decode_options0(before).map_err(err_text)?,
+        decode_options0(&after).map_err(err_text)?,
+    );
+    // Yalnızca debounce değişmeli; öteki alanlar (hız, uyku, kaldırma, ...) aynı kalmalı.
+    let want = apex_proto::MouseOptions {
+        debounce_ms: target,
+        ..ob
+    };
+    if oa == want {
+        emit("debounce değişimi doğrulandı".to_string());
+        Ok(())
+    } else {
+        Err(ProbeError(format!(
+            "DOĞRULANAMADI: debounce {target} ms beklenirken geri okunan: {oa:?}"
+        )))
+    }
+}
+
+/// `wired-check` gövdesi. `yaz` kapalıyken yalnızca okur ve basar. Çıktı `emit` ile satır satır
+/// verilir (aygıt takılırsa o ana dek yazılanlar görünsün).
+fn wired_check(
+    io: &dyn WiredIo,
+    yaz: bool,
+    settle: Duration,
+    emit: &mut dyn FnMut(String),
+) -> Result<(), ProbeError> {
+    // --- okuma ---
+    let req211 = build_mouse_request(MOUSE_GET_OPTIONPARAM0, &[])?;
+    let r211 = wired_read(io, &req211)?;
+    let o = decode_options0(&r211).map_err(err_text)?;
+    emit(format!("211 (OPTIONPARAM0):\n{}\n{o:?}", hexdump(&r211)));
+    if o.report_rate_hz > WIRED_MAX_RATE_HZ {
+        emit(format!(
+            "not: tarama hızı {} Hz; kablolu hız {WIRED_MAX_RATE_HZ} Hz üstünde yazılmaz \
+             (aşağıdaki adımlar hızı değiştirmez)",
+            o.report_rate_hz
+        ));
+    }
+    for slot in [0u8, 1] {
+        let req = build_mouse_request(MOUSE_GET_OPTIONPARAM1, &[(1, slot)])?;
+        let r = wired_read(io, &req)?;
+        let d = decode_dpi(&r).map_err(err_text)?;
+        emit(format!(
+            "212 yuva {slot} (OPTIONPARAM1):\n{}\nDPI: etkin kademe {} (0 tabanlı), \
+             üst sınır {}, kademeler {:?}",
+            hexdump(&r),
+            d.active,
+            d.max_stages,
+            d.stages
+        ));
+    }
+    for slot in [0u8, 1] {
+        let r = wired_read_matrix(io, slot)?;
+        emit(format!(
+            "208 yuva {slot} (KEYMATRIX):\n{}\n{}",
+            hexdump(&r),
+            format_matrix(&r)
+        ));
+    }
+    emit(format!("etkin yuva (211 [8]): {}", o.profile));
+    if !yaz {
+        emit("--yaz yok: paket gönderilmedi".to_string());
+        return Ok(());
+    }
+
+    // --- (a) 83'ü değişikliksiz geri yaz ---
+    let same0 = build_write_same(MOUSE_GET_OPTIONPARAM0, &r211)?;
+    emit(format!(
+        "(a) 83 değişikliksiz geri yazma, paket:\n{}",
+        hexdump(&same0.packet.0)
+    ));
+    io.set(&same0.packet)?;
+    sleep(settle);
+    let after_a = wired_read(io, &req211)?;
+    emit(format!(
+        "geri okuma [8..64]: {}",
+        diff_report(&r211, &after_a)
+    ));
+    if r211[8..64] != after_a[8..64] {
+        let restored = wired_restore(io, &same0, &req211, &r211, settle, emit);
+        return Err(ProbeError(format!(
+            "(a) DOĞRULANAMADI: 83 değişikliksiz yazımdan sonra 211 değişti; özgün değer {}",
+            if restored {
+                "geri yazıldı"
+            } else {
+                "geri DOĞRULANAMADI"
+            }
+        )));
+    }
+    emit("(a) doğrulandı".to_string());
+
+    // --- (b) debounce'u değiştir, özgün değere döndür ---
+    let target = debounce_target(o.debounce_ms);
+    let mut sent = false;
+    let res_b = wired_debounce_step(io, &req211, &r211, target, settle, &mut sent, emit);
+    if sent {
+        let restored = wired_restore(io, &same0, &req211, &r211, settle, emit);
+        if !restored {
+            return Err(ProbeError(format!(
+                "(b) özgün debounce ({} ms) geri DOĞRULANAMADI: yedekten geri yükleyin{}",
+                o.debounce_ms,
+                res_b.err().map_or(String::new(), |e| format!(" ({e})"))
+            )));
+        }
+    }
+    res_b?;
+    emit("(b) doğrulandı, özgün debounce geri yüklendi".to_string());
+
+    // --- (c) 84'ü (etkin yuvanın DPI'ı) değişikliksiz geri yaz ---
+    let req212 = build_mouse_request(MOUSE_GET_OPTIONPARAM1, &[(1, o.profile)])?;
+    let r212 = wired_read(io, &req212)?;
+    decode_dpi(&r212).map_err(err_text)?;
+    let same1 = build_write_same(MOUSE_GET_OPTIONPARAM1, &r212)?;
+    emit(format!(
+        "(c) 84 değişikliksiz geri yazma (yuva {}), paket:\n{}",
+        o.profile,
+        hexdump(&same1.packet.0)
+    ));
+    io.set(&same1.packet)?;
+    sleep(settle);
+    let after_c = wired_read(io, &req212)?;
+    emit(format!(
+        "geri okuma [8..64]: {}",
+        diff_report(&r212, &after_c)
+    ));
+    if r212[8..64] != after_c[8..64] {
+        let restored = wired_restore(io, &same1, &req212, &r212, settle, emit);
+        return Err(ProbeError(format!(
+            "(c) DOĞRULANAMADI: 84 değişikliksiz yazımdan sonra 212 değişti; özgün değer {}",
+            if restored {
+                "geri yazıldı"
+            } else {
+                "geri DOĞRULANAMADI"
+            }
+        )));
+    }
+    emit("(c) doğrulandı".to_string());
+    emit(
+        "wired-check: tüm adımlar doğrulandı. Uygulamada kablolu yazmayı açmak için config.toml'a \
+         `wired-write = true` ekleyin (uygulamayı yeniden başlatın)"
+            .to_string(),
+    );
+    Ok(())
+}
+
+fn cmd_wired_check(a: &WiredCheckArgs) -> Result<(), ProbeError> {
+    if a.flag.yaz {
+        // Yedek yoksa aygıt hiç açılmaz.
+        require_backup(&app_dir()?)?;
+    }
+    let info = pick_device(DeviceArg::Wired)?;
+    // Orijinal sürücü çalışıyorsa `open` hata verir ve aygıta hiçbir şey gönderilmez.
+    let t = Transport::open(&info)?;
+    wired_check(&t, a.flag.yaz, WRITE_SETTLE, &mut |s| println!("{s}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2104,5 +2459,327 @@ mod tests {
         let mut c = a;
         c[7] = 0;
         assert_eq!(diff_report(&a, &c), "aynı");
+    }
+
+    // ---- wired-check ----
+
+    use std::cell::RefCell;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Fault {
+        None,
+        /// İlk debounce DEĞİŞTİREN 83 yazımı +5 bozuk saklanır (geri yazım düzgün).
+        DebounceOnce,
+        /// Debounce değiştiren her 83 yazımı bozuk saklanır (geri yükleme de başarısız).
+        DebounceAlways,
+        /// İlk 84 yazımı bir baytı bozar.
+        Set84Once,
+    }
+
+    struct WState {
+        o0: [u8; 64],
+        o1: [[u8; 64]; 8],
+        active: u8,
+        sets: Vec<Packet>,
+        fault: Fault,
+        fired: bool,
+    }
+
+    struct FakeWired(RefCell<WState>);
+
+    impl FakeWired {
+        fn new(hz: u32, fault: Fault) -> FakeWired {
+            let mut o0 = [0u8; 64];
+            o0[0] = 0xD3;
+            o0[9] = rate_code(hz).unwrap();
+            o0[10] = 4;
+            o0[24] = 0x01;
+            o0[40..46].copy_from_slice(&[0x14, 0x00, 0x00, 0x00, 0x2C, 0x01]);
+            o0[50] = 100;
+            o0[51] = 100;
+            o0[52] = 1;
+            let mut r1 = [0u8; 64];
+            r1[0] = 0xD4;
+            r1[3] = 8;
+            for (i, v) in [800u16, 1600, 3200].iter().enumerate() {
+                r1[8 + 2 * i..10 + 2 * i].copy_from_slice(&v.to_le_bytes());
+                r1[24 + 2 * i..26 + 2 * i].copy_from_slice(&v.to_le_bytes());
+            }
+            r1[40] = 0xFF;
+            FakeWired(RefCell::new(WState {
+                o0,
+                o1: [r1; 8],
+                active: 0,
+                sets: Vec::new(),
+                fault,
+                fired: false,
+            }))
+        }
+
+        fn sets(&self) -> Vec<u8> {
+            self.0.borrow().sets.iter().map(Packet::cmd).collect()
+        }
+    }
+
+    impl WiredIo for FakeWired {
+        fn get(&self, p: &Packet) -> Result<[u8; 64], HidError> {
+            let s = self.0.borrow();
+            match p.cmd() {
+                211 => {
+                    let mut r = s.o0;
+                    r[8] = s.active;
+                    Ok(r)
+                }
+                212 => {
+                    let mut r = s.o1[usize::from(p.0[1])];
+                    r[1] = p.0[1];
+                    Ok(r)
+                }
+                208 => {
+                    let mut r = [0u8; 64];
+                    for (i, c) in [0xF0u8, 0xF1, 0xF2, 0xF4, 0xF3].iter().enumerate() {
+                        r[4 * i..4 * i + 4].copy_from_slice(&[1, 0, *c, 0]);
+                    }
+                    Ok(r)
+                }
+                c => panic!("beklenmeyen GET {c}"),
+            }
+        }
+
+        fn set(&self, p: &Packet) -> Result<(), HidError> {
+            check(p.cmd(), SafetyMode::Write)?;
+            let mut s = self.0.borrow_mut();
+            s.sets.push(*p);
+            match p.cmd() {
+                83 => {
+                    let changes_debounce = p.0[10] != s.o0[10];
+                    let corrupt = changes_debounce
+                        && match s.fault {
+                            Fault::DebounceAlways => true,
+                            Fault::DebounceOnce => !s.fired,
+                            _ => false,
+                        };
+                    for (x, y) in [(8, 11), (12, 17), (24, 48), (50, 61)] {
+                        s.o0[x..y].copy_from_slice(&p.0[x..y]);
+                    }
+                    if corrupt {
+                        s.fired = true;
+                        s.o0[10] = p.0[10].wrapping_add(5);
+                    }
+                }
+                84 => {
+                    let a = usize::from(s.active);
+                    let mut r = p.0;
+                    r[0] = 0xD4;
+                    if s.fault == Fault::Set84Once && !s.fired {
+                        s.fired = true;
+                        r[8] ^= 0x01;
+                    }
+                    s.o1[a] = r;
+                }
+                c => panic!("beklenmeyen SET {c}"),
+            }
+            Ok(())
+        }
+    }
+
+    fn run_check(f: &FakeWired, yaz: bool) -> (Result<(), ProbeError>, String) {
+        let mut out = Vec::new();
+        let r = wired_check(f, yaz, Duration::ZERO, &mut |s| out.push(s));
+        (r, out.join("\n"))
+    }
+
+    #[test]
+    fn wired_check_without_yaz_reads_and_sends_nothing() {
+        let f = FakeWired::new(1000, Fault::None);
+        let (r, out) = run_check(&f, false);
+        assert!(r.is_ok(), "{r:?}");
+        assert!(f.0.borrow().sets.is_empty(), "paket gönderilmedi");
+        assert!(out.contains("211 (OPTIONPARAM0)"), "{out}");
+        assert!(
+            out.contains("212 yuva 0") && out.contains("212 yuva 1"),
+            "{out}"
+        );
+        assert!(
+            out.contains("208 yuva 1") && out.contains("01 00 F0 00"),
+            "{out}"
+        );
+        assert!(out.contains("--yaz yok"), "{out}");
+    }
+
+    #[test]
+    fn wired_check_yaz_writes_three_steps_and_restores_everything() {
+        // 4000 Hz: hız bayt'ı hiçbir pakette değişmez.
+        let f = FakeWired::new(4000, Fault::None);
+        let (o0, o1) = {
+            let s = f.0.borrow();
+            (s.o0, s.o1)
+        };
+        let (r, out) = run_check(&f, true);
+        assert!(r.is_ok(), "{r:?}\n{out}");
+        // (a) 83, (b) 83 + geri yazım 83, (c) 84.
+        assert_eq!(f.sets(), vec![83, 83, 83, 84]);
+        let s = f.0.borrow();
+        assert!(
+            s.sets
+                .iter()
+                .filter(|p| p.cmd() == 83)
+                .all(|p| p.0[9] == o0[9]),
+            "hız yazılmadı"
+        );
+        assert_eq!(s.sets[1].0[10], 5, "debounce 4 -> 5");
+        assert_eq!(s.sets[2].0[10], 4, "özgün debounce geri yazıldı");
+        assert_eq!(s.o0[8..64], o0[8..64]);
+        assert_eq!(s.o1[0][8..64], o1[0][8..64]);
+        assert!(out.contains("not: tarama hızı 4000 Hz"), "{out}");
+        assert!(out.contains("wired-write = true"), "{out}");
+    }
+
+    #[test]
+    fn wired_check_debounce_mismatch_restores_original_and_fails() {
+        let f = FakeWired::new(1000, Fault::DebounceOnce);
+        let orig = f.0.borrow().o0;
+        let (r, out) = run_check(&f, true);
+        let e = r.unwrap_err().0;
+        assert!(e.contains("DOĞRULANAMADI"), "{e}");
+        assert_eq!(
+            f.sets(),
+            vec![83, 83, 83],
+            "(c)'ye geçilmedi, özgün geri yazıldı"
+        );
+        assert_eq!(
+            f.0.borrow().o0[8..64],
+            orig[8..64],
+            "özgün değer geri geldi"
+        );
+        assert!(out.contains("geri yüklendi (doğrulandı)"), "{out}");
+    }
+
+    #[test]
+    fn wired_check_reports_when_restore_also_fails() {
+        let f = FakeWired::new(1000, Fault::DebounceAlways);
+        let (r, out) = run_check(&f, true);
+        let e = r.unwrap_err().0;
+        assert!(e.contains("geri DOĞRULANAMADI"), "{e}");
+        assert!(out.contains("UYARI"), "{out}");
+        assert_eq!(f.sets(), vec![83, 83, 83]);
+    }
+
+    #[test]
+    fn wired_check_set84_mismatch_restores_original_and_fails() {
+        let f = FakeWired::new(1000, Fault::Set84Once);
+        let o1 = f.0.borrow().o1[0];
+        let (r, _) = run_check(&f, true);
+        let e = r.unwrap_err().0;
+        assert!(
+            e.contains("(c) DOĞRULANAMADI") && e.contains("geri yazıldı"),
+            "{e}"
+        );
+        assert_eq!(f.sets(), vec![83, 83, 83, 84, 84]);
+        assert_eq!(f.0.borrow().o1[0][8..64], o1[8..64]);
+    }
+
+    #[test]
+    fn debounce_target_differs_and_stays_small() {
+        for orig in 0..=50u8 {
+            let t = debounce_target(orig);
+            assert_ne!(t, orig, "{orig}");
+            assert!(t <= WIRED_DEBOUNCE_MAX, "{orig} -> {t}");
+        }
+        assert_eq!(debounce_target(4), 5);
+        assert_eq!(debounce_target(9), 10);
+        assert_eq!(debounce_target(10), 9);
+    }
+
+    #[test]
+    fn wired_check_parses_and_yaz_is_opt_in() {
+        let c = Cli::try_parse_from(["apexprobe", "wired-check"]).unwrap();
+        let Command::WiredCheck(a) = c.command else {
+            panic!()
+        };
+        assert!(!a.flag.yaz);
+        let c = Cli::try_parse_from(["apexprobe", "wired-check", "--yaz"]).unwrap();
+        let Command::WiredCheck(a) = c.command else {
+            panic!()
+        };
+        assert!(a.flag.yaz);
+    }
+
+    #[test]
+    fn echo_checked_flags_stale_reply_and_keeps_raw() {
+        let req = build_mouse_request(MOUSE_GET_KEYMATRIX, &[]).unwrap();
+        let mut r = [0u8; 64];
+        r[0] = 0x01;
+        r[2] = 0xF0;
+        match echo_checked(&req, r) {
+            Err(HidError::InvalidResponse { expected, got, raw }) => {
+                assert_eq!((expected, got, *raw), (MOUSE_GET_KEYMATRIX, 0x01, r));
+            }
+            other => panic!("{other:?}"),
+        }
+        r[0] = MOUSE_GET_KEYMATRIX;
+        assert!(echo_checked(&req, r).is_ok());
+    }
+
+    #[test]
+    fn wired_backup_has_same_fare_format_and_passes_checks() {
+        // Kablolu okumalar: 211, 212_p0/p1 yankılı; 208/208_p1 yankısız ("YANKISIZ:").
+        let mut probes = Vec::new();
+        for (key, name, value, bytes) in mouse_items() {
+            let req = build_mouse_request(value, &bytes).unwrap();
+            let mut raw = [0u8; 64];
+            let result = match value {
+                MOUSE_GET_KEYMATRIX => {
+                    for (i, c) in [0xF0u8, 0xF1, 0xF2, 0xF4, 0xF3].iter().enumerate() {
+                        raw[4 * i..4 * i + 4].copy_from_slice(&[1, 0, *c, 0]);
+                    }
+                    echo_checked(&req, raw).map_err(mouse_fail)
+                }
+                MOUSE_GET_OPTIONPARAM1 => {
+                    raw[0] = 0xD4;
+                    raw[1] = bytes[0].1;
+                    echo_checked(&req, raw).map_err(mouse_fail)
+                }
+                _ => {
+                    raw[0] = value;
+                    if value == MOUSE_GET_OPTIONPARAM0 {
+                        raw[0] = 0xD3;
+                    }
+                    echo_checked(&req, raw).map_err(mouse_fail)
+                }
+            };
+            probes.push(Probe {
+                key,
+                name,
+                value,
+                request: Some(req),
+                result,
+            });
+        }
+        let c = Common {
+            device: DeviceArg::Wired,
+            pos: PosArg::Bit7,
+            algo: AlgoArg::Inv,
+            delay_ms: 10,
+        };
+        let doc = backup_doc(
+            "t",
+            &c,
+            "AJ159",
+            (serde_json::Map::new(), 0),
+            backup_answers(&probes),
+            None,
+        );
+        assert!(doc.get("durum_f7").is_none(), "röle durumu kabloluda yok");
+        let fare = doc["fare"].as_object().unwrap();
+        for k in ["211", "212_p0", "212_p1", "208", "208_p1"] {
+            assert!(fare.contains_key(k), "{k}");
+        }
+        assert!(fare["208"]
+            .as_str()
+            .unwrap()
+            .starts_with("YANKISIZ: 01 00 F0 00"));
+        assert!(check_backup_keymatrix(&doc, 0).is_ok());
+        assert!(check_backup_keymatrix(&doc, 1).is_ok());
     }
 }

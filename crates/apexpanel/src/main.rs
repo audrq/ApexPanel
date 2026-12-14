@@ -82,6 +82,7 @@ fn main() {
     let init = device::WorkerInit {
         backup_path: cfg.backup_path.clone(),
         need_first_profile: cfg.profile(&cfg.default_profile).is_none(),
+        wired_write: cfg.wired_write,
     };
     hub::run(cfg, path, outcome, exe, move |sink| {
         Some(device::spawn(sink, init))

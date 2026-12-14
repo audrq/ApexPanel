@@ -21,6 +21,9 @@ use std::time::Duration;
 pub const SETTLE: Duration = Duration::from_millis(200);
 /// Kablolu farede exchange gecikmesi (doğrulanmadı).
 const WIRED_DELAY: Duration = Duration::from_millis(10);
+/// Kablolu bağlantıda yazılacak en yüksek tarama hızı (daha yükseği kırpılır; kablolu 8000 Hz
+/// cihazda sınanmadı).
+pub const WIRED_MAX_RATE_HZ: u32 = 1000;
 /// Profildeki kaldırma mesafesinin cihaz üst sınırı.
 const LIFT_MAX: u8 = 10;
 pub const MAX_SLOT: u8 = 7;
@@ -37,6 +40,11 @@ pub trait MouseLink {
     /// Bu bağlantıdan SET gönderilebilir mi? Cihazda doğrulanmamış taşıyıcılar `false` döner.
     fn writable(&self) -> bool {
         true
+    }
+
+    /// Bu bağlantıdan yazılabilecek en yüksek tarama hızı (Hz); sınır yoksa `None`.
+    fn max_rate_hz(&self) -> Option<u32> {
+        None
     }
 }
 
@@ -60,20 +68,49 @@ impl MouseLink for DongleLink {
     }
 }
 
-/// Kablolu fare (röle yok). Taşıyıcı cihazda hiç doğrulanmadı: okuma serbest, YAZMA kapalı.
-pub struct WiredLink(pub Transport);
+/// Doğrudan (röle olmadan) alınan cevabı röle akışıyla aynı biçime sokar: ilk bayt komut değilse
+/// `InvalidResponse` (ham cevabı taşır). 208/209 yankısız cevap verir; çağıranlar bunu ham
+/// haliyle kullanır, öteki komutlarda bayat tampon geçersiz sayılır.
+pub fn echo_checked(p: &Packet, r: [u8; 64]) -> Result<[u8; 64], HidError> {
+    if r[0] == p.cmd() {
+        Ok(r)
+    } else {
+        Err(HidError::InvalidResponse {
+            expected: p.cmd(),
+            got: r[0],
+            raw: Box::new(r),
+        })
+    }
+}
+
+/// Kablolu fare (röle yok). Okuma serbest; YAZMA yalnızca `write` bayrağı açıkken (config'te
+/// `wired-write`, varsayılan kapalı: taşıyıcı `apexprobe wired-check --yaz` ile doğrulanana dek).
+pub struct WiredLink {
+    transport: Transport,
+    write: bool,
+}
+
+impl WiredLink {
+    pub fn new(transport: Transport, write: bool) -> Self {
+        Self { transport, write }
+    }
+}
 
 impl MouseLink for WiredLink {
     fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
-        if mode == SafetyMode::Write {
+        if mode == SafetyMode::Write && !self.write {
             // Savunma katmanı: üst katmanlar `writable()` ile zaten durdurur.
             return Err(HidError::Blocked(SafetyError::NotAllowedWrite(p.cmd())));
         }
-        self.0.exchange(p, mode, WIRED_DELAY)
+        echo_checked(p, self.transport.exchange(p, mode, WIRED_DELAY)?)
     }
 
     fn writable(&self) -> bool {
-        false
+        self.write
+    }
+
+    fn max_rate_hz(&self) -> Option<u32> {
+        Some(WIRED_MAX_RATE_HZ)
     }
 }
 
@@ -108,6 +145,10 @@ impl MouseLink for GuardedLink {
 
     fn writable(&self) -> bool {
         self.inner.writable()
+    }
+
+    fn max_rate_hz(&self) -> Option<u32> {
+        self.inner.max_rate_hz()
     }
 }
 
@@ -393,7 +434,12 @@ fn apply_profile(
     hooks: KeyHooks,
 ) -> Result<ApplyOutcome, MouseError> {
     let codes = super::keys::profile_codes(want)?.or(hooks.original);
-    let out = apply_want(l, slot, &Want::from_profile(want), settle, obs)?;
+    let mut w = Want::from_profile(want);
+    // Bağlantının desteklemediği yüksek tarama hızı (kablolu) en yüksek değere kırpılır.
+    if let (Some(max), Some(hz)) = (l.max_rate_hz(), w.rate_hz) {
+        w.rate_hz = Some(hz.min(max));
+    }
+    let out = apply_want(l, slot, &w, settle, obs)?;
     let Some(codes) = codes else { return Ok(out) };
     let k = super::keys::apply_keys(l, slot, &codes, settle, hooks.record)?;
     Ok(match (out, k) {
@@ -631,6 +677,44 @@ pub mod fake {
 
         fn writable(&self) -> bool {
             false
+        }
+    }
+
+    /// Kablolu fareyi bayrakla taklit eder (`WiredLink` gibi): `write` kapalıyken `writable()`
+    /// false; her durumda tarama hızı üst sınırı `WIRED_MAX_RATE_HZ`.
+    pub struct WiredFake {
+        pub mouse: std::rc::Rc<FakeMouse>,
+        pub write: bool,
+    }
+
+    impl MouseLink for WiredFake {
+        fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
+            if mode == SafetyMode::Write && !self.write {
+                return Err(HidError::Blocked(SafetyError::NotAllowedWrite(p.cmd())));
+            }
+            self.mouse.query(p, mode)
+        }
+
+        fn writable(&self) -> bool {
+            self.write
+        }
+
+        fn max_rate_hz(&self) -> Option<u32> {
+            Some(WIRED_MAX_RATE_HZ)
+        }
+    }
+
+    impl MouseLink for std::rc::Rc<WiredFake> {
+        fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
+            (**self).query(p, mode)
+        }
+
+        fn writable(&self) -> bool {
+            (**self).writable()
+        }
+
+        fn max_rate_hz(&self) -> Option<u32> {
+            (**self).max_rate_hz()
         }
     }
 
@@ -1138,6 +1222,55 @@ mod tests {
         assert_eq!(r, Err(MouseError::Driver));
         assert_eq!(inner.get(), 2, "ikinci SET denetimde durdu");
         assert_eq!(fake.sets().len(), 1, "yalnızca ilk SET aygıta ulaştı");
+    }
+
+    #[test]
+    fn wired_rate_clamped_to_1000() {
+        let wired = WiredFake {
+            mouse: std::rc::Rc::new(FakeMouse::new()),
+            write: true,
+        };
+        let apply1 = |l: &dyn MouseLink, hz: u32| {
+            let mut p = profile();
+            p.report_rate_hz = hz;
+            apply_profile(
+                l,
+                &p,
+                1,
+                Duration::ZERO,
+                &mut |_, _| Ok(()),
+                KeyHooks {
+                    record: &mut |_, _| Ok(()),
+                    original: None,
+                },
+            )
+        };
+        // 8000 Hz istendi: kablolu bağlantıda 1000 Hz yazılır; aynı istek yeniden fark çıkarmaz.
+        apply1(&wired, 8000).unwrap();
+        assert_eq!(wired.mouse.0.borrow().o0[1][9], rate_code(1000).unwrap());
+        assert_eq!(apply1(&wired, 8000), Ok(ApplyOutcome::Unchanged));
+        // Sınırın altındaki hız aynen yazılır.
+        apply1(&wired, 250).unwrap();
+        assert_eq!(wired.mouse.0.borrow().o0[1][9], rate_code(250).unwrap());
+        // Sınırsız bağlantıda (alıcı) 8000 Hz olduğu gibi yazılır.
+        let dongle = FakeMouse::new();
+        apply1(&dongle, 8000).unwrap();
+        assert_eq!(dongle.0.borrow().o0[1][9], rate_code(8000).unwrap());
+    }
+
+    #[test]
+    fn echo_checked_flags_stale_reply_with_raw_data() {
+        let req = get_request(MOUSE_GET_OPTIONPARAM0, None);
+        let mut r = [0u8; 64];
+        r[0] = MOUSE_GET_OPTIONPARAM0;
+        assert_eq!(echo_checked(&req, r).unwrap(), r);
+        r[0] = 0x01;
+        match echo_checked(&req, r) {
+            Err(HidError::InvalidResponse { expected, got, raw }) => {
+                assert_eq!((expected, got, *raw), (MOUSE_GET_OPTIONPARAM0, 0x01, r));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

@@ -19,6 +19,9 @@ pub struct Config {
     pub pinned_profile: Option<String>,
     pub switch_delay_ms: u32,
     pub backup_path: Option<String>,
+    /// Kablolu farede ayar yazma (varsayılan kapalı; `apexprobe wired-check --yaz` ile doğrulandıktan sonra
+    /// açılır). İşçi başlangıçta okur: değişiklik uygulamanın yeniden başlatılmasını gerektirir.
+    pub wired_write: bool,
     pub profiles: Vec<Profile>,
     pub games: Vec<GameBinding>,
 }
@@ -82,6 +85,7 @@ impl Default for Config {
             pinned_profile: None,
             switch_delay_ms: 1000,
             backup_path: None,
+            wired_write: false,
             profiles: Vec::new(),
             games: Vec::new(),
         }
@@ -340,6 +344,15 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn wired_write_defaults_off_and_reads_kebab_key() {
+        let t = TmpDir::new("wired-write");
+        let path = t.0.join("config.toml");
+        assert!(!Config::load(&path).0.wired_write);
+        std::fs::write(&path, "wired-write = true\n").unwrap();
+        assert!(Config::load(&path).0.wired_write);
     }
 
     #[test]
