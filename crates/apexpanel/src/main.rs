@@ -79,7 +79,7 @@ fn main() {
     let exe = std::env::current_exe().unwrap_or_default();
     // Bozuk ayar dosyasında varsayılan değerler kayıt defterine yansıtılmaz.
     if !exe.as_os_str().is_empty() && !matches!(outcome, config::LoadOutcome::Broken(_)) {
-        let _ = autostart::set(cfg.autostart, &exe);
+        let _ = autostart::sync(cfg.autostart, &exe);
     }
     let init = device::WorkerInit {
         backup_path: cfg.backup_path.clone(),

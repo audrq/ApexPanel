@@ -84,9 +84,30 @@ pub fn set(enabled: bool, exe: &Path) -> io::Result<()> {
     res
 }
 
+/// Kayıt yoksa ya da gösterdiği dosya artık yoksa yazılması gerekir.
+fn needs_write(current: Option<&str>, exists: impl Fn(&Path) -> bool) -> bool {
+    match current {
+        Some(v) => !exists(Path::new(v.trim_matches('"'))),
+        None => true,
+    }
+}
+
+/// Program açılışında kullanılır: başka bir yerden (ör. zip klasöründen) çalıştırılan kopya,
+/// çalışır durumdaki bir Run kaydını kendi yoluna çevirmez.
+pub fn sync(enabled: bool, exe: &Path) -> io::Result<()> {
+    if enabled && !needs_write(current().as_deref(), |p| p.exists()) {
+        return Ok(());
+    }
+    set(enabled, exe)
+}
+
 pub fn is_set(exe: &Path) -> bool {
+    current().is_some_and(|v| v == desired(exe))
+}
+
+fn current() -> Option<String> {
     let Ok(key) = open(KEY_QUERY_VALUE) else {
-        return false;
+        return None;
     };
     let name = wide(VALUE);
     let mut buf = [0u16; 1024];
@@ -105,16 +126,24 @@ pub fn is_set(exe: &Path) -> bool {
     // SAFETY: key bu işlevde açıldı.
     unsafe { RegCloseKey(key) };
     if rc != ERROR_SUCCESS {
-        return false;
+        return None;
     }
     let n = (size as usize / 2).min(buf.len());
     let got = String::from_utf16_lossy(&buf[..n]);
-    got.trim_end_matches('\0') == desired(exe)
+    Some(got.trim_end_matches('\0').to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_keeps_a_working_entry() {
+        let v = Some("\"C:\\a\\apexpanel.exe\"");
+        assert!(needs_write(None, |_| true));
+        assert!(!needs_write(v, |p| p == Path::new(r"C:\a\apexpanel.exe")));
+        assert!(needs_write(v, |_| false));
+    }
 
     /// Gerçek HKCU'ya yazar; yalnızca elle çalıştırılır.
     #[test]

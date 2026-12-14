@@ -605,7 +605,8 @@ impl Hub {
         if let Err(e) = new.save(&self.cfg_path) {
             return PipeResponse::err(format!("Ayarlar kaydedilemedi: {e}"));
         }
-        if !self.exe.as_os_str().is_empty() {
+        // Yalnızca seçenek değiştiyse: başka yoldan çalışan kopya her kayıtta Run yolunu değiştirmesin.
+        if new.autostart != self.cfg.autostart && !self.exe.as_os_str().is_empty() {
             if let Err(e) = autostart::set(new.autostart, &self.exe) {
                 warnings.push(format!("Açılışta başlatma ayarlanamadı: {e}"));
             }

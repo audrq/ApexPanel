@@ -7,7 +7,9 @@
 
 Program `%LOCALAPPDATA%\Programs\ApexPanel` içine kurulur ve
 argümansız başlatılır. Başlat menüsündeki `ApexPanel` kısayolu
-ayar penceresini açar.
+ayar penceresini açar. Kurulumdan sonra zip klasörü silinebilir;
+programı oradan değil kurulu kopyadan çalıştırın. Yeniden kurulum
+(güncelleme) ayarlarınızı ve açılışta başlatma seçiminizi korur.
 
 ## Kaldırma
 

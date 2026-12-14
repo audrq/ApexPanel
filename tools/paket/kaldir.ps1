@@ -1,16 +1,26 @@
 ﻿$ErrorActionPreference = 'Stop'
 
-Write-Host 'Çalışan ApexPanel süreçleri kapatılıyor...'
-$surecler = @(Get-Process -Name 'apexpanel' -ErrorAction SilentlyContinue)
-if ($surecler.Count -gt 0) {
-    $surecler | Stop-Process -Force -ErrorAction SilentlyContinue
-    $surecler | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
+# Önce düzgün kapatma istenir (arka plan cihaza yazıyorsa bitirir); 10 sn sonra hâlâ açıksa zorla kapatılır.
+function Stop-ApexPanel {
+    if (-not (Get-Process -Name 'apexpanel' -ErrorAction SilentlyContinue)) { return }
+    Add-Type -Namespace ApexPanel -Name Pencere -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string sinif, string baslik);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr pencere, uint ileti, IntPtr w, IntPtr l);
+'@
+    Get-Process -Name 'apexpanel' -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
+    $arka = [ApexPanel.Pencere]::FindWindow('ApexPanelHub', [NullString]::Value)
+    if ($arka -ne [IntPtr]::Zero) { [void][ApexPanel.Pencere]::PostMessage($arka, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
     $sayac = 0
     while ((Get-Process -Name 'apexpanel' -ErrorAction SilentlyContinue) -and $sayac -lt 50) {
         Start-Sleep -Milliseconds 200
         $sayac = $sayac + 1
     }
+    Get-Process -Name 'apexpanel' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
 }
+
+Write-Host 'Çalışan ApexPanel süreçleri kapatılıyor...'
+Stop-ApexPanel
 
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'ApexPanel' -ErrorAction SilentlyContinue
 

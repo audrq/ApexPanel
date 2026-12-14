@@ -5,22 +5,33 @@ if (-not (Test-Path -LiteralPath $exeKaynak -PathType Leaf)) {
     throw "apexpanel.exe, kurulum betiğinin yanında bulunamadı: $exeKaynak"
 }
 
-Write-Host 'Çalışan ApexPanel süreçleri kapatılıyor...'
-$surecler = @(Get-Process -Name 'apexpanel' -ErrorAction SilentlyContinue)
-if ($surecler.Count -gt 0) {
-    $surecler | Stop-Process -Force -ErrorAction SilentlyContinue
-    $surecler | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
+# Önce düzgün kapatma istenir (arka plan cihaza yazıyorsa bitirir); 10 sn sonra hâlâ açıksa zorla kapatılır.
+function Stop-ApexPanel {
+    if (-not (Get-Process -Name 'apexpanel' -ErrorAction SilentlyContinue)) { return }
+    Add-Type -Namespace ApexPanel -Name Pencere -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string sinif, string baslik);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr pencere, uint ileti, IntPtr w, IntPtr l);
+'@
+    Get-Process -Name 'apexpanel' -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
+    $arka = [ApexPanel.Pencere]::FindWindow('ApexPanelHub', [NullString]::Value)
+    if ($arka -ne [IntPtr]::Zero) { [void][ApexPanel.Pencere]::PostMessage($arka, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
     $sayac = 0
     while ((Get-Process -Name 'apexpanel' -ErrorAction SilentlyContinue) -and $sayac -lt 50) {
         Start-Sleep -Milliseconds 200
         $sayac = $sayac + 1
     }
+    Get-Process -Name 'apexpanel' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
 }
+
+Write-Host 'Çalışan ApexPanel süreçleri kapatılıyor...'
+Stop-ApexPanel
 
 $hedefKlasor = "$env:LOCALAPPDATA\Programs\ApexPanel"
 New-Item -ItemType Directory -Force -Path $hedefKlasor | Out-Null
 
 $kuruluExe = Join-Path $hedefKlasor 'apexpanel.exe'
+$ilkKurulum = -not (Test-Path -LiteralPath $kuruluExe)
 Copy-Item -LiteralPath $exeKaynak -Destination $kuruluExe -Force
 
 $kaldirPs1 = Join-Path $PSScriptRoot 'kaldir.ps1'
@@ -37,7 +48,8 @@ if (Test-Path -LiteralPath $kullanimMd -PathType Leaf) {
 }
 
 $configYolu = "$env:APPDATA\ApexPanel\config.toml"
-if (Test-Path -LiteralPath $configYolu -PathType Leaf) {
+# Yalnızca ilk kurulumda: güncellemede kullanıcının seçimi korunur.
+if ($ilkKurulum -and (Test-Path -LiteralPath $configYolu -PathType Leaf)) {
     $icerik = [IO.File]::ReadAllText($configYolu)
     $desen = New-Object System.Text.RegularExpressions.Regex '(?m)^autostart\s*=\s*false'
     $yeniIcerik = $desen.Replace($icerik, 'autostart = true', 1)
@@ -58,5 +70,10 @@ $kisayol.WorkingDirectory = $hedefKlasor
 $kisayol.Description = 'ApexPanel ayarları'
 $kisayol.Save()
 
+# İnternetten gelen dosya işareti kurulu kopyada kalmasın (SmartScreen).
+Get-ChildItem -LiteralPath $hedefKlasor -File | Unblock-File
+# Eski bir yolu gösteren kayıt silinir; program açılışta kurulu yolu kendisi yazar.
+Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'ApexPanel' -ErrorAction SilentlyContinue
+
 Write-Host 'ApexPanel kuruldu ve başlatılıyor.'
-Start-Process -FilePath $kuruluExe
+Start-Process -FilePath $kuruluExe -WorkingDirectory $hedefKlasor
