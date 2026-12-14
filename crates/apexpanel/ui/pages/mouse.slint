@@ -1,4 +1,5 @@
-import { Button, ComboBox, Slider, SpinBox, Switch, ScrollView, Palette } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Button, ComboBox, Divider, Hint, IconButton, Label, Page, PageHeader, Segmented, SectionTitle, SettingRow, Slider, SpinBox, Toggle } from "../widgets.slint";
 
 export struct StageRow {
     dpi: int,
@@ -38,223 +39,219 @@ export global MouseState {
     callback read-clicked();
 }
 
-component StageRadio inherits Rectangle {
+// Kademe adı; tıklanınca kademe etkin olur (etkin satır ayrıca vurgulanır).
+component StageName {
+    in property <int> index;
     in property <bool> checked;
     in property <bool> enabled: true;
     callback clicked();
 
-    width: 22px;
-    height: 22px;
-    border-radius: 11px;
-    border-width: 2px;
-    border-color: root.checked ? Palette.accent-background : Palette.foreground.with-alpha(0.5);
-    opacity: root.enabled ? 1.0 : 0.5;
-    Rectangle {
-        width: 10px;
-        height: 10px;
-        x: (parent.width - self.width) / 2 - 2px;
-        y: (parent.height - self.height) / 2 - 2px;
-        border-radius: 5px;
-        background: Palette.accent-background;
-        visible: root.checked;
+    width: 66px;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: "Kademe \{root.index + 1}";
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { touch.clicked(); }
+
+    Label {
+        x: 0;
+        width: parent.width;
+        height: 100%;
+        text: "Kademe \{root.index + 1}";
+        font-weight: root.checked ? 700 : 400;
+        accessible-role: none;
     }
-    TouchArea {
+    touch := TouchArea {
         enabled: root.enabled;
         clicked => { root.clicked(); }
     }
-}
-
-component SectionTitle inherits Text {
-    font-size: 15px;
-    font-weight: 600;
-    color: Palette.foreground;
-}
-
-component Hint inherits Text {
-    font-size: 12px;
-    color: Palette.foreground.with-alpha(0.65);
-    wrap: word-wrap;
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus: Rectangle {
+        x: -4px;
+        width: parent.width + 4px;
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: Theme.radius;
+    }
 }
 
 export component MousePage inherits Rectangle {
-    ScrollView {
+    Page {
+        PageHeader {
+            title: "Fare";
+            ComboBox {
+                width: 180px;
+                label: "Düzenlenen profil";
+                model: MouseState.profile-names;
+                current-index <=> MouseState.profile-index;
+                enabled: MouseState.ready;
+                selected(i) => { MouseState.profile-selected(i); }
+            }
+        }
+        if !MouseState.ready: VerticalLayout {
+            padding-top: 8px;
+            Hint { text: "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir."; }
+        }
+
+        // DPI kademeleri.
         VerticalLayout {
-            padding: 24px;
-            spacing: 14px;
-            alignment: start;
-
-            Text {
-                text: "Fare";
-                font-size: 24px;
-                font-weight: 600;
-                color: Palette.foreground;
-            }
-            if !MouseState.ready: Hint {
-                text: "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir.";
-            }
-
-            // Düzenlenen profil.
+            padding-top: 6px;
+            padding-bottom: 8px;
+            spacing: 2px;
             HorizontalLayout {
                 spacing: 12px;
-                Text {
-                    text: "Düzenlenen profil";
-                    color: Palette.foreground;
-                    vertical-alignment: center;
-                }
-                ComboBox {
-                    model: MouseState.profile-names;
-                    current-index <=> MouseState.profile-index;
-                    enabled: MouseState.ready;
-                    selected(v) => { MouseState.profile-selected(self.current-index); }
-                }
-            }
-
-            // DPI kademeleri.
-            SectionTitle { text: "DPI kademeleri"; }
-            for row[i] in MouseState.stages: HorizontalLayout {
-                spacing: 10px;
-                height: 36px;
-                StageRadio {
-                    y: (parent.height - self.height) / 2;
-                    checked: MouseState.active-stage == i;
-                    enabled: MouseState.ready;
-                    clicked => { MouseState.stage-activated(i); }
-                }
-                Text {
-                    text: "\{i + 1}";
-                    width: 18px;
-                    color: Palette.foreground;
-                    vertical-alignment: center;
-                }
-                Slider {
-                    minimum: 50;
-                    maximum: 42000;
-                    step: 50;
-                    enabled: MouseState.ready;
-                    value <=> row.dpi-f;
-                    changed(v) => { MouseState.stage-changed(i, Math.round(v)); }
-                }
-                SpinBox {
-                    width: 140px;
-                    minimum: 50;
-                    maximum: 42000;
-                    step-size: 50;
-                    enabled: MouseState.ready;
-                    value <=> row.dpi;
-                    edited(v) => { MouseState.stage-changed(i, v); }
+                SectionTitle {
+                    text: "DPI kademeleri";
+                    horizontal-stretch: 1;
                 }
                 Button {
-                    text: "Sil";
-                    enabled: MouseState.ready && MouseState.can-remove-stage;
-                    clicked => { MouseState.stage-removed(i); }
-                }
-            }
-            HorizontalLayout {
-                alignment: start;
-                spacing: 12px;
-                Button {
-                    text: "Kademe ekle";
+                    flat: true;
+                    icon: "\u{e710}";
+                    text: "Ekle";
                     enabled: MouseState.ready && MouseState.can-add-stage;
                     clicked => { MouseState.stage-added(); }
                 }
-                Hint {
-                    text: "Seçili daire etkin kademedir (1–8 kademe).";
-                    vertical-alignment: center;
+            }
+            for row[i] in MouseState.stages: Rectangle {
+                height: 36px;
+                border-radius: Theme.radius;
+                background: MouseState.active-stage == i ? Theme.selected : transparent;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 4px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    spacing: 10px;
+                    StageName {
+                        index: i;
+                        checked: MouseState.active-stage == i;
+                        enabled: MouseState.ready;
+                        clicked => { MouseState.stage-activated(i); }
+                    }
+                    Slider {
+                        label: "Kademe \{i + 1} DPI";
+                        minimum: 50;
+                        maximum: 42000;
+                        step: 50;
+                        enabled: MouseState.ready;
+                        value <=> row.dpi-f;
+                        changed(v) => { MouseState.stage-changed(i, Math.round(v)); }
+                    }
+                    SpinBox {
+                        width: 76px;
+                        steppers: false;
+                        label: "Kademe \{i + 1} DPI";
+                        minimum: 50;
+                        maximum: 42000;
+                        step-size: 50;
+                        enabled: MouseState.ready;
+                        value <=> row.dpi;
+                        edited(v) => { MouseState.stage-changed(i, v); }
+                    }
+                    IconButton {
+                        icon: "\u{e74d}";
+                        label: "Kademe \{i + 1}: sil";
+                        enabled: MouseState.ready && MouseState.can-remove-stage;
+                        clicked => { MouseState.stage-removed(i); }
+                    }
                 }
             }
+            Hint { text: "Vurgulu satır etkin kademedir; adına tıklayarak seçilir (1–8 kademe)."; }
+        }
+        Divider { }
 
-            // Tarama hızı.
-            SectionTitle { text: "Tarama hızı"; }
-            ComboBox {
-                model: ["125 Hz", "250 Hz", "500 Hz", "1000 Hz", "2000 Hz", "4000 Hz", "8000 Hz"];
+        SettingRow {
+            title: "Tarama hızı";
+            description: "Kabloluda en çok 1000 Hz";
+            Segmented {
+                label: "Tarama hızı (Hz)";
+                model: ["125", "250", "500", "1000", "2000", "4000", "8000"];
                 current-index <=> MouseState.rate-index;
                 enabled: MouseState.ready;
-                selected(v) => { MouseState.rate-selected(self.current-index); }
+                selected(i) => { MouseState.rate-selected(i); }
             }
-            Hint { text: "Kablolu bağlantıda en çok 1000 Hz uygulanır."; }
-
-            // Debounce.
-            SectionTitle { text: "Tuş gecikmesi (debounce)"; }
-            HorizontalLayout {
-                spacing: 10px;
-                Slider {
-                    minimum: 2;
-                    maximum: 10;
-                    step: 1;
-                    enabled: MouseState.ready;
-                    value <=> MouseState.debounce-f;
-                    changed(v) => { MouseState.debounce-changed(Math.round(v)); }
-                }
-                SpinBox {
-                    width: 120px;
-                    minimum: 2;
-                    maximum: 10;
-                    step-size: 1;
-                    enabled: MouseState.ready;
-                    value <=> MouseState.debounce;
-                    edited(v) => { MouseState.debounce-changed(v); }
-                }
-                Text {
-                    text: "ms";
-                    color: Palette.foreground;
-                    vertical-alignment: center;
-                }
+        }
+        SettingRow {
+            title: "Tuş gecikmesi";
+            description: "Debounce, 2–10 ms";
+            Slider {
+                width: 260px;
+                label: "Tuş gecikmesi (ms)";
+                minimum: 2;
+                maximum: 10;
+                step: 1;
+                enabled: MouseState.ready;
+                value <=> MouseState.debounce-f;
+                changed(v) => { MouseState.debounce-changed(Math.round(v)); }
             }
-
-            // Kaldırma mesafesi.
-            SectionTitle { text: "Kaldırma mesafesi"; }
-            ComboBox {
+            Label {
+                width: 40px;
+                text: "\{MouseState.debounce} ms";
+                horizontal-alignment: right;
+            }
+        }
+        SettingRow {
+            title: "Kaldırma mesafesi";
+            Segmented {
+                label: "Kaldırma mesafesi";
                 model: ["Düşük", "Orta", "Yüksek"];
                 current-index <=> MouseState.lift-index;
                 enabled: MouseState.ready;
-                selected(v) => { MouseState.lift-selected(self.current-index); }
+                selected(i) => { MouseState.lift-selected(i); }
             }
-
-            // Açı yakalama.
-            Switch {
-                text: "Açı yakalama";
+        }
+        SettingRow {
+            title: "Açı yakalama";
+            description: "Düz çizgi çizmeye yardım eder";
+            Toggle {
+                label: "Açı yakalama";
                 checked <=> MouseState.angle-snap;
                 enabled: MouseState.ready;
                 toggled => { MouseState.angle-toggled(self.checked); }
             }
-
-            // Uyku süresi.
-            SectionTitle { text: "Uyku süresi (2.4G)"; }
-            HorizontalLayout {
-                spacing: 10px;
-                alignment: start;
-                SpinBox {
-                    width: 140px;
-                    minimum: 0;
-                    maximum: 3600;
-                    step-size: 10;
-                    enabled: MouseState.ready;
-                    value <=> MouseState.sleep-s;
-                    edited(v) => { MouseState.sleep-changed(v); }
-                }
-                Text {
-                    text: "saniye";
-                    color: Palette.foreground;
-                    vertical-alignment: center;
-                }
-                if MouseState.sleep-set: Button {
-                    text: "Farenin değerini koru";
-                    enabled: MouseState.ready;
-                    clicked => { MouseState.sleep-cleared(); }
-                }
+        }
+        SettingRow {
+            title: "Uyku süresi (2.4G)";
+            description: MouseState.sleep-set ? "0 = uyumaz" : "Farenin değeri korunur. Değeri değiştirirsen profile yazılır (0 = uyumaz).";
+            if MouseState.sleep-set: Button {
+                text: "Farenin değerini koru";
+                enabled: MouseState.ready;
+                clicked => { MouseState.sleep-cleared(); }
             }
-            Hint {
-                text: MouseState.sleep-set ? "0 = uyumaz" : "Farenin değeri korunur. Değeri değiştirirsen profile yazılır (0 = uyumaz).";
+            SpinBox {
+                width: 110px;
+                label: "Uyku süresi (saniye)";
+                minimum: 0;
+                maximum: 3600;
+                step-size: 10;
+                enabled: MouseState.ready;
+                value <=> MouseState.sleep-s;
+                edited(v) => { MouseState.sleep-changed(v); }
             }
+            Label { text: "saniye"; }
+        }
 
-            // Fareden okuma.
-            HorizontalLayout {
-                alignment: start;
-                Button {
-                    text: MouseState.reading ? "Okunuyor…" : "Fareden oku";
-                    enabled: MouseState.ready && !MouseState.reading;
-                    clicked => { MouseState.read-clicked(); }
-                }
+        // Fareden okuma.
+        HorizontalLayout {
+            padding-top: 12px;
+            alignment: start;
+            Button {
+                text: MouseState.reading ? "Okunuyor…" : "Fareden oku";
+                enabled: MouseState.ready && !MouseState.reading;
+                clicked => { MouseState.read-clicked(); }
             }
         }
     }

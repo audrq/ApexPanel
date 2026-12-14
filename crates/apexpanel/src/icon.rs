@@ -1,4 +1,4 @@
-//! Tepsi simgesi: 32x32 DIB üzerine GDI ile pil yüzdesi.
+//! Tepsi simgesi: 32x32 DIB üzerine GDI ile pil yüzdesi; yüzde bilinmiyorsa exe'deki logo.
 
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
@@ -9,7 +9,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CENTER,
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, TRANSPARENT,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateIconIndirect, GetSystemMetrics, LoadImageW, HICON, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR,
+    SM_CXSMICON, SM_CYSMICON,
+};
+
+/// `build.rs`'in (winresource) gömdüğü exe simgesinin kaynak numarası.
+pub const EXE_SIMGESI: u16 = 1;
 
 const SIZE: i32 = 32;
 const BG_NORMAL: [u8; 3] = [32, 32, 32];
@@ -19,9 +26,31 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Yüzde sayısı (yoksa "–") yazan simge; `warn` iken kırmızı zemin. Çağıran `DestroyIcon` ile bırakır.
-/// Başarısızlıkta null döner.
+/// Exe kaynağındaki logo, küçük simge boyutunda. `LR_SHARED` verilmez: her çağrı çağırana ait yeni
+/// bir simge döndürür, `DestroyIcon` ile bırakılabilir. Kaynak yoksa null.
+fn logo_icon() -> HICON {
+    // SAFETY: kaynak numarası MAKEINTRESOURCE biçiminde verilir; öteki argümanlar düz değerlerdir.
+    unsafe {
+        LoadImageW(
+            GetModuleHandleW(std::ptr::null()),
+            EXE_SIMGESI as usize as *const u16,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        ) as HICON
+    }
+}
+
+/// Yüzde sayısı yazan simge (`warn` iken kırmızı zemin); yüzde bilinmiyorsa logo (yüklenemezse "–").
+/// Çağıran `DestroyIcon` ile bırakır. Başarısızlıkta null döner.
 pub fn battery_icon(pct: Option<u8>, warn: bool) -> HICON {
+    if pct.is_none() {
+        let logo = logo_icon();
+        if !logo.is_null() {
+            return logo;
+        }
+    }
     let text: Vec<u16> = match pct {
         Some(p) => p.min(100).to_string().encode_utf16().collect(),
         None => vec![0x2013],
@@ -166,6 +195,19 @@ mod tests {
         assert!(!h.is_null());
         // SAFETY: h yukarıda yaratıldı ve başka yerde bırakılmadı.
         assert_ne!(unsafe { DestroyIcon(h) }, 0);
+    }
+
+    #[test]
+    fn logo_is_embedded_and_each_load_is_owned() {
+        let a = logo_icon();
+        let b = logo_icon();
+        assert!(!a.is_null() && !b.is_null());
+        assert_ne!(a, b, "paylaşılan simge yok edilemez");
+        // SAFETY: ikisi de yukarıda yüklendi ve başka yerde bırakılmadı.
+        unsafe {
+            assert_ne!(DestroyIcon(a), 0);
+            assert_ne!(DestroyIcon(b), 0);
+        }
     }
 
     #[test]

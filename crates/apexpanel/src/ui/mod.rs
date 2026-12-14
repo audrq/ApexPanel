@@ -17,6 +17,10 @@ use crate::ipc::{PipeRequest, PipeResponse, StatusData, PIPE_NAME};
 use bridge::Bridge;
 use client::ClientError;
 use model::EditState;
+use slint::winit_030::winit::dpi::PhysicalSize;
+use slint::winit_030::winit::platform::windows::{IconExtWindows, WindowExtWindows};
+use slint::winit_030::winit::window::Icon;
+use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Weak};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -347,6 +351,9 @@ pub fn run() -> i32 {
         Err(_) => return 1,
     };
 
+    simge_yazi_tipi(&pencere);
+    pencere_simgesi(&pencere);
+
     let shell = Rc::new(Shell {
         win: pencere.as_weak(),
         bridge: Bridge::start(PIPE_NAME.to_string(), |r| {
@@ -387,6 +394,40 @@ pub fn run() -> i32 {
     // sürebilir) süreci ve tek örnek kilidini görünmez biçimde açık tutardı. Çıkışta işletim sistemi
     // iş parçacığını, boruyu ve mutex'i serbest bırakır.
     std::process::exit(i32::from(!ok));
+}
+
+/// Windows 10'da "Segoe Fluent Icons" yoktur; aynı kod noktaları MDL2 Assets'te de vardır.
+fn simge_yazi_tipi(pencere: &AppWindow) {
+    let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+    if !std::path::Path::new(&windows)
+        .join("Fonts\\SegoeIcons.ttf")
+        .exists()
+    {
+        pencere
+            .global::<Theme>()
+            .set_icon_font("Segoe MDL2 Assets".into());
+    }
+}
+
+/// Başlık çubuğu ve görev çubuğu simgesini exe kaynağından verir. winit penceresi olay döngüsü
+/// başlayınca oluştuğundan beklenir.
+fn pencere_simgesi(pencere: &AppWindow) {
+    let zayif = pencere.as_weak();
+    let _ = slint::spawn_local(async move {
+        let Some(pencere) = zayif.upgrade() else {
+            return;
+        };
+        let Ok(w) = pencere.window().winit_window().await else {
+            return;
+        };
+        let olcek = w.scale_factor();
+        let yukle = |kenar: f64| {
+            let k = (kenar * olcek).round() as u32;
+            Icon::from_resource(crate::icon::EXE_SIMGESI, Some(PhysicalSize::new(k, k))).ok()
+        };
+        w.set_window_icon(yukle(16.0));
+        w.set_taskbar_icon(yukle(32.0));
+    });
 }
 
 /// Çalışan ayar penceresini bulup öne getirir (aynı exe'ye ait, başlığı eşleşen pencere).

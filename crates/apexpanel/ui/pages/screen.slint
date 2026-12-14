@@ -1,4 +1,6 @@
-import { Button, CheckBox, ComboBox, GroupBox, LineEdit, ProgressIndicator, ScrollView, Slider, SpinBox, Switch, Palette } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Button, ComboBox, ErrorText, Hint, Label, ProgressBar, Section, Slider, SpinBox, TextField, Toggle } from "../widgets.slint";
+import { Theme } from "../theme.slint";
 
 export struct ScreenThumb { label: string, image: image, present: bool }
 
@@ -98,17 +100,6 @@ export global ScreenState {
     callback gif-send();
 }
 
-component Hint inherits Text {
-    font-size: 12px;
-    color: Palette.foreground.with-alpha(0.65);
-    wrap: word-wrap;
-}
-
-component Label inherits Text {
-    color: Palette.foreground;
-    vertical-alignment: center;
-}
-
 component ColorPicker inherits VerticalLayout {
     in-out property <float> r;
     in-out property <float> g;
@@ -131,7 +122,7 @@ component ColorPicker inherits VerticalLayout {
             height: 18px;
             border-radius: 4px;
             border-width: 1px;
-            border-color: Palette.foreground.with-alpha(0.4);
+            border-color: Theme.muted;
             background: rgb(c.r, c.g, c.b);
             TouchArea {
                 enabled: root.enabled;
@@ -146,6 +137,7 @@ component ColorPicker inherits VerticalLayout {
         spacing: 6px;
         Label { text: "K"; width: 12px; }
         Slider {
+            label: "Kırmızı";
             maximum: 255;
             enabled: root.enabled;
             value <=> root.r;
@@ -157,6 +149,7 @@ component ColorPicker inherits VerticalLayout {
         spacing: 6px;
         Label { text: "Y"; width: 12px; }
         Slider {
+            label: "Yeşil";
             maximum: 255;
             enabled: root.enabled;
             value <=> root.g;
@@ -168,6 +161,7 @@ component ColorPicker inherits VerticalLayout {
         spacing: 6px;
         Label { text: "M"; width: 12px; }
         Slider {
+            label: "Mavi";
             maximum: 255;
             enabled: root.enabled;
             value <=> root.b;
@@ -179,14 +173,16 @@ component ColorPicker inherits VerticalLayout {
 
 export component ScreenPage inherits Rectangle {
     // Tuval 128x128'in 3 katı; küçük pencerede küçülür.
-    property <length> side: max(256px, min(384px, min(root.height - 130px, root.width - 310px)));
+    property <length> side: max(256px, min(384px, min(root.height - 130px, root.width - 400px)));
     property <float> scale: self.side / 128px;
 
     init => { ScreenState.shown(); }
 
     HorizontalLayout {
-        padding: 16px;
-        spacing: 16px;
+        padding-left: 32px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 24px;
 
         // Sol sütun: tuval ve gönderme (hep görünür).
         VerticalLayout {
@@ -247,7 +243,8 @@ export component ScreenPage inherits Rectangle {
                 spacing: 8px;
                 Label { text: "Katman"; }
                 ComboBox {
-                    width: 70px;
+                    label: "Katman";
+                    width: 64px;
                     model: ["1", "2", "3", "4", "5"];
                     current-index <=> ScreenState.layer;
                 }
@@ -260,7 +257,7 @@ export component ScreenPage inherits Rectangle {
             }
             if ScreenState.busy: VerticalLayout {
                 spacing: 2px;
-                ProgressIndicator { progress: ScreenState.progress; }
+                ProgressBar { progress: ScreenState.progress; }
                 Hint { text: "Yükleniyor… %\{round(ScreenState.progress * 100)}"; }
             }
             if ScreenState.confirm-text != "": VerticalLayout {
@@ -280,27 +277,22 @@ export component ScreenPage inherits Rectangle {
                     }
                 }
             }
-            if ScreenState.error != "": Text {
-                text: ScreenState.error;
-                color: #d9534f;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
+            if ScreenState.error != "": ErrorText { text: ScreenState.error; }
             if ScreenState.warning != "": Hint { text: ScreenState.warning; }
         }
 
         // Sağ sütun: ayarlar.
         ScrollView {
             VerticalLayout {
-                padding-right: 14px;
-                spacing: 12px;
+                padding-right: 32px;
+                spacing: 4px;
                 alignment: start;
 
                 Text {
                     text: "Ekran";
-                    font-size: 24px;
+                    font-size: 26px;
                     font-weight: 600;
-                    color: Palette.foreground;
+                    color: Theme.fg;
                 }
                 Hint {
                     text: ScreenState.ready
@@ -308,256 +300,256 @@ export component ScreenPage inherits Rectangle {
                         : "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir.";
                 }
 
-                GroupBox {
+                Section {
                     title: "Tasarım";
-                    VerticalLayout {
+                    ComboBox {
+                        model: ScreenState.designs;
+                        current-index <=> ScreenState.design-index;
+                        enabled: ScreenState.ready;
+                        selected => { ScreenState.design-selected(self.current-index); }
+                    }
+                    HorizontalLayout {
                         spacing: 6px;
-                        ComboBox {
-                            model: ScreenState.designs;
-                            current-index <=> ScreenState.design-index;
+                        Button {
+                            text: "Yeni";
                             enabled: ScreenState.ready;
-                            selected => { ScreenState.design-selected(self.current-index); }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Button {
-                                text: "Yeni";
-                                enabled: ScreenState.ready;
-                                clicked => { ScreenState.design-new(); }
-                            }
-                            Button {
-                                text: "Kopyala";
-                                enabled: ScreenState.ready && ScreenState.design-index >= 0;
-                                clicked => { ScreenState.design-copy(); }
-                            }
-                            Button {
-                                text: "Sil";
-                                enabled: ScreenState.ready && ScreenState.design-index >= 0;
-                                clicked => { ScreenState.design-delete(); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            LineEdit {
-                                text <=> ScreenState.design-name;
-                                enabled: ScreenState.ready && ScreenState.design-index >= 0;
-                                accepted(t) => { ScreenState.design-rename(t); }
-                            }
-                            Button {
-                                text: "Adlandır";
-                                enabled: ScreenState.ready && ScreenState.design-index >= 0;
-                                clicked => { ScreenState.design-rename(ScreenState.design-name); }
-                            }
-                        }
-                        Hint { text: "Tasarımlar \"Kaydet ve uygula\" ya da \"Ekrana gönder\" ile kaydedilir."; }
-                    }
-                }
-
-                if ScreenState.design-index >= 0: GroupBox {
-                    title: "Parçacıklar";
-                    VerticalLayout {
-                        spacing: 4px;
-                        for name[i] in ScreenState.widgets: Rectangle {
-                            height: 26px;
-                            border-radius: 4px;
-                            background: ScreenState.widget-index == i ? Palette.accent-background.with-alpha(0.25)
-                                : row.has-hover ? Palette.foreground.with-alpha(0.08) : transparent;
-                            Text {
-                                x: 8px;
-                                width: parent.width - 16px;
-                                height: parent.height;
-                                text: name;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                            row := TouchArea {
-                                clicked => { ScreenState.widget-selected(i); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            ComboBox {
-                                model: ["Pil yüzdesi", "Pil çubuğu", "DPI", "Profil adı", "Tarih", "Metin", "Resim"];
-                                current-index <=> ScreenState.new-kind;
-                                enabled: ScreenState.ready;
-                            }
-                            Button {
-                                text: "Ekle";
-                                enabled: ScreenState.ready;
-                                clicked => { ScreenState.widget-add(ScreenState.new-kind); }
-                            }
-                        }
-                    }
-                }
-
-                if ScreenState.widget-index >= 0: GroupBox {
-                    title: "Seçili parçacık";
-                    VerticalLayout {
-                        spacing: 6px;
-                        if ScreenState.widget-kind == 5: LineEdit {
-                            text <=> ScreenState.widget-text;
-                            placeholder-text: "Metin";
-                            edited(t) => { ScreenState.widget-text-edited(t); }
-                        }
-                        if ScreenState.widget-kind == 6: Button {
-                            text: "Resim değiştir";
-                            clicked => { ScreenState.widget-image-pick(); }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Label { text: "X"; width: 40px; }
-                            SpinBox {
-                                minimum: -1000;
-                                maximum: 127;
-                                value <=> ScreenState.widget-x;
-                                edited => { ScreenState.widget-geometry(ScreenState.widget-x, ScreenState.widget-y, ScreenState.widget-size); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Label { text: "Y"; width: 40px; }
-                            SpinBox {
-                                minimum: -1000;
-                                maximum: 127;
-                                value <=> ScreenState.widget-y;
-                                edited => { ScreenState.widget-geometry(ScreenState.widget-x, ScreenState.widget-y, ScreenState.widget-size); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Label { text: "Boyut"; width: 40px; }
-                            SpinBox {
-                                minimum: 8;
-                                maximum: 96;
-                                value <=> ScreenState.widget-size;
-                                edited => { ScreenState.widget-geometry(ScreenState.widget-x, ScreenState.widget-y, ScreenState.widget-size); }
-                            }
-                        }
-                        if ScreenState.widget-kind != 6: ColorPicker {
-                            r <=> ScreenState.widget-r;
-                            g <=> ScreenState.widget-g;
-                            b <=> ScreenState.widget-b;
-                            picked(r, g, b) => { ScreenState.widget-color(r, g, b); }
-                            released => { ScreenState.committed(); }
+                            clicked => { ScreenState.design-new(); }
                         }
                         Button {
-                            text: "Parçacığı sil";
-                            clicked => { ScreenState.widget-delete(); }
+                            text: "Kopyala";
+                            enabled: ScreenState.ready && ScreenState.design-index >= 0;
+                            clicked => { ScreenState.design-copy(); }
+                        }
+                        Button {
+                            text: "Sil";
+                            enabled: ScreenState.ready && ScreenState.design-index >= 0;
+                            clicked => { ScreenState.design-delete(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        TextField {
+                            text <=> ScreenState.design-name;
+                            enabled: ScreenState.ready && ScreenState.design-index >= 0;
+                            accepted(t) => { ScreenState.design-rename(t); }
+                        }
+                        Button {
+                            text: "Adlandır";
+                            enabled: ScreenState.ready && ScreenState.design-index >= 0;
+                            clicked => { ScreenState.design-rename(ScreenState.design-name); }
+                        }
+                    }
+                    Hint { text: "Tasarımlar \"Kaydet ve uygula\" ya da \"Ekrana gönder\" ile kaydedilir."; }
+                }
+
+                if ScreenState.design-index >= 0: Section {
+                    title: "Parçacıklar";
+                    for name[i] in ScreenState.widgets: Rectangle {
+                        height: 26px;
+                        border-radius: 4px;
+                        background: ScreenState.widget-index == i ? Theme.selected
+                            : row.has-hover ? Theme.hover : transparent;
+                        Text {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text: name;
+                            color: Theme.fg;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        row := TouchArea {
+                            clicked => { ScreenState.widget-selected(i); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ComboBox {
+                            model: ["Pil yüzdesi", "Pil çubuğu", "DPI", "Profil adı", "Tarih", "Metin", "Resim"];
+                            current-index <=> ScreenState.new-kind;
+                            enabled: ScreenState.ready;
+                        }
+                        Button {
+                            text: "Ekle";
+                            enabled: ScreenState.ready;
+                            clicked => { ScreenState.widget-add(ScreenState.new-kind); }
                         }
                     }
                 }
 
-                if ScreenState.design-index >= 0: GroupBox {
-                    title: "Arka plan";
-                    VerticalLayout {
+                if ScreenState.widget-index >= 0: Section {
+                    title: "Seçili parçacık";
+                    if ScreenState.widget-kind == 5: TextField {
+                        text <=> ScreenState.widget-text;
+                        placeholder-text: "Metin";
+                        edited(t) => { ScreenState.widget-text-edited(t); }
+                    }
+                    if ScreenState.widget-kind == 6: Button {
+                        text: "Resim değiştir";
+                        clicked => { ScreenState.widget-image-pick(); }
+                    }
+                    HorizontalLayout {
                         spacing: 6px;
-                        ColorPicker {
+                        Label { text: "X"; width: 40px; }
+                        SpinBox {
+                            minimum: -1000;
+                            maximum: 127;
+                            value <=> ScreenState.widget-x;
+                            edited => { ScreenState.widget-geometry(ScreenState.widget-x, ScreenState.widget-y, ScreenState.widget-size); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Label { text: "Y"; width: 40px; }
+                        SpinBox {
+                            minimum: -1000;
+                            maximum: 127;
+                            value <=> ScreenState.widget-y;
+                            edited => { ScreenState.widget-geometry(ScreenState.widget-x, ScreenState.widget-y, ScreenState.widget-size); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Label { text: "Boyut"; width: 40px; }
+                        SpinBox {
+                            minimum: 8;
+                            maximum: 96;
+                            value <=> ScreenState.widget-size;
+                            edited => { ScreenState.widget-geometry(ScreenState.widget-x, ScreenState.widget-y, ScreenState.widget-size); }
+                        }
+                    }
+                    if ScreenState.widget-kind != 6: ColorPicker {
+                        r <=> ScreenState.widget-r;
+                        g <=> ScreenState.widget-g;
+                        b <=> ScreenState.widget-b;
+                        picked(r, g, b) => { ScreenState.widget-color(r, g, b); }
+                        released => { ScreenState.committed(); }
+                    }
+                    Button {
+                        text: "Parçacığı sil";
+                        clicked => { ScreenState.widget-delete(); }
+                    }
+                }
+
+                if ScreenState.design-index >= 0: Section {
+                    title: "Arka plan";
+                    ColorPicker {
+                        enabled: ScreenState.ready;
+                        r <=> ScreenState.bg-r;
+                        g <=> ScreenState.bg-g;
+                        b <=> ScreenState.bg-b;
+                        picked(r, g, b) => { ScreenState.bg-color(r, g, b); }
+                        released => { ScreenState.committed(); }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button {
+                            text: "Resim seç";
                             enabled: ScreenState.ready;
-                            r <=> ScreenState.bg-r;
-                            g <=> ScreenState.bg-g;
-                            b <=> ScreenState.bg-b;
-                            picked(r, g, b) => { ScreenState.bg-color(r, g, b); }
-                            released => { ScreenState.committed(); }
+                            clicked => { ScreenState.bg-image-pick(); }
+                        }
+                        Button {
+                            text: "Resmi kaldır";
+                            enabled: ScreenState.ready && ScreenState.has-bg-image;
+                            clicked => { ScreenState.bg-image-clear(); }
+                        }
+                    }
+                    if ScreenState.has-bg-image: VerticalLayout {
+                        spacing: 6px;
+                        Hint { text: ScreenState.bg-name; }
+                        ComboBox {
+                            model: ["Sığdır", "Kapla", "Uzat"];
+                            current-index <=> ScreenState.bg-fit;
+                            selected => { ScreenState.bg-fit-selected(self.current-index); }
                         }
                         HorizontalLayout {
                             spacing: 6px;
-                            Button {
-                                text: "Resim seç";
-                                enabled: ScreenState.ready;
-                                clicked => { ScreenState.bg-image-pick(); }
-                            }
-                            Button {
-                                text: "Resmi kaldır";
-                                enabled: ScreenState.ready && ScreenState.has-bg-image;
-                                clicked => { ScreenState.bg-image-clear(); }
+                            Label { text: "Yakınlık %\{round(ScreenState.bg-zoom)}"; width: 100px; }
+                            Slider {
+                                minimum: 100;
+                                maximum: 800;
+                                value <=> ScreenState.bg-zoom;
+                                changed(v) => { ScreenState.bg-zoomed(v); }
+                                released => { ScreenState.committed(); }
                             }
                         }
-                        if ScreenState.has-bg-image: VerticalLayout {
-                            spacing: 6px;
-                            Hint { text: ScreenState.bg-name; }
-                            ComboBox {
-                                model: ["Sığdır", "Kapla", "Uzat"];
-                                current-index <=> ScreenState.bg-fit;
-                                selected => { ScreenState.bg-fit-selected(self.current-index); }
-                            }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Label { text: "Yakınlık %\{round(ScreenState.bg-zoom)}"; width: 100px; }
-                                Slider {
-                                    minimum: 100;
-                                    maximum: 800;
-                                    value <=> ScreenState.bg-zoom;
-                                    changed(v) => { ScreenState.bg-zoomed(v); }
-                                    released => { ScreenState.committed(); }
-                                }
-                            }
-                            Button {
-                                text: "Ortala";
-                                clicked => { ScreenState.bg-centered(); }
-                            }
+                        Button {
+                            text: "Ortala";
+                            clicked => { ScreenState.bg-centered(); }
                         }
                     }
                 }
 
-                GroupBox {
+                Section {
                     title: "Otomatik güncelleme";
-                    VerticalLayout {
-                        spacing: 6px;
-                        Switch {
+                    HorizontalLayout {
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+                        Label {
                             text: "Panoyu kendiliğinden güncelle";
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                        Toggle {
+                            label: "Panoyu kendiliğinden güncelle";
                             checked <=> ScreenState.auto-on;
                             enabled: ScreenState.ready && ScreenState.designs.length > 0;
                             toggled => { ScreenState.auto-changed(self.checked, ScreenState.auto-design, ScreenState.auto-layer, ScreenState.auto-minutes); }
                         }
-                        if ScreenState.auto-on: VerticalLayout {
+                    }
+                    if ScreenState.auto-on: VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
                             spacing: 6px;
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Label { text: "Tasarım"; width: 60px; }
-                                ComboBox {
-                                    model: ScreenState.designs;
-                                    current-index <=> ScreenState.auto-design;
-                                    selected => { ScreenState.auto-changed(true, self.current-index, ScreenState.auto-layer, ScreenState.auto-minutes); }
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Label { text: "Katman"; width: 60px; }
-                                ComboBox {
-                                    model: ["1", "2", "3", "4", "5"];
-                                    current-index <=> ScreenState.auto-layer;
-                                    selected => { ScreenState.auto-changed(true, ScreenState.auto-design, self.current-index, ScreenState.auto-minutes); }
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Label { text: "En sık"; width: 60px; }
-                                SpinBox {
-                                    minimum: 30;
-                                    maximum: 1440;
-                                    step-size: 5;
-                                    value <=> ScreenState.auto-minutes;
-                                    edited => { ScreenState.auto-changed(true, ScreenState.auto-design, ScreenState.auto-layer, ScreenState.auto-minutes); }
-                                }
-                                Label { text: "dk"; }
+                            Label { text: "Tasarım"; width: 60px; }
+                            ComboBox {
+                                model: ScreenState.designs;
+                                current-index <=> ScreenState.auto-design;
+                                selected => { ScreenState.auto-changed(true, self.current-index, ScreenState.auto-layer, ScreenState.auto-minutes); }
                             }
                         }
-                        Hint { text: ScreenState.write-info; }
-                        Hint { text: "Saat bu yüzden panoda yok; standın kendi saatini eşitleyin."; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Label { text: "Katman"; width: 60px; }
+                            ComboBox {
+                                model: ["1", "2", "3", "4", "5"];
+                                current-index <=> ScreenState.auto-layer;
+                                selected => { ScreenState.auto-changed(true, ScreenState.auto-design, self.current-index, ScreenState.auto-minutes); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Label { text: "En sık"; width: 60px; }
+                            SpinBox {
+                                minimum: 30;
+                                maximum: 1440;
+                                step-size: 5;
+                                value <=> ScreenState.auto-minutes;
+                                edited => { ScreenState.auto-changed(true, ScreenState.auto-design, ScreenState.auto-layer, ScreenState.auto-minutes); }
+                            }
+                            Label { text: "dk"; }
+                        }
                     }
+                    Hint { text: ScreenState.write-info; }
+                    Hint { text: "Saat bu yüzden panoda yok; standın kendi saatini eşitleyin."; }
                 }
 
-                GroupBox {
+                Section {
                     title: "Standın saati";
-                    VerticalLayout {
-                        spacing: 6px;
-                        Button {
-                            text: "Saati eşitle";
-                            clicked => { ScreenState.clock-now(); }
-                        }
-                        Switch {
+                    Button {
+                        text: "Saati eşitle";
+                        clicked => { ScreenState.clock-now(); }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+                        Label {
                             text: "Saati kendiliğinden eşitle";
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                        Toggle {
+                            label: "Saati kendiliğinden eşitle";
                             checked <=> ScreenState.clock-sync;
                             enabled: ScreenState.ready;
                             toggled => { ScreenState.clock-sync-toggled(self.checked); }
@@ -565,78 +557,81 @@ export component ScreenPage inherits Rectangle {
                     }
                 }
 
-                GroupBox {
+                Section {
                     title: "GIF";
-                    VerticalLayout {
-                        spacing: 6px;
-                        Switch {
+                    HorizontalLayout {
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+                        Label {
                             text: "GIF gönderimi (deneysel)";
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                        Toggle {
+                            label: "GIF gönderimi (deneysel)";
                             checked <=> ScreenState.gif-enabled;
                             enabled: ScreenState.ready;
                             toggled => { ScreenState.gif-toggled(self.checked); }
                         }
-                        Hint { text: "Cihazda henüz denenmedi ve belleğe çok yazar; önce sabit resim gönderimini deneyin, sonra açın."; }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Button {
-                                text: "GIF seç";
-                                enabled: ScreenState.ready && ScreenState.gif-enabled;
-                                clicked => { ScreenState.gif-pick(); }
-                            }
-                            ComboBox {
-                                model: ["Sığdır", "Kapla", "Uzat"];
-                                enabled: ScreenState.ready && ScreenState.gif-enabled;
-                                current-index <=> ScreenState.gif-fit;
-                                selected => { ScreenState.gif-fit-selected(self.current-index); }
-                            }
-                        }
-                        if ScreenState.gif-info != "": Hint { text: ScreenState.gif-info; }
+                    }
+                    Hint { text: "Cihazda henüz denenmedi ve belleğe çok yazar; önce sabit resim gönderimini deneyin, sonra açın."; }
+                    HorizontalLayout {
+                        spacing: 6px;
                         Button {
-                            text: "GIF'i gönder";
-                            enabled: ScreenState.ready && ScreenState.gif-enabled && ScreenState.gif-chosen && !ScreenState.busy;
-                            clicked => { ScreenState.gif-send(); }
+                            text: "GIF seç";
+                            enabled: ScreenState.ready && ScreenState.gif-enabled;
+                            clicked => { ScreenState.gif-pick(); }
                         }
+                        ComboBox {
+                            model: ["Sığdır", "Kapla", "Uzat"];
+                            enabled: ScreenState.ready && ScreenState.gif-enabled;
+                            current-index <=> ScreenState.gif-fit;
+                            selected => { ScreenState.gif-fit-selected(self.current-index); }
+                        }
+                    }
+                    if ScreenState.gif-info != "": Hint { text: ScreenState.gif-info; }
+                    Button {
+                        text: "GIF'i gönder";
+                        enabled: ScreenState.ready && ScreenState.gif-enabled && ScreenState.gif-chosen && !ScreenState.busy;
+                        clicked => { ScreenState.gif-send(); }
                     }
                 }
 
-                GroupBox {
+                Section {
                     title: "Standdaki son görüntüler";
-                    VerticalLayout {
-                        spacing: 6px;
-                        Hint { text: "Programın gönderdiği son görüntüler; standın ekranı geri okunamaz."; }
-                        Rectangle {
-                            height: 184px;
-                            // Satır başına üç küçük resim.
-                            for t[i] in ScreenState.thumbs: Rectangle {
-                                x: mod(i, 3) * 80px;
-                                y: floor(i / 3) * 94px;
+                    Hint { text: "Programın gönderdiği son görüntüler; standın ekranı geri okunamaz."; }
+                    Rectangle {
+                        height: 184px;
+                        // Satır başına üç küçük resim.
+                        for t[i] in ScreenState.thumbs: Rectangle {
+                            x: mod(i, 3) * 80px;
+                            y: floor(i / 3) * 94px;
+                            width: 72px;
+                            height: 90px;
+                            Rectangle {
+                                y: 0;
                                 width: 72px;
-                                height: 90px;
-                                Rectangle {
-                                    y: 0;
-                                    width: 72px;
-                                    height: 72px;
-                                    background: black;
-                                    Image {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        source: t.image;
-                                        image-rendering: pixelated;
-                                    }
-                                    if !t.present: Text {
-                                        text: "boş";
-                                        color: #808080;
-                                        font-size: 11px;
-                                    }
+                                height: 72px;
+                                background: black;
+                                Image {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    source: t.image;
+                                    image-rendering: pixelated;
                                 }
-                                Text {
-                                    y: 74px;
-                                    width: 72px;
-                                    text: t.label;
-                                    color: Palette.foreground.with-alpha(0.65);
+                                if !t.present: Text {
+                                    text: "boş";
+                                    color: #808080;
                                     font-size: 11px;
-                                    horizontal-alignment: center;
                                 }
+                            }
+                            Text {
+                                y: 74px;
+                                width: 72px;
+                                text: t.label;
+                                color: Theme.muted;
+                                font-size: 11px;
+                                horizontal-alignment: center;
                             }
                         }
                     }

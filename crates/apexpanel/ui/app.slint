@@ -1,4 +1,6 @@
-import { Button, Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, ErrorText, Tab } from "widgets.slint";
+export { Theme }
 import { MousePage, MouseState, StageRow } from "pages/mouse.slint";
 export { MouseState, StageRow }
 import { KeysPage, KeysState, KeyRow } from "pages/keys.slint";
@@ -18,11 +20,13 @@ export component AppWindow inherits Window {
     preferred-height: 620px;
     min-width: 760px;
     min-height: 520px;
-    background: Palette.background;
+    background: Theme.bg;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 13px;
 
     in property <string> status-text: "Bağlı değil";
     in property <bool> connected: false;
-    // Durum şeridinin ikinci (kırmızımsı) satırı: son aygıt/yazma hatası; boşsa görünmez.
+    // Başlıktaki ikinci (kırmızımsı) satır: son aygıt/yazma hatası; boşsa görünmez.
     in property <string> error-text: "";
     in-out property <int> current-page: 0;
     // Ortak alt çubuk.
@@ -39,111 +43,126 @@ export component AppWindow inherits Window {
     property <[string]> pages: ["Fare", "Tuşlar", "Profiller", "Ekran", "Pil ve gösterge", "Yedek ve hakkında"];
 
     VerticalLayout {
-        // Üstte ince durum şeridi.
+        // Üst şerit: marka adı, bağlantı/pil rozeti, hata satırı ve sekmeler.
         Rectangle {
-            height: root.error-text == "" ? 32px : 54px;
-            background: Palette.alternate-background;
+            background: Theme.strip;
+            vertical-stretch: 0;
             VerticalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 6px;
-                padding-bottom: 6px;
-                spacing: 2px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 4px;
-                        background: root.connected ? #2e9e5b : Palette.foreground.with-alpha(0.4);
-                    }
-                    Text {
-                        text: root.status-text;
-                        color: Palette.foreground;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                }
-                if root.error-text != "": Text {
-                    text: root.error-text;
-                    color: #d9534f;
-                    font-size: 12px;
-                    overflow: elide;
-                }
-            }
-        }
-
-        HorizontalLayout {
-            // Gezinme listesi.
-            Rectangle {
-                width: 200px;
-                background: Palette.alternate-background;
                 VerticalLayout {
-                    padding: 8px;
-                    spacing: 2px;
-                    alignment: start;
-                    for name[i] in root.pages: Rectangle {
-                        height: 36px;
-                        border-radius: 6px;
-                        background: root.current-page == i ? Palette.accent-background.with-alpha(0.25)
-                            : touch.has-hover ? Palette.foreground.with-alpha(0.08) : transparent;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    padding-top: 10px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        height: 28px;
+                        spacing: 16px;
                         Text {
-                            x: 12px;
-                            text: name;
-                            color: Palette.foreground;
+                            text: "ApexPanel";
+                            color: Theme.fg;
+                            font-size: 15px;
+                            font-weight: 700;
                             vertical-alignment: center;
-                            font-size: 14px;
                         }
-                        touch := TouchArea {
+                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            border-radius: 14px;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            background: Theme.field;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 14px;
+                                spacing: 8px;
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 4px;
+                                    background: root.connected ? Theme.ok : Theme.muted.with-alpha(0.6);
+                                }
+                                Text {
+                                    text: root.status-text;
+                                    color: Theme.fg;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                    if root.error-text != "": ErrorText {
+                        text: root.error-text;
+                        horizontal-alignment: right;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: 22px;
+                        alignment: start;
+                        for name[i] in root.pages: Tab {
+                            text: name;
+                            active: root.current-page == i;
                             clicked => { root.current-page = i; }
                         }
                     }
                 }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
             }
+        }
 
-            // Seçili sayfa.
-            Rectangle {
-                if root.current-page == 0: MousePage { }
-                if root.current-page == 1: KeysPage { }
-                if root.current-page == 2: ProfilesPage { }
-                if root.current-page == 3: ScreenPage { }
-                if root.current-page == 4: BatteryPage { }
-                if root.current-page == 5: AboutPage { }
-            }
+        // Seçili sayfa.
+        Rectangle {
+            vertical-stretch: 1;
+            if root.current-page == 0: MousePage { }
+            if root.current-page == 1: KeysPage { }
+            if root.current-page == 2: ProfilesPage { }
+            if root.current-page == 3: ScreenPage { }
+            if root.current-page == 4: BatteryPage { }
+            if root.current-page == 5: AboutPage { }
         }
 
         // Bilgi çubuğu.
         if root.info-text != "": Rectangle {
-            background: root.info-error ? #d9534f.with-alpha(0.18) : Palette.accent-background.with-alpha(0.18);
+            background: root.info-error ? Theme.danger.with-alpha(0.16) : Theme.selected;
+            vertical-stretch: 0;
             HorizontalLayout {
-                padding: 8px;
-                padding-left: 16px;
+                padding: 6px;
+                padding-left: 32px;
+                padding-right: 32px;
                 spacing: 12px;
                 Text {
                     text: root.info-text;
-                    color: Palette.foreground;
+                    color: Theme.fg;
                     font-size: 12px;
                     wrap: word-wrap;
                     horizontal-stretch: 1;
                     vertical-alignment: center;
                 }
                 Button {
-                    width: 90px;
                     text: "Kapat";
                     clicked => { root.info-dismissed(); }
                 }
             }
         }
 
-        // Ortak alt çubuk.
+        // Ortak alt şerit.
         Rectangle {
-            height: 56px;
-            background: Palette.alternate-background;
+            height: 57px;
+            background: Theme.strip;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.line;
+            }
             HorizontalLayout {
-                padding: 10px;
-                padding-right: 16px;
+                padding-top: 13px;
+                padding-bottom: 12px;
+                padding-left: 32px;
+                padding-right: 32px;
                 spacing: 10px;
                 alignment: end;
                 Button {

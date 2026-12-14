@@ -1,4 +1,5 @@
-import { Button, GroupBox, ScrollView, Palette } from "std-widgets.slint";
+import { Button, Hint, Label, Page, PageHeader, Section, SectionTitle } from "../widgets.slint";
+import { Theme } from "../theme.slint";
 
 // "Yedek ve hakkında" sayfasının durumu. Rust (`ui/about_page.rs`) doldurur.
 export global AboutState {
@@ -13,130 +14,85 @@ export global AboutState {
     callback start-background-clicked();
 }
 
-component SectionTitle inherits Text {
-    font-size: 15px;
-    font-weight: 600;
-    color: Palette.foreground;
-}
-
-component Hint inherits Text {
-    font-size: 12px;
-    color: Palette.foreground.with-alpha(0.65);
-    wrap: word-wrap;
-}
-
 export component AboutPage inherits Rectangle {
-    ScrollView {
-        VerticalLayout {
-            padding: 24px;
-            spacing: 14px;
-            alignment: start;
+    Page {
+        PageHeader { title: "Yedek ve hakkında"; }
 
-            Text {
-                text: "Yedek ve hakkında";
-                font-size: 24px;
-                font-weight: 600;
-                color: Palette.foreground;
+        // Yedek ve geri yükleme.
+        Section {
+            title: "Yedek";
+            Label {
+                text: AboutState.backup-label;
+                wrap: word-wrap;
             }
-
-            // Yedek ve geri yükleme.
-            GroupBox {
-                title: "Yedek";
-                content-padding: 8px;
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: AboutState.restoring ? "Geri yükleniyor… (bir dakika kadar sürebilir)" : "Yedekten geri yükle";
+                    enabled: !AboutState.restoring;
+                    clicked => { AboutState.restore-confirm = true; }
+                }
+            }
+            if AboutState.restore-confirm: Rectangle {
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.accent;
+                border-radius: Theme.radius;
                 VerticalLayout {
-                    spacing: 10px;
-                    Text {
-                        text: AboutState.backup-label;
-                        color: Palette.foreground;
+                    padding: 12px;
+                    spacing: 8px;
+                    Label {
+                        text: "Farenin ayarları ve tuşları yedekteki hâline döner. Devam edilsin mi?";
                         wrap: word-wrap;
                     }
                     HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
+                        spacing: 8px;
+                        alignment: end;
                         Button {
-                            text: AboutState.restoring ? "Geri yükleniyor… (bir dakika kadar sürebilir)" : "Yedekten geri yükle";
+                            text: "Vazgeç";
                             enabled: !AboutState.restoring;
-                            clicked => { AboutState.restore-confirm = true; }
+                            clicked => { AboutState.restore-confirm = false; }
                         }
-                    }
-                    if AboutState.restore-confirm: Rectangle {
-                        background: Palette.alternate-background;
-                        border-width: 1px;
-                        border-color: Palette.accent-background.with-alpha(0.6);
-                        border-radius: 6px;
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 8px;
-                            Text {
-                                text: "Farenin ayarları ve tuşları yedekteki hâline döner. Devam edilsin mi?";
-                                color: Palette.foreground;
-                                wrap: word-wrap;
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: end;
-                                Button {
-                                    text: "Vazgeç";
-                                    enabled: !AboutState.restoring;
-                                    clicked => { AboutState.restore-confirm = false; }
-                                }
-                                Button {
-                                    text: "Geri yükle";
-                                    primary: true;
-                                    enabled: !AboutState.restoring;
-                                    clicked => {
-                                        AboutState.restore-confirm = false;
-                                        AboutState.restore-confirmed();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Hint {
-                        text: "Yedek, farenin ayarları ilk kez okunduğunda arka plan tarafından alınır. Geri yükleme bir dakika kadar sürebilir.";
-                    }
-                }
-            }
-
-            // Sürüm bilgisi.
-            GroupBox {
-                title: "Hakkında";
-                content-padding: 8px;
-                VerticalLayout {
-                    spacing: 6px;
-                    SectionTitle { text: "ApexPanel"; }
-                    Text {
-                        text: "Sürüm \{AboutState.version}";
-                        color: Palette.foreground;
-                    }
-                    Hint {
-                        text: "AJ159 APEX için hafif ayar programı";
-                    }
-                }
-            }
-
-            // Arka plan parçası.
-            GroupBox {
-                title: "Arka plan";
-                content-padding: 8px;
-                VerticalLayout {
-                    spacing: 10px;
-                    Text {
-                        text: AboutState.background-running ? "Arka plan çalışıyor." : "Arka plan çalışmıyor.";
-                        color: Palette.foreground;
-                    }
-                    if !AboutState.background-running: HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
                         Button {
-                            text: "Arka planı başlat";
-                            clicked => { AboutState.start-background-clicked(); }
+                            text: "Geri yükle";
+                            primary: true;
+                            enabled: !AboutState.restoring;
+                            clicked => {
+                                AboutState.restore-confirm = false;
+                                AboutState.restore-confirmed();
+                            }
                         }
                     }
-                    Hint {
-                        text: "Arka plan, ayarları fareye uygular; pil bildirimi ve DPI göstergesi de onunla çalışır.";
-                    }
                 }
+            }
+            Hint {
+                text: "Yedek, farenin ayarları ilk kez okunduğunda arka plan tarafından alınır. Geri yükleme bir dakika kadar sürebilir.";
+            }
+        }
+
+        // Sürüm bilgisi.
+        Section {
+            title: "Hakkında";
+            SectionTitle { text: "ApexPanel"; }
+            Label { text: "Sürüm \{AboutState.version}"; }
+            Hint { text: "AJ159 APEX için hafif ayar programı"; }
+        }
+
+        // Arka plan parçası.
+        Section {
+            title: "Arka plan";
+            Label {
+                text: AboutState.background-running ? "Arka plan çalışıyor." : "Arka plan çalışmıyor.";
+            }
+            if !AboutState.background-running: HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: "Arka planı başlat";
+                    clicked => { AboutState.start-background-clicked(); }
+                }
+            }
+            Hint {
+                text: "Arka plan, ayarları fareye uygular; pil bildirimi ve DPI göstergesi de onunla çalışır.";
             }
         }
     }

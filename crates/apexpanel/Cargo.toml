@@ -1,6 +1,6 @@
 [package]
 name = "apexpanel"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
@@ -15,6 +15,7 @@ slint = { version = "1.19", default-features = false, features = ["std", "compat
 
 [build-dependencies]
 slint-build = "1.19"
+winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

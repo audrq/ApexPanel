@@ -1,4 +1,6 @@
-import { Button, ComboBox, LineEdit, ListView, ScrollView, SpinBox, Palette } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
+import { Button, ComboBox, Divider, ErrorText, Hint, Label, Page, PageHeader, SectionTitle, SettingRow, SpinBox, TextField } from "../widgets.slint";
+import { Theme } from "../theme.slint";
 
 export struct ProfileRow {
     name: string,
@@ -48,21 +50,9 @@ export global ProfilesState {
     callback switch-delay-changed(int);
 }
 
-component SectionTitle inherits Text {
-    font-size: 15px;
-    font-weight: 600;
-    color: Palette.foreground;
-}
-
-component Hint inherits Text {
-    font-size: 12px;
-    color: Palette.foreground.with-alpha(0.65);
-    wrap: word-wrap;
-}
-
 component Badge inherits Rectangle {
     in property <string> text;
-    in property <color> tint: Palette.accent-background;
+    in property <color> tint: Theme.accent;
     height: 20px;
     border-radius: 10px;
     background: root.tint.with-alpha(0.25);
@@ -74,25 +64,18 @@ component Badge inherits Rectangle {
         Text {
             text: root.text;
             font-size: 11px;
-            color: Palette.foreground;
+            color: Theme.fg;
             vertical-alignment: center;
         }
     }
 }
 
 export component ProfilesPage inherits Rectangle {
-    ScrollView {
+    Page {
+        PageHeader { title: "Profiller"; }
         VerticalLayout {
-            padding: 24px;
-            spacing: 14px;
-            alignment: start;
-
-            Text {
-                text: "Profiller";
-                font-size: 24px;
-                font-weight: 600;
-                color: Palette.foreground;
-            }
+            padding-top: 12px;
+            spacing: 10px;
             if !ProfilesState.ready: Hint {
                 text: "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir.";
             }
@@ -102,22 +85,24 @@ export component ProfilesPage inherits Rectangle {
             Rectangle {
                 height: 168px;
                 border-width: 1px;
-                border-color: Palette.foreground.with-alpha(0.2);
-                border-radius: 6px;
-                background: Palette.alternate-background;
+                border-color: Theme.line;
+                border-radius: Theme.radius;
+                background: Theme.surface;
                 ListView {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
                     for row[i] in ProfilesState.profiles: Rectangle {
                         height: 36px;
-                        background: ProfilesState.selected-index == i ? Palette.accent-background.with-alpha(0.25)
-                            : touch.has-hover ? Palette.foreground.with-alpha(0.08) : transparent;
+                        background: ProfilesState.selected-index == i ? Theme.selected
+                            : touch.has-hover ? Theme.hover : transparent;
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 12px;
                             spacing: 8px;
-                            Text {
+                            Label {
                                 text: row.name;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
                                 overflow: elide;
                                 horizontal-stretch: 1;
                             }
@@ -128,12 +113,12 @@ export component ProfilesPage inherits Rectangle {
                             if row.is-pinned: Badge {
                                 y: (parent.height - self.height) / 2;
                                 text: "Sabit";
-                                tint: #d98b2b;
+                                tint: #d9a12b;
                             }
                             if row.games > 0: Text {
                                 text: row.games == 1 ? "1 oyun" : "\{row.games} oyun";
                                 font-size: 12px;
-                                color: Palette.foreground.with-alpha(0.65);
+                                color: Theme.muted;
                                 vertical-alignment: center;
                             }
                         }
@@ -171,30 +156,24 @@ export component ProfilesPage inherits Rectangle {
 
             // Yeni / kopya / yeniden adlandırma / silme onayı.
             if ProfilesState.dialog-mode != 0: Rectangle {
-                background: Palette.alternate-background;
+                background: Theme.surface;
                 border-width: 1px;
-                border-color: Palette.accent-background.with-alpha(0.6);
-                border-radius: 6px;
+                border-color: Theme.accent;
+                border-radius: Theme.radius;
                 VerticalLayout {
                     padding: 12px;
                     spacing: 8px;
-                    Text {
+                    Label {
                         text: ProfilesState.dialog-title;
-                        color: Palette.foreground;
                         wrap: word-wrap;
                     }
-                    if ProfilesState.dialog-mode != 4: name-edit := LineEdit {
+                    if ProfilesState.dialog-mode != 4: name-edit := TextField {
                         text <=> ProfilesState.dialog-text;
                         placeholder-text: "Profil adı (en fazla 32 karakter)";
                         accepted(t) => { ProfilesState.dialog-confirmed(t); }
                         init => { self.focus(); }
                     }
-                    if ProfilesState.dialog-error != "": Text {
-                        text: ProfilesState.dialog-error;
-                        color: #d9534f;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
+                    if ProfilesState.dialog-error != "": ErrorText { text: ProfilesState.dialog-error; }
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: end;
@@ -238,6 +217,7 @@ export component ProfilesPage inherits Rectangle {
             Hint {
                 text: "Sabitlenen profil, oyun bağlarından önce gelir. Sabitleme ve \"Şimdi uygula\" hemen çalışır; önce değişiklikleri kaydetmek gerekir.";
             }
+            Divider { }
 
             // Oyun bağları.
             SectionTitle { text: "Oyun bağları"; }
@@ -249,19 +229,18 @@ export component ProfilesPage inherits Rectangle {
             }
             for game[i] in ProfilesState.games: HorizontalLayout {
                 spacing: 10px;
-                height: 36px;
-                Text {
+                height: 32px;
+                Label {
                     text: game.exe;
-                    color: Palette.foreground;
-                    vertical-alignment: center;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
                 ComboBox {
                     width: 190px;
+                    label: "\{game.exe}: profil";
                     model: ProfilesState.profile-names;
                     current-index <=> game.profile-index;
-                    selected(v) => { ProfilesState.game-profile-selected(i, self.current-index); }
+                    selected(v) => { ProfilesState.game-profile-selected(i, v); }
                 }
                 Button {
                     text: "Kaldır";
@@ -270,7 +249,7 @@ export component ProfilesPage inherits Rectangle {
             }
             HorizontalLayout {
                 spacing: 8px;
-                LineEdit {
+                TextField {
                     text <=> ProfilesState.new-game-text;
                     placeholder-text: "Program adı (ör. cs2.exe)";
                     enabled: ProfilesState.ready;
@@ -292,30 +271,25 @@ export component ProfilesPage inherits Rectangle {
             if ProfilesState.selected-index >= 0: Hint {
                 text: "Eklenen program \"\{ProfilesState.selected-name}\" profiline bağlanır.";
             }
+            Divider { }
+        }
 
-            // Geçiş gecikmesi.
-            SectionTitle { text: "Geçiş gecikmesi"; }
-            HorizontalLayout {
-                spacing: 10px;
-                alignment: start;
-                SpinBox {
-                    width: 150px;
-                    minimum: 300;
-                    maximum: 10000;
-                    step-size: 100;
-                    enabled: ProfilesState.ready;
-                    value <=> ProfilesState.switch-delay;
-                    edited(v) => { ProfilesState.switch-delay-changed(v); }
-                }
-                Text {
-                    text: "ms";
-                    color: Palette.foreground;
-                    vertical-alignment: center;
-                }
+        // Geçiş gecikmesi.
+        SettingRow {
+            title: "Geçiş gecikmesi";
+            description: "Öndeki pencere değiştikten sonra profilin değişmesi için beklenen süre (300–10000 ms).";
+            divider: false;
+            SpinBox {
+                width: 120px;
+                label: "Geçiş gecikmesi (ms)";
+                minimum: 300;
+                maximum: 10000;
+                step-size: 100;
+                enabled: ProfilesState.ready;
+                value <=> ProfilesState.switch-delay;
+                edited(v) => { ProfilesState.switch-delay-changed(v); }
             }
-            Hint {
-                text: "Öndeki pencere değiştikten sonra profilin değişmesi için beklenen süre (300–10000 ms).";
-            }
+            Label { text: "ms"; }
         }
     }
 }

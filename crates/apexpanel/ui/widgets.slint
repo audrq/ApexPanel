@@ -1,0 +1,964 @@
+// Ortak bileşenler. std-widgets fluent denetimleri sistem vurgu rengini kullandığı için
+// temalı karşılıkları burada; klavye ve odak davranışı std tabanlarını izler.
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component Label inherits Text {
+    color: Theme.fg;
+    font-size: 13px;
+    vertical-alignment: center;
+}
+
+export component Hint inherits Text {
+    color: Theme.muted;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+export component ErrorText inherits Text {
+    color: Theme.danger;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+export component SectionTitle inherits Text {
+    color: Theme.fg;
+    font-size: 13px;
+    font-weight: 700;
+    vertical-alignment: center;
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+export component Icon inherits Text {
+    color: Theme.fg;
+    font-family: Theme.icon-font;
+    font-size: 12px;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+// Klavye odağı; denetimi dolduran çerçeve (vurgu zeminli düğmede de görünsün diye yazı renginde).
+component FocusRing inherits Rectangle {
+    border-width: 2px;
+    border-color: Theme.fg;
+    border-radius: Theme.radius;
+}
+
+export component Button {
+    in property <string> text;
+    // Metnin solundaki simge (Segoe Fluent Icons kod noktası).
+    in property <string> icon;
+    in property <bool> primary: false;
+    // Çerçevesiz, vurgu renkli bağlantı düğmesi.
+    in property <bool> flat: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    property <color> ink: !root.enabled ? Theme.muted.with-alpha(0.6)
+        : root.primary ? Theme.on-accent
+        : root.flat ? Theme.accent : Theme.fg;
+
+    min-height: 32px;
+    max-height: 32px;
+    horizontal-stretch: 0;
+    forward-focus: fs;
+
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.text;
+    accessible-action-default => { touch.clicked(); }
+
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: root.flat || (root.primary && root.enabled) ? 0px : 1px;
+        border-color: Theme.line;
+        background: root.flat ? (touch.has-hover && root.enabled ? Theme.hover : transparent)
+            : !root.enabled ? transparent
+            : root.primary ? (touch.pressed ? Theme.accent.darker(15%) : touch.has-hover ? Theme.accent.brighter(8%) : Theme.accent)
+            : touch.pressed ? Theme.line : touch.has-hover ? Theme.line.mix(Theme.field, 0.5) : Theme.field;
+    }
+    HorizontalLayout {
+        padding-left: root.flat ? 6px : 16px;
+        padding-right: root.flat ? 6px : 16px;
+        spacing: 6px;
+        alignment: center;
+        if root.icon != "": Icon {
+            text: root.icon;
+            color: root.ink;
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-size: 13px;
+            font-weight: root.primary ? 700 : 400;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    // Genişliği 0: tıklama odağı almaz (tuş yakalama odağı korunur), Tab ile gezilir.
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus && root.enabled: FocusRing { }
+}
+
+export component IconButton {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 28px;
+    min-height: 28px;
+    max-height: 32px;
+    forward-focus: fs;
+
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-action-default => { touch.clicked(); }
+
+    Rectangle {
+        border-radius: Theme.radius;
+        background: touch.has-hover && root.enabled ? Theme.hover : transparent;
+    }
+    Icon {
+        width: 100%;
+        height: 100%;
+        text: root.icon;
+        font-size: 14px;
+        color: root.enabled ? Theme.muted : Theme.muted.with-alpha(0.4);
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus && root.enabled: FocusRing { }
+}
+
+export component Toggle {
+    in property <string> label;
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+
+    width: 40px;
+    min-height: 22px;
+    max-height: 22px;
+    forward-focus: fs;
+
+    accessible-role: switch;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked <=> root.checked;
+    accessible-action-default => { root.flip(); }
+
+    function flip() {
+        if (root.enabled) {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+
+    Rectangle {
+        border-radius: 11px;
+        border-width: root.checked ? 0px : 1px;
+        border-color: Theme.muted;
+        background: !root.checked ? Theme.field
+            : root.enabled ? Theme.accent : Theme.accent.with-alpha(0.4);
+    }
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.checked ? Theme.on-accent : root.enabled ? Theme.muted : Theme.muted.with-alpha(0.5);
+    }
+    TouchArea {
+        clicked => { root.flip(); }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.flip();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus && root.enabled: FocusRing { border-radius: 11px; }
+}
+
+export component Slider {
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 1;
+    in property <bool> enabled: true;
+    in property <string> label;
+    in-out property <float> value: minimum;
+    callback changed(float);
+    callback released(float);
+
+    property <length> knob: 14px;
+    property <float> ratio: root.maximum > root.minimum
+        ? clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0, 1) : 0;
+
+    min-width: 100px;
+    min-height: 24px;
+    max-height: 32px;
+    horizontal-stretch: 1;
+    forward-focus: fs;
+
+    accessible-role: slider;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-action-set-value(v) => { if (v.is-float()) { root.set-value(v.to-float()); } }
+    accessible-action-increment => { root.set-value(root.value + root.step); }
+    accessible-action-decrement => { root.set-value(root.value - root.step); }
+
+    function set-value(v: float) {
+        if (!root.enabled) {
+            return;
+        }
+        let clamped = max(root.minimum, min(root.maximum, v));
+        if (root.value == clamped) {
+            return;
+        }
+        root.value = clamped;
+        root.changed(root.value);
+    }
+
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.line;
+    }
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: root.ratio * (parent.width - root.knob) + root.knob / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: root.enabled ? Theme.accent : Theme.muted.with-alpha(0.5);
+    }
+    Rectangle {
+        x: root.ratio * (parent.width - root.knob);
+        y: (parent.height - self.height) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: root.knob / 2;
+        border-width: 2px;
+        border-color: fs.has-focus ? Theme.fg : Theme.bg;
+        background: root.enabled ? Theme.accent : Theme.muted;
+    }
+    TouchArea {
+        property <float> pressed-value;
+        property <bool> held;
+        enabled: root.enabled;
+
+        pointer-event(event) => {
+            if (event.button != PointerEventButton.left) {
+                return;
+            }
+            if (event.kind == PointerEventKind.up) {
+                if (self.held) {
+                    root.released(root.value);
+                }
+                self.held = false;
+                return;
+            }
+            // Düğmenin dışına basılırsa değer o noktaya atlar.
+            if (self.mouse-x < root.ratio * (root.width - root.knob)
+                || self.mouse-x > root.ratio * (root.width - root.knob) + root.knob) {
+                root.set-value(root.minimum + (self.mouse-x - root.knob / 2) / (root.width - root.knob) * (root.maximum - root.minimum));
+            }
+            self.pressed-value = root.value;
+            fs.focus();
+            self.held = true;
+        }
+        moved => {
+            root.set-value(self.pressed-value + (self.mouse-x - self.pressed-x) / (root.width - root.knob) * (root.maximum - root.minimum));
+        }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.RightArrow) {
+                root.set-value(root.value + root.step);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow) {
+                root.set-value(root.value - root.step);
+                return accept;
+            }
+            if (event.text == Key.Home) {
+                root.set-value(root.minimum);
+                return accept;
+            }
+            if (event.text == Key.End) {
+                root.set-value(root.maximum);
+                return accept;
+            }
+            reject
+        }
+        key-released(event) => {
+            if (event.text == Key.RightArrow || event.text == Key.LeftArrow
+                || event.text == Key.Home || event.text == Key.End) {
+                root.released(root.value);
+            }
+            accept
+        }
+    }
+}
+
+export component Segmented {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback selected(int);
+
+    min-height: 36px;
+    max-height: 36px;
+    horizontal-stretch: 0;
+    forward-focus: fs;
+
+    accessible-role: combobox;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-value: root.model[root.current-index];
+
+    function select(i: int) {
+        if (root.enabled && i >= 0 && i < root.model.length && i != root.current-index) {
+            root.current-index = i;
+            root.selected(i);
+        }
+    }
+
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: fs.has-focus ? Theme.accent : Theme.line;
+        background: Theme.surface;
+    }
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for item[i] in root.model: Rectangle {
+            property <bool> on: root.current-index == i;
+            min-width: max(48px, t.preferred-width + 18px);
+            border-radius: Theme.radius - 2px;
+            background: self.on ? (root.enabled ? Theme.accent : Theme.line)
+                : seg.has-hover && root.enabled ? Theme.hover : transparent;
+            t := Text {
+                width: 100%;
+                height: 100%;
+                text: item;
+                color: parent.on && root.enabled ? Theme.on-accent : root.enabled ? Theme.muted : Theme.muted.with-alpha(0.6);
+                font-size: 13px;
+                font-weight: parent.on ? 700 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            seg := TouchArea {
+                enabled: root.enabled;
+                clicked => { root.select(i); }
+            }
+        }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) {
+                root.select(root.current-index - 1);
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                root.select(root.current-index + 1);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+export component ComboBox {
+    in property <[string]> model;
+    in-out property <int> current-index: 0;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback selected(int);
+
+    property <string> current-value: root.current-index >= 0 && root.current-index < root.model.length
+        ? root.model[root.current-index] : "";
+    property <int> visible-items: min(6, root.model.length);
+
+    min-width: 160px;
+    min-height: 32px;
+    max-height: 32px;
+    horizontal-stretch: 1;
+    forward-focus: fs;
+
+    accessible-role: combobox;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-value: root.current-value;
+    accessible-expandable: true;
+    accessible-action-expand => { popup.show(); }
+
+    // std ComboBox gibi: liste değişince sıra sınırların içine çekilir.
+    changed model => {
+        root.current-index = root.model.length == 0 ? 0 : clamp(root.current-index, 0, root.model.length - 1);
+    }
+
+    function select(i: int) {
+        if (root.enabled && i >= 0 && i < root.model.length) {
+            root.current-index = i;
+            root.selected(i);
+        }
+    }
+
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: fs.has-focus ? Theme.accent : Theme.line;
+        background: touch.has-hover && root.enabled ? Theme.line.mix(Theme.field, 0.35) : Theme.field;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            text: root.current-value;
+            color: root.enabled ? Theme.fg : Theme.muted.with-alpha(0.6);
+            font-size: 13px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Icon {
+            width: 12px;
+            text: "\u{e70d}";
+            font-size: 10px;
+            color: Theme.muted;
+            accessible-role: none;
+        }
+    }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow) {
+                root.select(max(root.current-index - 1, 0));
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.select(min(root.current-index + 1, root.model.length - 1));
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == Key.Space) {
+                popup.show();
+                return accept;
+            }
+            reject
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => {
+                fs.focus();
+                popup.show();
+            }
+            scroll-event(event) => {
+                if (!fs.has-focus) {
+                    return reject;
+                }
+                if (event.delta-y < -2px) {
+                    root.select(min(root.current-index + 1, root.model.length - 1));
+                    return accept;
+                }
+                if (event.delta-y > 2px) {
+                    root.select(max(root.current-index - 1, 0));
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 2px;
+        width: root.width;
+        height: root.visible-items * 30px + 8px;
+        close-policy: close-on-click-outside;
+        forward-focus: list-fs;
+
+        list-fs := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    root.select(max(root.current-index - 1, 0));
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.select(min(root.current-index + 1, root.model.length - 1));
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == Key.Escape) {
+                    popup.close();
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.line;
+                background: Theme.surface;
+                ScrollView {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    content-y: -max(0, root.current-index - root.visible-items + 1) * 30px;
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 3px;
+                        for value[i] in root.model: Rectangle {
+                            height: 30px;
+                            border-radius: 4px;
+                            background: root.current-index == i ? Theme.selected
+                                : item.has-hover ? Theme.hover : transparent;
+                            Text {
+                                x: 9px;
+                                width: parent.width - 14px;
+                                height: parent.height;
+                                text: value;
+                                color: Theme.fg;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            item := TouchArea {
+                                clicked => {
+                                    root.select(i);
+                                    popup.close();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component SpinBox {
+    in property <int> minimum;
+    in property <int> maximum: 100;
+    in property <int> step-size: 1;
+    in property <bool> enabled: true;
+    // Sağdaki artır/azalt okları.
+    in property <bool> steppers: true;
+    in property <string> label;
+    in-out property <int> value: minimum;
+    callback edited(int);
+
+    property <bool> focused: input.has-focus;
+
+    min-width: 76px;
+    preferred-width: 120px;
+    min-height: 32px;
+    max-height: 32px;
+    horizontal-stretch: 1;
+    forward-focus: input;
+
+    accessible-role: spinbox;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step-size;
+    accessible-action-set-value(v) => { if (v.is-float()) { root.update-value(v.to-float()); } }
+    accessible-action-increment => { root.step(root.step-size); }
+    accessible-action-decrement => { root.step(-root.step-size); }
+
+    // std SpinBox davranışı: sınır dışı yazılan sayı değeri değiştirmez, odak gidince metin eski değere döner.
+    function update-value(v: int) {
+        if (!root.enabled) {
+            return;
+        }
+        let clamped = clamp(v, root.minimum, root.maximum);
+        if (root.value == clamped) {
+            return;
+        }
+        root.value = clamped;
+        root.edited(root.value);
+    }
+    function show-value() {
+        input.text = root.value;
+    }
+    function step(by: int) {
+        root.update-value(root.value + by);
+        root.show-value();
+        input.set-selection-offsets(input.text.character-count, input.text.character-count);
+    }
+
+    changed value => { root.show-value(); }
+    changed focused => {
+        if (!root.focused) {
+            root.show-value();
+        }
+    }
+
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent : Theme.line;
+        background: Theme.field;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        scroll-event(event) => {
+            if (event.delta-y > 0) {
+                root.step(root.step-size);
+                return accept;
+            }
+            if (event.delta-y < 0) {
+                root.step(-root.step-size);
+                return accept;
+            }
+            reject
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: root.steppers ? 4px : 12px;
+        spacing: 6px;
+        input := TextInput {
+            text: root.value;
+            enabled: root.enabled;
+            color: root.enabled ? Theme.fg : Theme.muted.with-alpha(0.6);
+            selection-background-color: Theme.accent;
+            selection-foreground-color: Theme.on-accent;
+            font-size: 13px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 20px;
+            accessible-role: none;
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    root.step(root.step-size);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.step(-root.step-size);
+                    return accept;
+                }
+                reject
+            }
+            accepted => { root.step(0); }
+            edited => {
+                if (self.text.is-float() && self.text.to-float() != root.value) {
+                    if (self.text.to-float() >= root.minimum && self.text.to-float() <= root.maximum) {
+                        root.update-value(self.text.to-float());
+                    }
+                } else if (!self.text.is-float() && self.text != "" && !(root.minimum < 0 && self.text == "-")) {
+                    // Eksi sayı yazılırken tek başına "-" kalır; Enter ya da odak çıkışı değere döndürür.
+                    root.show-value();
+                }
+            }
+        }
+        if root.steppers: VerticalLayout {
+            width: 18px;
+            padding-top: 3px;
+            padding-bottom: 3px;
+            for by[i] in [1, -1]: Rectangle {
+                border-radius: 3px;
+                background: arrow.has-hover && root.enabled ? Theme.hover : transparent;
+                Icon {
+                    width: 100%;
+                    height: 100%;
+                    text: i == 0 ? "\u{e70e}" : "\u{e70d}";
+                    font-size: 8px;
+                    color: Theme.muted;
+                }
+                arrow := TouchArea {
+                    enabled: root.enabled;
+                    clicked => { root.step(by * root.step-size); }
+                }
+            }
+        }
+    }
+}
+
+export component TextField {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder-text;
+    in property <bool> enabled <=> input.enabled;
+    callback accepted(string);
+    callback edited(string);
+
+    min-width: 160px;
+    min-height: 32px;
+    max-height: 32px;
+    horizontal-stretch: 1;
+    forward-focus: input;
+
+    accessible-role: text-input;
+    accessible-enabled: root.enabled;
+    accessible-value <=> root.text;
+    accessible-placeholder-text: root.placeholder-text;
+    accessible-action-set-value(v) => {
+        root.text = v;
+        root.edited(v);
+    }
+
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent : Theme.line;
+        background: Theme.field;
+    }
+    Rectangle {
+        x: 10px;
+        width: parent.width - 20px;
+        clip: true;
+        if root.text == "": Text {
+            width: 100%;
+            height: 100%;
+            text: root.placeholder-text;
+            color: Theme.muted.with-alpha(0.8);
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        ContextMenuArea {
+            enabled: root.enabled;
+            Menu {
+                MenuItem {
+                    title: "Kes";
+                    activated => { input.cut(); }
+                }
+                MenuItem {
+                    title: "Kopyala";
+                    activated => { input.copy(); }
+                }
+                MenuItem {
+                    title: "Yapıştır";
+                    activated => { input.paste(); }
+                }
+                MenuItem {
+                    title: "Tümünü seç";
+                    activated => { input.select-all(); }
+                }
+            }
+            input := TextInput {
+                property <length> offset;
+                // Uzun metinde imleç görünür kalacak biçimde kayar.
+                x: min(0px, max(parent.width - self.width - 2px, self.offset));
+                width: max(parent.width - 2px, self.preferred-width);
+                height: 100%;
+                color: root.enabled ? Theme.fg : Theme.muted.with-alpha(0.6);
+                selection-background-color: Theme.accent;
+                selection-foreground-color: Theme.on-accent;
+                font-size: 13px;
+                vertical-alignment: center;
+                accessible-role: none;
+                cursor-position-changed(pos) => {
+                    if (pos.x + self.offset < 0px) {
+                        self.offset = -pos.x;
+                    } else if (pos.x + self.offset > parent.width - 2px) {
+                        self.offset = parent.width - pos.x - 2px;
+                    }
+                }
+                accepted => { root.accepted(self.text); }
+                edited => { root.edited(self.text); }
+            }
+        }
+    }
+}
+
+export component ProgressBar inherits Rectangle {
+    in property <float> progress;
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.line;
+    accessible-role: progress-indicator;
+    accessible-value: root.progress;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.progress, 0, 1);
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+}
+
+export component Tab {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    // Genişlik kalın yazıya göre ayrılır; etkin sekme değişince sekmeler kaymaz.
+    width: ghost.preferred-width + 4px;
+    height: 36px;
+    ghost := Text {
+        visible: false;
+        text: root.text;
+        font-size: 13px;
+        font-weight: 700;
+    }
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        color: root.active || touch.has-hover ? Theme.fg : Theme.muted;
+        font-size: 13px;
+        font-weight: root.active ? 700 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Rectangle {
+        y: parent.height - self.height;
+        height: 3px;
+        background: root.active ? Theme.accent : transparent;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Kaydırılabilir sayfa gövdesi: 32 px yan boşluk.
+export component Page inherits Rectangle {
+    ScrollView {
+        VerticalLayout {
+            padding-left: 32px;
+            padding-right: 32px;
+            padding-top: 14px;
+            padding-bottom: 16px;
+            alignment: start;
+            @children
+        }
+    }
+}
+
+// 26 px başlık, sağında (varsa) seçici; altında ayırıcı.
+export component PageHeader {
+    in property <string> title;
+    VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            min-height: 36px;
+            spacing: 12px;
+            cross-axis-alignment: center;
+            Text {
+                text: root.title;
+                color: Theme.fg;
+                font-size: 26px;
+                font-weight: 600;
+                horizontal-stretch: 1;
+            }
+            @children
+        }
+        Divider { }
+    }
+}
+
+// Solda ad ve kısa açıklama, sağda denetim; altında ince ayırıcı.
+export component SettingRow {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> divider: true;
+    VerticalLayout {
+        HorizontalLayout {
+            padding-top: 11px;
+            padding-bottom: 11px;
+            spacing: 16px;
+            cross-axis-alignment: center;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.title;
+                    color: Theme.fg;
+                    font-size: 13px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                if root.description != "": Hint { text: root.description; }
+            }
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: 10px;
+                cross-axis-alignment: center;
+                @children
+            }
+        }
+        if root.divider: Divider { }
+    }
+}
+
+// Başlıklı bölüm (sayfa içi grup).
+export component Section {
+    in property <string> title;
+    VerticalLayout {
+        spacing: 8px;
+        padding-top: 12px;
+        SectionTitle { text: root.title; }
+        @children
+        Divider { }
+    }
+}
