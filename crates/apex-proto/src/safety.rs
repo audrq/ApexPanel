@@ -103,6 +103,9 @@ fn prepare_payload_ok(b: &[u8; 64]) -> bool {
     let [left, top, right, bottom] = [b[8], b[9], b[10], b[11]].map(u16::from);
     let len = usize::from(u16::from_le_bytes([b[4], b[5]]));
     valid_frame(b[1], b[2])
+        && (b[2] != 1 || b[3] == 0)
+        && b[6] == 0
+        && b[18..].iter().all(|&x| x == 0)
         && b[12..18].iter().all(|&x| x == 0) // dikdörtgen ve uzunluğun yüksek baytları
         && left < right
         && right <= SCREEN_W
@@ -129,7 +132,9 @@ fn clock_payload_ok(b: &[u8; 64]) -> bool {
         minute: b[13],
         second: b[14],
     };
-    (2000..=2099).contains(&t.year) && valid_time(&t)
+    b[1..7].iter().chain(&b[15..]).all(|&x| x == 0)
+        && (2000..=2099).contains(&t.year)
+        && valid_time(&t)
 }
 
 #[cfg(test)]
@@ -319,6 +324,10 @@ mod tests {
         rejected(with(p, 2, 0), "count 0");
         rejected(with(p, 2, 195), "count 195");
         rejected(with(with(p, 2, 3), 1, 3), "index >= count");
+        rejected(with(p, 3, 1), "tek karede gecikme");
+        for at in [6, 18, 63] {
+            rejected(with(p, at, 1), "boş alan");
+        }
     }
 
     #[test]
@@ -353,6 +362,9 @@ mod tests {
         rejected(with(p, 14, 60), "saniye");
         rejected(with(p, 8, 0x09), "yıl");
         rejected(Packet::new(40), "boş paket");
+        for at in [1, 6, 15, 63] {
+            rejected(with(p, at, 1), "boş alan");
+        }
     }
 
     #[test]

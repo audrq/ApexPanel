@@ -206,7 +206,8 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             PipeRequest::ScreenSend {
                 design,
                 layer,
-                confirmed: false,
+                force_same: false,
+                wear_ok: false,
             },
         );
     });
@@ -214,7 +215,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_send_confirmed(move || {
         let req = s.screen.confirm.borrow_mut().take();
         if let Some(req) = req {
-            submit(&s, confirmed(req));
+            submit(&s, req);
         }
     });
     let s = sh.clone();
@@ -277,7 +278,8 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             PipeRequest::ScreenSendGif {
                 path,
                 fit,
-                confirmed: false,
+                force_same: false,
+                wear_ok: false,
             },
         );
     });
@@ -572,11 +574,22 @@ fn drop_file(sh: &Shell, path: &Path) {
     }
 }
 
-fn confirmed(mut req: PipeRequest) -> PipeRequest {
-    if let PipeRequest::ScreenSend { confirmed, .. }
-    | PipeRequest::ScreenSendGif { confirmed, .. } = &mut req
+/// "Aynı içerik, yine de gönder" onayı; günlük yazma onayının yerine geçmez.
+fn force_same(mut req: PipeRequest) -> PipeRequest {
+    if let PipeRequest::ScreenSend { force_same, .. }
+    | PipeRequest::ScreenSendGif { force_same, .. } = &mut req
     {
-        *confirmed = true;
+        *force_same = true;
+    }
+    req
+}
+
+/// Günlük 50+ yazma onayı.
+fn wear_ok(mut req: PipeRequest) -> PipeRequest {
+    if let PipeRequest::ScreenSend { wear_ok, .. } | PipeRequest::ScreenSendGif { wear_ok, .. } =
+        &mut req
+    {
+        *wear_ok = true;
     }
     req
 }
@@ -626,25 +639,31 @@ fn submit(sh: &Rc<Shell>, req: PipeRequest) {
 fn transmit(sh: &Rc<Shell>, req: PipeRequest) {
     sh.request(req.clone(), move |sh, res| {
         sh.screen.sending.set(false);
-        let ask = |text: String| {
+        // `next`: onaylanırsa yollanacak istek (sorulan onayın bayrağı işli).
+        let ask = |next: PipeRequest, text: String| {
             set_busy(sh, false, 0);
             set_confirm(sh, &text);
-            *sh.screen.confirm.borrow_mut() = Some(req);
+            *sh.screen.confirm.borrow_mut() = Some(next);
         };
         match Shell::ok_data(res) {
             Err(e) => match e.strip_prefix("onay_gerekli:") {
-                Some(n) => ask(format!(
-                    "Bugün {n} kez yazıldı; bellek yıpranıyor. Yine de gönderilsin mi?"
-                )),
+                Some(n) => ask(
+                    wear_ok(req),
+                    format!("Bugün {n} kez yazıldı; bellek yıpranıyor. Yine de gönderilsin mi?"),
+                ),
                 None => {
                     set_busy(sh, false, 0);
                     sh.info(format!("Gönderilemedi: {e}"), true);
                 }
             },
-            Ok(d) if d["unchanged"] == true => ask(format!(
-                "Bu içerik zaten gönderilmişti, yazılmadı (bugün {} yazma). Yine de gönderilsin mi?",
-                sh.screen.writes_today.get()
-            )),
+            Ok(d) if d["unchanged"] == true => ask(
+                force_same(req),
+                format!(
+                    "Bu içerik zaten gönderilmişti, yazılmadı (bugün {} yazma). Yine de \
+                     gönderilsin mi?",
+                    sh.screen.writes_today.get()
+                ),
+            ),
             Ok(d) => {
                 let warnings: Vec<String> =
                     serde_json::from_value(d["warnings"].clone()).unwrap_or_default();
@@ -692,7 +711,7 @@ fn apply_status(sh: &Shell, st: ScreenStatus) {
     if finished && st.error.is_none() {
         sh.info("Yükleme tamamlandı.", false);
     }
-    g.set_error(st.error.unwrap_or_default().into());
+    g.set_error(st.error.or(st.warning).unwrap_or_default().into());
 }
 
 fn write_info(st: &ScreenStatus) -> String {
@@ -760,4 +779,22 @@ fn set_thumbs(g: &ScreenState<'_>, paths: &[Option<&str>]) {
         })
         .collect();
     g.set_thumbs(ModelRc::new(VecModel::from(thumbs)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_question_sets_only_its_own_flag() {
+        let req = |force_same, wear_ok| PipeRequest::ScreenSend {
+            design: "Pano".into(),
+            layer: 0,
+            force_same,
+            wear_ok,
+        };
+        assert_eq!(force_same(req(false, false)), req(true, false));
+        assert_eq!(wear_ok(req(false, false)), req(false, true));
+        assert_eq!(wear_ok(force_same(req(false, false))), req(true, true));
+    }
 }

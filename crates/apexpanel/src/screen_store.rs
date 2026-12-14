@@ -18,6 +18,8 @@ use std::time::{Duration, Instant, SystemTime};
 /// DPI/profil bu kadar sabit kalmadan otomatik pano çizilmez.
 const STABLE: Duration = Duration::from_secs(60);
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+/// Resim kopyasının en uzun kenarı (bellek tepesini sınırlar).
+const MAX_COPY_EDGE: u32 = 1024;
 
 /// Yerel saat ve aynı anın milisaniye karşılığı (atlama denetimi için).
 pub fn local_now() -> (ClockTime, i64) {
@@ -102,7 +104,11 @@ fn load_log(path: &Path, day: u32) -> WriteLog {
         ..WriteLog::default()
     };
     match std::fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| full()),
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
+            // Bir sonraki kayıt üzerine yazmadan önce bozuk hali saklanır.
+            let _ = std::fs::write(path.with_extension("json.bad"), &b);
+            full()
+        }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => WriteLog::default(),
         Err(_) => full(),
     }
@@ -137,6 +143,7 @@ pub fn import_images(dir: &Path, designs: &mut [Design]) -> Vec<String> {
 }
 
 /// Yalnızca png/jpg/gif uzantılı ve 20 MB'ı aşmayan dosya kopyalanır (`None`: atlandı).
+/// GIF dışındaki büyük resim `MAX_COPY_EDGE`'e küçültülüp PNG kaydedilir.
 fn copy_image(dir: &Path, src: &Path) -> io::Result<Option<PathBuf>> {
     let ext = src
         .extension()
@@ -150,10 +157,29 @@ fn copy_image(dir: &Path, src: &Path) -> io::Result<Option<PathBuf>> {
     }
     let data = std::fs::read(src)?;
     let dst = dir.join(format!("img-{:016x}.{ext}", fnv(&data)));
-    if !dst.is_file() {
-        std::fs::create_dir_all(dir)?;
-        std::fs::write(&dst, data)?;
+    if dst.is_file() {
+        return Ok(Some(dst));
     }
+    std::fs::create_dir_all(dir)?;
+    if ext != "gif" {
+        let png = dst.with_extension("png");
+        if png.is_file() {
+            return Ok(Some(png));
+        }
+        // Çözülemeyen dosya aynen kopyalanır (çizim uyarır).
+        if let Ok(img) = apex_screen::load_image(src) {
+            let (w, h) = img.dimensions();
+            let edge = w.max(h);
+            if edge > MAX_COPY_EDGE {
+                let fit = |v: u32| (v * MAX_COPY_EDGE / edge).max(1);
+                image::imageops::thumbnail(&img, fit(w), fit(h))
+                    .save_with_format(&png, image::ImageFormat::Png)
+                    .map_err(io::Error::other)?;
+                return Ok(Some(png));
+            }
+        }
+    }
+    std::fs::write(&dst, data)?;
     Ok(Some(dst))
 }
 
@@ -282,15 +308,21 @@ impl ScreenCtl {
         &mut self,
         slot: usize,
         hash: u64,
-        confirmed: bool,
+        force_same: bool,
+        wear_ok: bool,
         now: Now,
     ) -> Result<bool, String> {
-        if !confirmed && self.log.hashes[slot] == hash {
+        if !force_same && self.log.hashes[slot] == hash {
             return Ok(false);
+        }
+        // Saat geri alınmışsa bekleme şimdiden sayılır (yoksa hiç bitmez).
+        if self.log.last_unix > now.unix {
+            self.log.last_unix = now.unix;
+            return Err("Sistem saati geri alınmış; 10 sn bekleyin".into());
         }
         manual_verdict(&self.log, now.unix)
             .map_err(|s| format!("Yeni gönderim için {s} sn bekleyin"))?;
-        if let Some(n) = self.log.needs_confirm(now.day()).filter(|_| !confirmed) {
+        if let Some(n) = self.log.needs_confirm(now.day()).filter(|_| !wear_ok) {
             return Err(format!("onay_gerekli:{n}"));
         }
         self.begin(slot, hash, false, now)?;
@@ -304,12 +336,14 @@ impl ScreenCtl {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn send_design(
         &mut self,
         cfg: &ScreenCfg,
         name: &str,
         layer: u8,
-        confirmed: bool,
+        force_same: bool,
+        wear_ok: bool,
         profile: &str,
         now: Now,
     ) -> Result<Outcome, String> {
@@ -323,7 +357,8 @@ impl ScreenCtl {
         // Otomatik panonun kendisiyse aynı pil adımı: hemen ardından ikinci yazma olmasın.
         let auto = cfg.auto_design.as_deref() == Some(name) && cfg.auto_layer == layer;
         let out = render(design, &self.values(profile, now, auto))?;
-        if !self.manual(usize::from(layer), fnv(&out.rgb), confirmed, now)? {
+        let slot = usize::from(layer);
+        if !self.manual(slot, fnv(&out.rgb), force_same, wear_ok, now)? {
             return Ok(Outcome::Unchanged);
         }
         let job = ScreenJob::Layer {
@@ -338,7 +373,8 @@ impl ScreenCtl {
         cfg: &ScreenCfg,
         path: &str,
         fit: Fit,
-        confirmed: bool,
+        force_same: bool,
+        wear_ok: bool,
         now: Now,
     ) -> Result<Outcome, String> {
         self.check_idle()?;
@@ -351,7 +387,7 @@ impl ScreenCtl {
         }
         let mut data = std::fs::read(path).map_err(|e| format!("GIF okunamadı: {e}"))?;
         data.push(fit as u8);
-        if !self.manual(GIF_SLOT, fnv(&data), confirmed, now)? {
+        if !self.manual(GIF_SLOT, fnv(&data), force_same, wear_ok, now)? {
             return Ok(Outcome::Unchanged);
         }
         let job = ScreenJob::Gif {
@@ -434,6 +470,10 @@ impl ScreenCtl {
         self.progress = 100;
         let Some((slot, hash)) = pending else { return };
         let mut log = self.log.clone();
+        if slot == GIF_SLOT {
+            // GIF'in flash alanı katmanlarla ortak olabilir.
+            log.hashes[..GIF_SLOT].fill(0);
+        }
         log.hashes[slot] = hash;
         if let Err(e) = self.save_log(&log) {
             self.error = Some(format!("Yazma sayacı kaydedilemedi: {e}"));
@@ -463,7 +503,8 @@ impl ScreenCtl {
         ScreenStatus {
             busy: self.busy,
             progress: self.progress,
-            error: self.error.clone().or_else(|| self.warning.clone()),
+            error: self.error.clone(),
+            warning: self.warning.clone(),
             writes_today,
             auto_today,
             daily_cap: AUTO_DAILY_CAP,
@@ -520,8 +561,18 @@ mod tests {
         }
     }
 
-    fn send(c: &mut ScreenCtl, cfg: &ScreenCfg, confirmed: bool, t: u64) -> Result<bool, String> {
-        c.send_design(cfg, "Pano", 1, confirmed, "A", now(t))
+    fn send(c: &mut ScreenCtl, cfg: &ScreenCfg, force: bool, t: u64) -> Result<bool, String> {
+        send_with(c, cfg, force, false, t)
+    }
+
+    fn send_with(
+        c: &mut ScreenCtl,
+        cfg: &ScreenCfg,
+        force_same: bool,
+        wear_ok: bool,
+        t: u64,
+    ) -> Result<bool, String> {
+        c.send_design(cfg, "Pano", 1, force_same, wear_ok, "A", now(t))
             .map(|o| matches!(o, Outcome::Upload(..)))
     }
 
@@ -548,7 +599,7 @@ mod tests {
         assert_eq!((st.writes_today, st.auto_today, st.writes_total), (2, 0, 2));
         assert_eq!(st.error, None);
 
-        // Aynı içerik yazılmaz; `confirmed` yine de gönderir.
+        // Aynı içerik yazılmaz; `force_same` yine de gönderir.
         assert_eq!(send(&mut c, &cfg, false, 100), Ok(false));
         assert_eq!(send(&mut c, &cfg, true, 100), Ok(true));
     }
@@ -561,7 +612,51 @@ mod tests {
         let mut c = ScreenCtl::new(t.0.clone(), now(0));
         assert_eq!(send(&mut c, &cfg, false, 0), Err("onay_gerekli:50".into()));
         assert_eq!(c.status(&cfg, now(0)).next_auto_s, None);
-        assert_eq!(send(&mut c, &cfg, true, 0), Ok(true));
+        assert_eq!(
+            std::fs::read(t.0.join("log.json.bad")).unwrap(),
+            "bozuk".as_bytes()
+        );
+        // Aynı içerik onayı günlük 50 onayının yerine geçmez.
+        assert_eq!(send(&mut c, &cfg, true, 0), Err("onay_gerekli:50".into()));
+        assert_eq!(send_with(&mut c, &cfg, false, true, 0), Ok(true));
+        c.finish(Ok(()), None);
+        assert_eq!(send_with(&mut c, &cfg, false, true, 20), Ok(false));
+        assert_eq!(
+            send_with(&mut c, &cfg, true, false, 20),
+            Err("onay_gerekli:51".into())
+        );
+    }
+
+    #[test]
+    fn clock_set_back_waits_ten_seconds() {
+        let t = Tmp::new("clockback");
+        let cfg = cfg(WidgetKind::Dpi);
+        let mut c = ScreenCtl::new(t.0.clone(), now(3600));
+        assert_eq!(send(&mut c, &cfg, false, 3600), Ok(true));
+        c.finish(Ok(()), None);
+        assert!(send(&mut c, &cfg, true, 0).is_err());
+        assert!(send(&mut c, &cfg, true, 5).is_err());
+        assert_eq!(send(&mut c, &cfg, true, 10), Ok(true));
+    }
+
+    #[test]
+    fn successful_gif_forgets_layer_hashes() {
+        let t = Tmp::new("gifhash");
+        let path = t.0.join("a.gif");
+        std::fs::write(&path, "GIF89a").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let cfg = ScreenCfg {
+            gif_enabled: true,
+            ..cfg(WidgetKind::Dpi)
+        };
+        let mut c = ScreenCtl::new(t.0.clone(), now(0));
+        assert_eq!(send(&mut c, &cfg, false, 0), Ok(true));
+        c.finish(Ok(()), None);
+        assert!(c
+            .send_gif(&cfg, &path, Fit::Contain, false, false, now(20))
+            .is_ok());
+        c.finish(Ok(()), None);
+        assert_eq!(send(&mut c, &cfg, false, 40), Ok(true));
     }
 
     #[test]
@@ -601,7 +696,8 @@ mod tests {
         c.auto_tick(&cfg, "A", now(0));
         assert!(c.auto_tick(&cfg, "A", now(100)).is_none());
         let st = c.status(&cfg, now(100));
-        assert!(st.error.unwrap().contains("Arka plan"));
+        assert!(st.warning.unwrap().contains("Arka plan"));
+        assert_eq!(st.error, None);
         assert_eq!(st.writes_total, 0);
     }
 
@@ -613,12 +709,24 @@ mod tests {
         let path = path.to_string_lossy().into_owned();
         let mut cfg = ScreenCfg::default();
         let mut c = ScreenCtl::new(t.0.clone(), now(0));
-        assert!(c.send_gif(&cfg, &path, Fit::Contain, true, now(0)).is_err());
+        assert!(c
+            .send_gif(&cfg, &path, Fit::Contain, true, true, now(0))
+            .is_err());
         cfg.gif_enabled = true;
         assert!(matches!(
-            c.send_gif(&cfg, &path, Fit::Contain, false, now(0)),
+            c.send_gif(&cfg, &path, Fit::Contain, false, false, now(0)),
             Ok(Outcome::Upload(ScreenJob::Gif { .. }, _))
         ));
+    }
+
+    #[test]
+    fn large_images_are_shrunk_to_png() {
+        let t = Tmp::new("shrink");
+        let src = t.0.join("buyuk.png");
+        image::RgbaImage::new(2048, 512).save(&src).unwrap();
+        let copy = copy_image(&t.0.join("screen"), &src).unwrap().unwrap();
+        let img = apex_screen::load_image(&copy).unwrap();
+        assert_eq!(img.dimensions(), (1024, 256));
     }
 
     #[test]

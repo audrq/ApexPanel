@@ -73,7 +73,7 @@ pub fn upload(link: &dyn ScreenLink, layer: u8, frames: &[Frame], abort: &dyn Fn
               pause: &dyn Fn(Duration), progress: &mut dyn FnMut(u8)) -> Result<(), UploadError>
 pub fn set_clock(link: &dyn ScreenLink, t: &ClockTime) -> Result<(), UploadError>
 ```
-Akış (orijinalle aynı): tek kare `count=1,index=layer`; GIF `count=n,index=kare`, dikdörtgen tüm karelerin birleşimi. Yalnızca ilk kareden önce 165; `prepare_ready` olana kadar 100 ms arayla en çok 10 deneme, sonra 100 ms bekle; paket arası 1 ms; bitince 500 ms. `abort()` her 64 pakette ve her karede sorulur. Yalnızca alıcıda çalışır (kablolu farede ekran yok).
+Akış (orijinalle aynı): tek kare `count=1,index=layer`; GIF `count=n,index=kare`, dikdörtgen tüm karelerin birleşimi. Yalnızca ilk kareden önce 165; `prepare_ready` olana kadar 100 ms arayla en çok 3 deneme, sonra 100 ms bekle; paket arası 1 ms; bitince 500 ms. `abort()` her 64 pakette ve her karede sorulur. Yalnızca alıcıda çalışır (kablolu farede ekran yok).
 
 - [ ] Testler önce (`device/screen.rs`, sahte `ScreenLink`): `uploads_prepare_once_then_chunks`; `gives_up_after_10_not_ready` (hiç 37 gönderilmez); `abort_stops_midway` (kalan paket yok); `gif_uses_union_rect_and_frame_index`; `driver_guard_blocks_before_first_packet`.
 - [ ] `cargo test` geçer. Commit: `feat(device): stand ekranı yükleme ve saat eşitleme`.

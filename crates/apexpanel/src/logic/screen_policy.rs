@@ -101,10 +101,12 @@ pub fn auto_verdict(
     auto_gate(log, now_unix, day, min_minutes)
 }
 
-/// Elle gönderim koruması; `Err` kalan saniye. Saat geri alınmışsa engellemez.
+/// Elle gönderim koruması; `Err` kalan saniye. Son yazma ileride görünüyorsa (saat geri
+/// alınmış) tam bekleme uygulanır.
 pub fn manual_verdict(log: &WriteLog, now_unix: u64) -> Result<(), u64> {
     match now_unix.checked_sub(log.last_unix) {
         Some(e) if e < MANUAL_COOLDOWN_S => Err(MANUAL_COOLDOWN_S - e),
+        None => Err(MANUAL_COOLDOWN_S),
         _ => Ok(()),
     }
 }
@@ -276,7 +278,7 @@ mod tests {
         assert_eq!(manual_verdict(&log, T), Err(10));
         assert_eq!(manual_verdict(&log, T + 4), Err(6));
         assert_eq!(manual_verdict(&log, T + 10), Ok(()));
-        assert_eq!(manual_verdict(&log, T - 3600), Ok(()));
+        assert_eq!(manual_verdict(&log, T - 3600), Err(10));
     }
 
     #[test]

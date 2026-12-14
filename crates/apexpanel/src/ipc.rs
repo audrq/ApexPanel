@@ -25,20 +25,24 @@ pub enum PipeRequest {
     ReadMouse,
     ReadKeys,
     RestoreBackup,
-    /// Kayıtlı tasarımı katmana (0..=4) gönderir. `confirmed`: günlük 50 sınırı onaylandı ya da
-    /// aynı içerik yine de gönderilsin.
+    /// Kayıtlı tasarımı katmana (0..=4) gönderir. `force_same`: değişmemiş içerik de
+    /// yazılsın; `wear_ok`: günlük 50+ yazma onaylandı.
     ScreenSend {
         design: String,
         layer: u8,
         #[serde(default)]
-        confirmed: bool,
+        force_same: bool,
+        #[serde(default)]
+        wear_ok: bool,
     },
     ScreenSendGif {
         path: String,
         #[serde(default)]
         fit: Fit,
         #[serde(default)]
-        confirmed: bool,
+        force_same: bool,
+        #[serde(default)]
+        wear_ok: bool,
     },
     ScreenStatus,
     ClockSync,
@@ -51,6 +55,9 @@ pub struct ScreenStatus {
     /// Yükleme yüzdesi.
     pub progress: u8,
     pub error: Option<String>,
+    /// Otomatik panonun çizim uyarısı (hata değil).
+    #[serde(default)]
+    pub warning: Option<String>,
     /// Bugünkü elle + otomatik yazma.
     pub writes_today: u32,
     /// Bugünkü otomatik yazma.
@@ -166,17 +173,19 @@ mod tests {
             PipeRequest::ScreenSend {
                 design: "Pano".into(),
                 layer: 2,
-                confirmed: false
+                force_same: false,
+                wear_ok: false
             }
         );
         assert_eq!(
             serde_json::to_string(&PipeRequest::ScreenSendGif {
                 path: "a.gif".into(),
                 fit: Fit::Cover,
-                confirmed: true
+                force_same: true,
+                wear_ok: false
             })
             .unwrap(),
-            r#"{"cmd":"screen_send_gif","path":"a.gif","fit":"cover","confirmed":true}"#
+            r#"{"cmd":"screen_send_gif","path":"a.gif","fit":"cover","force_same":true,"wear_ok":false}"#
         );
         assert_eq!(
             serde_json::from_str::<PipeRequest>(r#"{"cmd":"screen_status"}"#).unwrap(),

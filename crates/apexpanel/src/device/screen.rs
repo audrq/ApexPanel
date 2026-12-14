@@ -16,7 +16,7 @@ use std::fmt;
 use std::time::Duration;
 
 const RGB_LEN: usize = SCREEN_W as usize * SCREEN_H as usize * 3;
-const READY_TRIES: u32 = 10;
+const READY_TRIES: u32 = 3;
 const READY_INTERVAL: Duration = Duration::from_millis(100);
 /// 165'i gönderip cevabını okumadan önceki bekleme (orijinaldeki gibi).
 const PREPARE_DELAY: Duration = Duration::from_millis(100);
@@ -145,7 +145,12 @@ pub fn upload(
     let header = |i: u8| FrameHeader {
         index: if count == 1 { layer } else { i },
         count,
-        delay_ms: frames[usize::from(i)].delay_ms,
+        // Tek karede gecikme anlamsız; güvenlik süzgeci 0 ister.
+        delay_ms: if count == 1 {
+            0
+        } else {
+            frames[usize::from(i)].delay_ms
+        },
         rect,
     };
     let check = || match abort() {
@@ -332,11 +337,11 @@ mod tests {
     }
 
     #[test]
-    fn gives_up_after_10_not_ready() {
+    fn gives_up_after_3_not_ready() {
         let link = Fake::default();
         let r = run(&link, 0, &[full_frame()]);
         assert_eq!(r.result, Err(UploadError::NotReady));
-        assert_eq!(link.count(165), 10);
+        assert_eq!(link.count(165), 3);
         assert_eq!(link.count(37), 0);
         assert!(r.progress.is_empty());
     }
@@ -375,6 +380,13 @@ mod tests {
         assert_eq!(sent.len(), 3);
         assert_eq!(&sent[1].0[1..7], &[0, 2, 40, 0, 0, 24]);
         assert_eq!(&sent[2].0[1..7], &[1, 2, 50, 0, 0, 24]);
+    }
+
+    #[test]
+    fn single_frame_has_no_delay() {
+        let link = Fake::ready();
+        assert_eq!(run(&link, 0, &[frame(&[(1, 1)], 100)]).result, Ok(()));
+        assert_eq!(link.sent.borrow()[0].0[3], 0);
     }
 
     #[test]

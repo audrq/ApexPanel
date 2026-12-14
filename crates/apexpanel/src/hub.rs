@@ -77,9 +77,11 @@ fn timeout_message(req: &PipeRequest) -> &'static str {
 fn pipe_timeout(req: &PipeRequest) -> std::time::Duration {
     match req {
         PipeRequest::RestoreBackup => PIPE_TIMEOUT_RESTORE,
-        PipeRequest::ReadMouse | PipeRequest::ReadKeys | PipeRequest::ClockSync => {
-            PIPE_TIMEOUT_DEVICE
-        }
+        PipeRequest::ReadMouse
+        | PipeRequest::ReadKeys
+        | PipeRequest::ClockSync
+        | PipeRequest::ScreenSend { .. }
+        | PipeRequest::ScreenSendGif { .. } => PIPE_TIMEOUT_DEVICE,
         _ => PIPE_TIMEOUT,
     }
 }
@@ -508,7 +510,8 @@ impl Hub {
             PipeRequest::ScreenSend {
                 design,
                 layer,
-                confirmed,
+                force_same,
+                wear_ok,
             } => {
                 let profile = self.profile_label();
                 let r = self.screen_ready().and_then(|()| {
@@ -516,7 +519,8 @@ impl Hub {
                         &self.cfg.screen,
                         &design,
                         layer,
-                        confirmed,
+                        force_same,
+                        wear_ok,
                         &profile,
                         Now::read(),
                     )
@@ -526,11 +530,18 @@ impl Hub {
             PipeRequest::ScreenSendGif {
                 path,
                 fit,
-                confirmed,
+                force_same,
+                wear_ok,
             } => {
                 let r = self.screen_ready().and_then(|()| {
-                    self.screen
-                        .send_gif(&self.cfg.screen, &path, fit, confirmed, Now::read())
+                    self.screen.send_gif(
+                        &self.cfg.screen,
+                        &path,
+                        fit,
+                        force_same,
+                        wear_ok,
+                        Now::read(),
+                    )
                 });
                 self.dispatch(r)
             }
@@ -1029,6 +1040,21 @@ mod tests {
         assert!(timeout_message(&PipeRequest::RestoreBackup)
             .contains("cihazda sürüyor olabilir, bitmesini bekleyin"));
         assert_eq!(timeout_message(&PipeRequest::Status), "zaman aşımı");
+        let send = PipeRequest::ScreenSend {
+            design: "Pano".into(),
+            layer: 0,
+            force_same: false,
+            wear_ok: false,
+        };
+        let gif = PipeRequest::ScreenSendGif {
+            path: "a.gif".into(),
+            fit: Default::default(),
+            force_same: false,
+            wear_ok: false,
+        };
+        for req in [send, gif] {
+            assert_eq!(pipe_timeout(&req), PIPE_TIMEOUT_DEVICE);
+        }
         assert_eq!(
             pipe_timeout(&PipeRequest::ReadKeys),
             std::time::Duration::from_secs(30)

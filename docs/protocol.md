@@ -70,7 +70,7 @@ MOUSE_SET/GET_OPTIONPARAM0=83/211, MOUSE_SET/GET_OPTIONPARAM1=84/212, SET_DOWNCO
 SET/GET_CONTROLRECOIL=96/224, BIGCMDDELAY=500 ms. Başka ailelerde: SETTFTFLASHDATA=50, GETTFTFLASHDATA=178.
 
 ## Ayar yazma (Faz 2)
-Yazma modu yalnızca 5 SET_PROFILE, 80 MOUSE_SET_KEYMATRIX (Faz 3, aşağıda "Tuş matrisi"), 83 MOUSE_SET_OPTIONPARAM0 ve 84 MOUSE_SET_OPTIONPARAM1'e izin verir (`safety::WRITE_ALLOWED`); yasak liste her modda geçerlidir. Paket düzenleri orijinal sürücünün `setMouseOption0/1` ve `setCurrentProfile` işlevlerinden alındı (JS, `main_ace02afb.js` ~13,75 MB ofseti); üçü de BIT7 sağlamalı ve fareye röleyle gider.
+Yazma modu yalnızca 5 SET_PROFILE, 80 MOUSE_SET_KEYMATRIX (Faz 3, aşağıda "Tuş matrisi"), 83 MOUSE_SET_OPTIONPARAM0 ve 84 MOUSE_SET_OPTIONPARAM1'e izin verir (`safety::WRITE_ALLOWED`); Faz 4 ayrıca stand ekranı ve saat için 37, 40, 165 ekledi (bkz. "Stand ekranı"); yasak liste her modda geçerlidir. Paket düzenleri orijinal sürücünün `setMouseOption0/1` ve `setCurrentProfile` işlevlerinden alındı (JS, `main_ace02afb.js` ~13,75 MB ofseti); üçü de BIT7 sağlamalı ve fareye röleyle gider.
 
 | Madde | Durum |
 |---|---|
@@ -107,19 +107,35 @@ JS'teki GET_BATTERY (130/131; `[1]` yüzde, `[2]` durum, `[3]` batteryLp) bu far
 MI_01 COL04 giriş raporu: `05 0C <kademe> 00` (kademe 0 tabanlı), ardından `05 0F 01 00` ve `05 0F 00 00`. Doğrulandı (2026-12-13), `listen-dpi.txt`.
 
 ## Saat
-`SET_OLEDCLOCK` (40, BIT7), orijinalin trafiğinden: `28 00 00 00 00 00 00 D7 07 EA 0C 0D 11 38 17`. `[7]` sağlama, `[8..9]` yıl büyük-endian (0x07EA = 2026), `[10]` ay, `[11]` gün, `[12]` saat, `[13]` dakika, `[14]` saniye. Doğrulandı (2026-12-13, kayıttan); cihaza yazma denenmedi (Faz 4).
+`SET_OLEDCLOCK` (40, BIT7), orijinalin trafiğinden: `28 00 00 00 00 00 00 D7 07 EA 0C 0D 11 38 17`. `[7]` sağlama, `[8..9]` yıl büyük-endian, `[10]` ay, `[11]` gün, `[12]` saat, `[13]` dakika, `[14]` saniye, kalanı 0. Alıcının kendisine gider (röle yok), cevap okunmaz. Düzen kayıtla doğrulandı (2026-12-13); ApexPanel'den cihaza yazma henüz elle denenmedi (Faz 4 listesi). 40'ın flash'a yazıp yazmadığı bilinmiyor, bu yüzden seyrek gönderilir (bağlanınca, günde bir, sistem saati atlayınca; en sık dakikada bir).
 
 ## Stand ekranı
-128x128, 16 bit renk (büyük olasılıkla RGB565). `SETTFTLCDDATA` (37) başlığı: `[0]` komut, `[1]` geçerli kare, `[2]` kare sayısı, `[3]` kare gecikmesi; paket başına 56 bayt görüntü; yuvalar `layer 1-5`. JS'ten, doğrulanmadı (yazma gerektirir, Faz 4).
+Kaynak: orijinal sürücünün JS'i (`setTFTLCDDataRGBImg`, `getTFTLCDDataRGBImg`, `kan`). **JS'ten çıkarıldı, cihazda henüz doğrulanmadı** (2026-12-14). Kod: `apex_proto::screen`, `apexpanel/src/device/screen.rs`.
+
+| Madde | Değer |
+|---|---|
+| Ekran | 128×128, RGB565 **büyük-endian**, piksel sırası **SÜTUN öncelikli** (x dış, y iç); yalnızca `left..right` × `top..bottom` (sağ/alt hariç) dikdörtgeni gönderilir |
+| 165 hazırlık (18 baytlık başlık, BIT7) | `[1]` kare/katman, `[2]` kare sayısı, `[3]` kare gecikmesi ms, `[4..6]` veri uzunluğu düşük 16 bit LE, `[8..12]` left/top/right/bottom düşük bayt, `[12..16]` yüksek bayt, `[16..18]` uzunluk yüksek 16 bit |
+| 165 cevabı | `[0]`=165, `[1]`=1 hazır; değilse 100 ms arayla yeniden (ApexPanel en çok 3 kez; orijinal 10) |
+| 37 veri (BIT7) | `[1..4]` başlıktakiyle aynı, `[4..6]` paket sırası u16 LE, `[6]` geçerli bayt (<=56), `[8..64]` veri; 1 ms arayla, cevap okunmaz |
+| Sabit resim | kare sayısı 1, `[1]` = katman 0..4 |
+| GIF | kare sayısı n (<=194), `[1]` = kare sırası; 165 yalnızca ilk kareden önce; dikdörtgen tüm karelerin birleşimi |
+| Depolama | **flash** (kare sınırı 4096'lık kesimlerle hesaplanıyor; 44 `FLASHCHIPERASSE` ~55 sn'de ekranı siliyor). RAM'e anlık yazma yolu bulunamadı. 44 ApexPanel'de YASAK |
+| Geri okuma | yok (165 yalnızca hazır bayrağı döndürür) |
+| Katman seçimi | gösterilen katmanı seçen bir komut bulunamadı |
+
+Güvenlik: `WRITE_ALLOWED` = 5, 37, 40, 80, 83, 84, 165; 165 bit7 taşısa da yazma sayılır (ReadOnly kipinde reddedilir); `check_packet` 37/40/165 yük sınırlarını denetler; bu komutlar fareye röleyle ve kablolu yoldan gönderilemez. Yıpranma sınırları (`logic/screen_policy.rs`): otomatik pano varsayılan kapalı, en az 30 dk arayla, günde en çok 24; elle gönderimde 10 sn; günde 50 yazmadan sonra her gönderim onay ister; değişmeyen içerik yazılmaz; sayaç yazmadan önce `%APPDATA%\ApexPanel\screen\log.json`'a işlenir. `apexprobe screen-test --yaz` ve `clock --yaz` bu sayacı artırmaz.
+
+Açık (elle denemede bakılacak): 165'in silmeyi ne zaman yaptığı, cevapsız 37 paketlerinin kaybolup kaybolmadığı, GIF'in resim katmanlarının üzerine yazıp yazmadığı, gösterilen katmanın nasıl seçildiği, güç kesilince görüntünün kalıp kalmadığı.
 
 ## Tasarımdaki 5 bilinmeyenin durumu
 | # | Bilinmeyen | Durum |
 |---|---|---|
 | 1 | Bayt düzeni ve sağlama | Çözüldü: BIT7 ve röle akışı |
-| 2 | SETTFTLCDDATA ile SETTFTFLASHDATA farkı | Açık: yazma gerektirir, Faz 4 |
+| 2 | SETTFTLCDDATA ile SETTFTFLASHDATA farkı | Bu ailede 50 yok; 37 flash'a yazıyor (JS'ten çıkarım, cihazda doğrulanmadı) |
 | 3 | DPI bildirimi | Var: COL04, `05 0C` |
 | 4 | Dahili profil yuvası | Var: SET_PROFILE (5) ile yuva değişir, yazmalar etkin yuvaya gider (Faz 2) |
-| 5 | Ekran içeriği geri okunabilir mi | Büyük olasılıkla hayır (165 yalnızca `A5 01` döndürüyor); kesin sonuç Faz 4 |
+| 5 | Ekran içeriği geri okunabilir mi | Hayır: 165 yalnızca hazır bayrağı döndürüyor (JS + kayıt) |
 
 ## Yasak komutlar (asla gönderilmez)
 0 SET_REV, 1 SET_WIRELESS_SYNC, 2 SET_RESERT, 44/172 FLASHCHIPERASSE, 48/176 OLED_BOOT, 49/177 OLED_BOOTSTART,

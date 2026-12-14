@@ -2060,23 +2060,23 @@ fn cmd_screen_test(a: &ScreenTestArgs) -> Result<(), ProbeError> {
     require_dongle(DeviceArg::Dongle)?;
     let info = pick_device(DeviceArg::Dongle)?;
     let t = Transport::open(&info)?;
-    // 165: en çok 10 kez; hazır değilse 100 ms arayla yeniden dene, hiçbiri hazır değilse
+    // 165: en çok 3 kez; hazır değilse 100 ms arayla yeniden dene, hiçbiri hazır değilse
     // veri göndermeden vazgeç.
     let mut ready = false;
-    for attempt in 1..=10u32 {
+    for attempt in 1..=3u32 {
         refuse_if_driver_running()?;
         let resp = t.exchange(&prepare, SafetyMode::Write, Duration::from_millis(100))?;
         if prepare_ready(&resp) {
             ready = true;
             break;
         }
-        if attempt < 10 {
+        if attempt < 3 {
             sleep(Duration::from_millis(100));
         }
     }
     if !ready {
         return Err(ProbeError(
-            "stand ekranı 10 hazırlık denemesinde hazır olmadı; veri paketi gönderilmedi".into(),
+            "stand ekranı 3 hazırlık denemesinde hazır olmadı; veri paketi gönderilmedi".into(),
         ));
     }
     sleep(Duration::from_millis(100));
