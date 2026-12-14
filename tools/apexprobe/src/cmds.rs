@@ -1956,6 +1956,9 @@ pub struct ScreenTestArgs {
     /// Ekran katmanı (1..=5)
     #[arg(long = "katman", default_value_t = 5, value_parser = parse_katman)]
     pub katman: u8,
+    /// Veri paketleri arasındaki bekleme (ms). Alıcı hızlı gelen paketi kaçırıyorsa artırın.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=100))]
+    pub bekle: u64,
     #[command(flatten)]
     pub flag: WriteFlag,
 }
@@ -2085,14 +2088,15 @@ fn cmd_screen_test(a: &ScreenTestArgs) -> Result<(), ProbeError> {
         if i % 64 == 0 {
             refuse_if_driver_running()?;
         }
-        sleep(Duration::from_millis(1));
+        sleep(Duration::from_millis(a.bekle));
         t.send_only(p, SafetyMode::Write)?;
     }
     sleep(Duration::from_millis(500));
     println!(
-        "katman {} sınama deseni gönderildi ({} veri paketi)",
+        "katman {} sınama deseni gönderildi ({} veri paketi, paket arası {} ms)",
         a.katman,
-        packets.len()
+        packets.len(),
+        a.bekle
     );
     Ok(())
 }
@@ -3188,6 +3192,13 @@ mod tests {
             panic!()
         };
         assert_eq!((a.katman, a.flag.yaz), (1, true));
+        assert_eq!(a.bekle, 1);
+        let c = Cli::try_parse_from(["apexprobe", "screen-test", "--bekle", "10"]).unwrap();
+        let Command::ScreenTest(a) = c.command else {
+            panic!()
+        };
+        assert_eq!(a.bekle, 10);
+        assert!(Cli::try_parse_from(["apexprobe", "screen-test", "--bekle", "0"]).is_err());
         for bad in ["0", "6"] {
             assert!(
                 Cli::try_parse_from(["apexprobe", "screen-test", "--katman", bad]).is_err(),

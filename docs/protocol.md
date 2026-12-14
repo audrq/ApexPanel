@@ -126,6 +126,8 @@ Kaynak: orijinal sürücünün JS'i (`setTFTLCDDataRGBImg`, `getTFTLCDDataRGBImg
 
 Güvenlik: `WRITE_ALLOWED` = 5, 37, 40, 80, 83, 84, 165; 165 bit7 taşısa da yazma sayılır (ReadOnly kipinde reddedilir); `check_packet` 37/40/165 yük sınırlarını denetler; bu komutlar fareye röleyle ve kablolu yoldan gönderilemez. Yıpranma sınırları (`logic/screen_policy.rs`): otomatik pano varsayılan kapalı, en az 30 dk arayla, günde en çok 24; elle gönderimde 10 sn; günde 50 yazmadan sonra her gönderim onay ister; değişmeyen içerik yazılmaz; sayaç yazmadan önce `%APPDATA%\ApexPanel\screen\log.json`'a işlenir. `apexprobe screen-test --yaz` ve `clock --yaz` bu sayacı artırmaz.
 
+Elle deneme (2026-12-14, kullanıcının fotoğrafı): ekranda sınama deseninin renkleri var ama görüntü parçalı (yatay çubuk dağılmış, sağda beyaz şerit). Varsayım, henüz doğrulanmadı: 1 ms aralıklı cevapsız 37 paketlerinin bir kısmı kayboluyor. Sınama: `apexprobe screen-test --yaz --bekle 10`.
+
 Açık (elle denemede bakılacak): 165'in silmeyi ne zaman yaptığı, cevapsız 37 paketlerinin kaybolup kaybolmadığı, GIF'in resim katmanlarının üzerine yazıp yazmadığı, gösterilen katmanın nasıl seçildiği, güç kesilince görüntünün kalıp kalmadığı.
 
 ## Tasarımdaki 5 bilinmeyenin durumu
