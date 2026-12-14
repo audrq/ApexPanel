@@ -241,7 +241,7 @@ impl Renderer {
             let (metrics, bitmap) = self.font.rasterize(ch, size);
             if metrics.width > 0 && metrics.height > 0 {
                 let glyph_x = pen_x.round() as i32 + metrics.xmin;
-                let glyph_top = baseline + metrics.ymin - metrics.height as i32;
+                let glyph_top = baseline - metrics.ymin - metrics.height as i32;
                 for row in 0..metrics.height {
                     let gy = glyph_top + row as i32;
                     if !(0..SCREEN_H).contains(&gy) {
@@ -464,5 +464,40 @@ mod tests {
             out.warnings
         );
         assert!(out.rgb.chunks(3).all(|p| p == [1, 2, 3].as_slice()));
+    }
+}
+
+#[cfg(test)]
+mod baseline_tests {
+    use super::*;
+    use crate::design::Design;
+
+    #[test]
+    fn descender_goes_below_baseline() {
+        let mut r = Renderer::new().unwrap();
+        let v = Values::default();
+        let mut lowest = |text: &str| {
+            let d = Design {
+                widgets: vec![Widget {
+                    x: 4,
+                    y: 4,
+                    size: 40,
+                    text: text.into(),
+                    ..Widget::default()
+                }],
+                ..Design::default()
+            };
+            let rgb = r.render(&d, &v).rgb;
+            (0..128)
+                .rev()
+                .find(|y| rgb[y * 128 * 3..(y + 1) * 128 * 3].iter().any(|&c| c != 0))
+                .unwrap()
+        };
+        let flat = lowest("x");
+        let descender = lowest("p");
+        assert!(
+            descender > flat + 4,
+            "x alt sınırı {flat}, p alt sınırı {descender}"
+        );
     }
 }

@@ -5,7 +5,7 @@ use super::client::{ClientError, PipeClient};
 use crate::ipc::{PipeRequest, PipeResponse, StatusData};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Done = Box<dyn FnOnce(Result<PipeResponse, ClientError>) + Send>;
 
@@ -59,11 +59,18 @@ impl Bridge {
         let (tx, rx) = mpsc::channel::<Msg>();
         let thread = std::thread::spawn(move || {
             let mut conn: Option<PipeClient> = None;
+            // Sık gelen işler (yükleme ilerlemesi) durum yoklamasını ertelemesin: süre sabit.
+            let period = Duration::from_secs(1);
+            let mut due = Instant::now() + period;
             loop {
-                match rx.recv_timeout(Duration::from_secs(1)) {
+                match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
                     Ok(Msg::Job(req, done)) => done(request(&mut conn, &name, &req)),
                     Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-                    Err(RecvTimeoutError::Timeout) => on_status(status(&mut conn, &name)),
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+                if Instant::now() >= due {
+                    on_status(status(&mut conn, &name));
+                    due = Instant::now() + period;
                 }
             }
         });
@@ -132,6 +139,24 @@ mod tests {
             let r = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
             assert_eq!(r.data.unwrap(), serde_json::json!(i.to_string()));
         }
+        drop(bridge);
+        srv.stop();
+    }
+
+    #[test]
+    fn bridge_polls_status_despite_frequent_jobs() {
+        let name = format!(r"\\.\pipe\ApexPanel-bridge-busy-{}", std::process::id());
+        let mut srv = spawn(&name, |_| st_resp(5)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let bridge = Bridge::start(name.clone(), move |s| {
+            let _ = tx.send(s);
+        });
+        // Yükleme ilerlemesi sorulurken olduğu gibi: saniyede birden sık iş.
+        let got = (0..20).any(|_| {
+            bridge.send(PipeRequest::ScreenStatus, |_| {});
+            rx.recv_timeout(Duration::from_millis(200)).is_ok()
+        });
+        assert!(got);
         drop(bridge);
         srv.stop();
     }

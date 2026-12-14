@@ -11,6 +11,7 @@ mod keys_page;
 mod model;
 mod mouse_page;
 mod profiles_page;
+mod screen_page;
 
 use crate::ipc::{PipeRequest, PipeResponse, StatusData, PIPE_NAME};
 use bridge::Bridge;
@@ -59,6 +60,8 @@ pub struct Shell {
     background_running: Cell<bool>,
     pending: RefCell<HashMap<u64, Done>>,
     next_id: Cell<u64>,
+    /// "Ekran" sayfasının geçici durumu.
+    screen: screen_page::View,
 }
 
 impl Shell {
@@ -124,6 +127,7 @@ impl Shell {
         if let Some(win) = self.win.upgrade() {
             profiles_page::close_dialog(&win);
             keys_page::reset_transient(&win);
+            screen_page::reset_transient(self, &win);
         }
     }
 
@@ -141,6 +145,7 @@ impl Shell {
         profiles_page::refresh(&win, &st);
         // Profil yokken (fare henüz bağlanmadı) config boştur; kaydetmek yeni profilleri silerdi.
         let ready = self.loaded.get() && !st.cfg.profiles.is_empty();
+        screen_page::refresh(self, &win, &st, ready);
         battery_page::refresh(&win, &st, ready);
         about_page::refresh(&win, &st, self.background_running.get());
     }
@@ -155,6 +160,9 @@ impl Shell {
             about_page::refresh(&w, &self.state.borrow(), running);
         }
         self.background_running.set(running);
+        if let Ok(status) = &r {
+            screen_page::on_status(self, status);
+        }
         if running {
             self.load_config();
         }
@@ -221,13 +229,52 @@ impl Shell {
             return;
         }
         let sent = self.state.borrow().cfg.clone();
+        let original = sent.clone();
+        self.store(
+            sent,
+            move |st, returned| st.apply_saved(&original, returned),
+            |_, _| {},
+        );
+    }
+
+    /// Yalnızca ekran bölümünü kaydeder (öteki sayfaların bekleyen düzenlemeleri uygulanmaz);
+    /// sonucu `then`e bildirir.
+    fn save_screen_then(self: &Rc<Self>, then: impl FnOnce(&Rc<Shell>, bool) + 'static) {
+        let refuse = if self.saving.get() {
+            Some("Kayıt sürüyor; bitince yeniden deneyin.")
+        } else if self.state.borrow().saved.profiles.is_empty() {
+            Some("Henüz profil yok (fare bağlanınca oluşur); tasarım kaydedilemez.")
+        } else {
+            None
+        };
+        if let Some(text) = refuse {
+            self.info(text, true);
+            then(self, false);
+            return;
+        }
+        let sent = self.state.borrow().screen_save_config();
+        let screen = sent.screen.clone();
+        self.store(
+            sent,
+            move |st, returned| st.apply_screen_saved(&screen, returned),
+            then,
+        );
+    }
+
+    /// `set_config` gönderir; `apply` dönen config'i yerel duruma işler.
+    fn store(
+        self: &Rc<Self>,
+        sent: crate::config::Config,
+        apply: impl FnOnce(&mut EditState, crate::config::Config) + 'static,
+        then: impl FnOnce(&Rc<Shell>, bool) + 'static,
+    ) {
         self.saving.set(true);
         if let Some(w) = self.win.upgrade() {
             w.set_saving(true);
         }
         self.request(
             PipeRequest::SetConfig {
-                config: Box::new(sent.clone()),
+                config: Box::new(sent),
             },
             move |sh, res| {
                 sh.saving.set(false);
@@ -235,6 +282,7 @@ impl Shell {
                 if let Some(w) = sh.win.upgrade() {
                     w.set_saving(false);
                 }
+                let mut ok = false;
                 match Shell::ok_data(res) {
                     Err(e) => sh.info(format!("Kaydedilemedi: {e}"), true),
                     Ok(d) => {
@@ -247,18 +295,20 @@ impl Shell {
                             .and_then(|c| serde_json::from_value(c.clone()).ok())
                         {
                             Some(returned) => {
-                                sh.state.borrow_mut().apply_saved(&sent, returned);
+                                apply(&mut sh.state.borrow_mut(), returned);
                                 sh.refresh_all();
                                 if warnings.is_empty() {
                                     sh.info("Kaydedildi ve uygulandı.", false);
                                 } else {
                                     sh.info(format!("Kaydedildi. {}", warnings.join(" · ")), false);
                                 }
+                                ok = true;
                             }
                             None => sh.info("Kaydedildi ama cevap çözülemedi.", true),
                         }
                     }
                 }
+                then(sh, ok);
             },
         );
     }
@@ -314,12 +364,14 @@ pub fn run() -> i32 {
         background_running: Cell::new(false),
         pending: RefCell::new(HashMap::new()),
         next_id: Cell::new(0),
+        screen: Default::default(),
     });
     SHELL.with(|s| *s.borrow_mut() = Some(shell.clone()));
     shell.install(&pencere);
     mouse_page::install(&shell, &pencere);
     keys_page::install(&shell, &pencere);
     profiles_page::install(&shell, &pencere);
+    screen_page::install(&shell, &pencere);
     battery_page::install(&shell, &pencere);
     about_page::install(&shell, &pencere);
     shell.refresh_all();

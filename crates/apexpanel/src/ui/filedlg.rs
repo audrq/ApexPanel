@@ -1,4 +1,4 @@
-//! Win32 "Aç" iletişim kutusuyla exe seçimi.
+//! Win32 "Aç" iletişim kutusuyla dosya seçimi (exe, resim, GIF).
 
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::HWND;
@@ -17,9 +17,26 @@ pub fn active_window() -> Option<HWND> {
 /// Kullanıcıya bir `.exe` seçtirir; tam yolu döndürür, vazgeçilirse `None`. Çağıran iş
 /// parçacığını iletişim kutusu kapanana dek bloklar (modal).
 pub fn pick_exe(owner: Option<HWND>) -> Option<String> {
+    pick(owner, "Programlar (*.exe)\0*.exe\0\0", "Program seç\0")
+}
+
+pub fn pick_image(owner: Option<HWND>) -> Option<String> {
+    pick(
+        owner,
+        "Resimler (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0\0",
+        "Resim seç\0",
+    )
+}
+
+pub fn pick_gif(owner: Option<HWND>) -> Option<String> {
+    pick(owner, "GIF (*.gif)\0*.gif\0\0", "GIF seç\0")
+}
+
+/// `filter` ve `title` sıfır sonlandırmalı (filtre çift sıfırlı) olmalı.
+fn pick(owner: Option<HWND>, filter: &str, title: &str) -> Option<String> {
     let mut buf = [0u16; 1024];
-    let filter: Vec<u16> = "Programlar (*.exe)\0*.exe\0\0".encode_utf16().collect();
-    let title: Vec<u16> = "Program seç\0".encode_utf16().collect();
+    let filter: Vec<u16> = filter.encode_utf16().collect();
+    let title: Vec<u16> = title.encode_utf16().collect();
     // SAFETY: OPENFILENAMEW tümüyle sıfırlanıp ardından gerekli alanlar dolduruluyor; işaret
     // edilen tamponlar (buf, filter, title) çağrı boyunca yaşıyor.
     unsafe {

@@ -11,7 +11,7 @@ apex-proto = { path = "../apex-proto" }
 apex-hid = { path = "../apex-hid" }
 apex-screen = { path = "../apex-screen" }
 image = { version = "0.25", default-features = false, features = ["png"] }
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
 
 [build-dependencies]
 slint-build = "1.19"

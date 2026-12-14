@@ -9,6 +9,8 @@ import { BatteryPage, BatteryState } from "pages/battery.slint";
 export { BatteryState }
 import { AboutPage, AboutState } from "pages/about.slint";
 export { AboutState }
+import { ScreenPage, ScreenState, ScreenThumb } from "pages/screen.slint";
+export { ScreenState, ScreenThumb }
 
 export component AppWindow inherits Window {
     title: "ApexPanel";
@@ -34,7 +36,7 @@ export component AppWindow inherits Window {
     callback revert-clicked();
     callback info-dismissed();
 
-    property <[string]> pages: ["Fare", "Tuşlar", "Profiller", "Pil ve gösterge", "Yedek ve hakkında"];
+    property <[string]> pages: ["Fare", "Tuşlar", "Profiller", "Ekran", "Pil ve gösterge", "Yedek ve hakkında"];
 
     VerticalLayout {
         // Üstte ince durum şeridi.
@@ -106,8 +108,9 @@ export component AppWindow inherits Window {
                 if root.current-page == 0: MousePage { }
                 if root.current-page == 1: KeysPage { }
                 if root.current-page == 2: ProfilesPage { }
-                if root.current-page == 3: BatteryPage { }
-                if root.current-page == 4: AboutPage { }
+                if root.current-page == 3: ScreenPage { }
+                if root.current-page == 4: BatteryPage { }
+                if root.current-page == 5: AboutPage { }
             }
         }
 
