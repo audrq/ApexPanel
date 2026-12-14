@@ -39,4 +39,7 @@ Her faz kendi sohbetinde yürür (`Faz N: <ad>`). Her fazın planı `docs/superp
 
 **v0.2.2 (2026-12-14):** Ekran silme komutu 172'ye düzeltildi (stand `dangle` sınıfı) ve cihazda doğrulandı. Ekran sayfası adım adım düzene geçti: resim/GIF seç, önizle, gönder; canlı pano ayrı sekmede; katman seçimi gizli, GIF anahtarı kalktı.
 
+**v0.2.3 (2026-12-14):** Ekran sayfası tek akış: resim/GIF seç, önizle, yuva (1-5, ilk boş seçili), gönder. Pil/DPI/tarih/metin öğeleri aynı sayfadaki "Özelleştir" bölümünden eklenir; ayrı pano sekmesi ve düzenleyici kalktı.
+- Açık: standın tuşunun birden çok resim yuvasını gezip gezmediği cihazda doğrulanmadı (orijinal yazılımda gösterilecek yuvayı seçen komut yok).
+
 Faz 2'den 4'e kadar olan fazların ayrıntılı planları, Faz 1'de doğrulanan protokole göre yazılır.

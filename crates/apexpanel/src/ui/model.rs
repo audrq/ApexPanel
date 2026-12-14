@@ -24,9 +24,7 @@ pub struct EditState {
     pub dirty: bool,
     /// Son alınan (kaydedilmiş) config; "Geri al" buna döner.
     pub saved: Config,
-    /// "Ekran" sayfasında düzenlenen tasarımın adı; yoksa ilk tasarım sayılır.
-    pub screen_design: String,
-    /// Seçili parçacık (tasarımın `widgets` sırası).
+    /// "Ekran" sayfasında seçili öğe (resim tasarımının `widgets` sırası).
     pub screen_widget: Option<usize>,
 }
 
@@ -38,7 +36,6 @@ impl EditState {
             cfg,
             selected,
             dirty: false,
-            screen_design: String::new(),
             screen_widget: None,
         }
     }
@@ -272,11 +269,18 @@ impl EditState {
     }
 }
 
+/// "Resim" ya da "Resim N".
+fn is_picture_name(name: &str) -> bool {
+    name == "Resim"
+        || name
+            .strip_prefix("Resim ")
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
 /// Sürüklenen parçacığın ekranda kalması gereken en küçük parçası (piksel).
 const KEEP_VISIBLE: i32 = 4;
 /// Boyutlandırma tutamacının yakalama yarıçapı (ekran pikseli).
 const HANDLE: i32 = 4;
-const OFFSET_LIMIT: i32 = 4096;
 pub const AUTO_MINUTES_RANGE: (u32, u32) = (MIN_AUTO_MINUTES, 24 * 60);
 
 /// Tuvalde süren sürükleme; alanlar basıldığı andaki değerlerdir.
@@ -284,20 +288,48 @@ pub const AUTO_MINUTES_RANGE: (u32, u32) = (MIN_AUTO_MINUTES, 24 * 60);
 pub enum Drag {
     Move { x: i16, y: i16, w: u16, h: u16 },
     Resize { size: u8, bar: bool },
-    Background { x: i16, y: i16 },
 }
 
 /// "Ekran" sayfasının düzenlemeleri.
 impl EditState {
-    pub fn design_index(&self) -> Option<usize> {
-        let d = &self.cfg.screen.designs;
-        d.iter()
-            .position(|d| d.name == self.screen_design)
-            .or_else(|| (!d.is_empty()).then_some(0))
+    /// Ekran sayfasının tasarımı: "Resim" (config'teki öteki tasarımlar gösterilmez, silinmez).
+    pub fn picture_index(&self) -> Option<usize> {
+        let mut designs = self.cfg.screen.designs.iter();
+        designs.position(|d| is_picture_name(&d.name))
     }
 
     pub fn design(&self) -> Option<&Design> {
-        self.design_index().map(|i| &self.cfg.screen.designs[i])
+        self.picture_index().map(|i| &self.cfg.screen.designs[i])
+    }
+
+    /// Resim tasarımının dizini; yoksa düz arka planla oluşturulur.
+    pub fn picture_design(&mut self) -> usize {
+        if let Some(i) = self.picture_index() {
+            return i;
+        }
+        self.cfg.screen.designs.push(Design {
+            name: "Resim".into(),
+            widgets: Vec::new(),
+            ..Design::default()
+        });
+        self.dirty = true;
+        self.cfg.screen.designs.len() - 1
+    }
+
+    /// Kendiliğinden güncellemeyi `slot` yuvasındaki resim tasarımına bağlar ya da kapatır.
+    pub fn set_auto(&mut self, on: bool, slot: u8) {
+        let name = self.design().map(|d| d.name.clone());
+        self.edit_screen(|c| {
+            c.auto_design = name.filter(|_| on);
+            c.auto_layer = slot;
+        });
+    }
+
+    /// Açıksa kendiliğinden güncelleme seçilen yuvayı izler.
+    pub fn move_auto(&mut self, slot: u8) {
+        if self.cfg.screen.auto_design.is_some() && self.picture_index().is_some() {
+            self.set_auto(true, slot);
+        }
     }
 
     /// Seçili parçacık (dizin hâlâ geçerliyse).
@@ -308,7 +340,9 @@ impl EditState {
 
     /// Seçili tasarımı değiştirir; içerik gerçekten değiştiyse `dirty` işaretler.
     pub fn edit_design(&mut self, f: impl FnOnce(&mut Design)) {
-        let Some(i) = self.design_index() else { return };
+        let Some(i) = self.picture_index() else {
+            return;
+        };
         let d = &mut self.cfg.screen.designs[i];
         let old = d.clone();
         f(d);
@@ -324,129 +358,10 @@ impl EditState {
         });
     }
 
-    pub fn select_design(&mut self, i: usize) {
-        if let Some(d) = self.cfg.screen.designs.get(i) {
-            self.screen_design = d.name.clone();
-            self.screen_widget = None;
-        }
-    }
-
-    fn free_design_name(&self, base: &str) -> String {
-        (1..)
-            .map(|n| format!("{base} {n}"))
-            .find(|n| self.cfg.screen.design(n).is_none())
-            .unwrap_or_default()
-    }
-
-    fn push_design(&mut self, design: Design) {
-        self.screen_design = design.name.clone();
-        self.screen_widget = None;
-        self.cfg.screen.designs.push(design);
-        self.dirty = true;
-    }
-
-    /// Pil, DPI ve tarih parçacıklı yeni tasarım açar ve seçer.
-    pub fn new_design(&mut self) {
-        let at = |kind, y, size| Widget {
-            kind,
-            x: 8,
-            y,
-            size,
-            ..Widget::default()
-        };
-        self.push_design(Design {
-            name: self.free_design_name("Tasarım"),
-            widgets: vec![
-                at(WidgetKind::BatteryPercent, 8, 40),
-                at(WidgetKind::Dpi, 56, 28),
-                at(WidgetKind::Date, 100, 18),
-            ],
-            ..Design::default()
-        });
-    }
-
-    /// Varsa sade akışın tasarımı (seçimi değiştirmez).
-    pub fn picture_index(&self) -> Option<usize> {
-        self.cfg
-            .screen
-            .designs
-            .iter()
-            .position(|d| d.widgets.is_empty() && d.name.starts_with("Resim"))
-    }
-
-    /// Sade akışın tasarımı: parçacıksız "Resim" (yoksa oluşturulur); arka planına resim konur.
-    pub fn picture_design(&mut self) {
-        match self.picture_index() {
-            Some(i) => self.select_design(i),
-            None => {
-                let name = if self.cfg.screen.design("Resim").is_none() {
-                    "Resim".into()
-                } else {
-                    self.free_design_name("Resim")
-                };
-                self.push_design(Design {
-                    name,
-                    widgets: Vec::new(),
-                    ..Design::default()
-                });
-            }
-        }
-    }
-
-    pub fn copy_design(&mut self) {
-        let Some(mut d) = self.design().cloned() else {
-            return;
-        };
-        let base: String = d.name.chars().take(PROFILE_NAME_MAX - 8).collect();
-        d.name = self.free_design_name(&base);
-        self.push_design(d);
-    }
-
-    /// Seçili tasarımı yeniden adlandırır; otomatik güncelleme yeni adı izler.
-    pub fn rename_design(&mut self, new: &str) -> Result<(), String> {
-        let Some(i) = self.design_index() else {
-            return Err("Önce bir tasarım oluşturun".into());
-        };
-        let new = new.trim();
-        let old = self.cfg.screen.designs[i].name.clone();
-        if new == old {
-            return Ok(());
-        }
-        if new.is_empty() {
-            return Err("Tasarım adı boş olamaz".into());
-        }
-        if new.chars().count() > PROFILE_NAME_MAX {
-            return Err(format!(
-                "Tasarım adı en fazla {PROFILE_NAME_MAX} karakter olabilir"
-            ));
-        }
-        if self.cfg.screen.design(new).is_some() {
-            return Err(format!("\"{new}\" adlı bir tasarım zaten var"));
-        }
-        self.cfg.screen.designs[i].name = new.to_string();
-        if self.cfg.screen.auto_design.as_deref() == Some(old.as_str()) {
-            self.cfg.screen.auto_design = Some(new.to_string());
-        }
-        self.screen_design = new.to_string();
-        self.dirty = true;
-        Ok(())
-    }
-
-    /// Seçili tasarımı siler; otomatik güncellenen buysa otomatik güncelleme kapanır.
-    pub fn delete_design(&mut self) {
-        let Some(i) = self.design_index() else { return };
-        let gone = self.cfg.screen.designs.remove(i);
-        if self.cfg.screen.auto_design.as_deref() == Some(gone.name.as_str()) {
-            self.cfg.screen.auto_design = None;
-        }
-        self.screen_design.clear();
-        self.screen_widget = None;
-        self.dirty = true;
-    }
-
     pub fn add_widget(&mut self, kind: WidgetKind, text: String) {
         let size = if kind == WidgetKind::Image { 48 } else { 20 };
         let mut added = None;
+        self.picture_design();
         self.edit_design(|d| {
             d.widgets.push(Widget {
                 kind,
@@ -472,7 +387,7 @@ impl EditState {
     }
 
     /// Tuvalde (ekran pikseli) basıldı: seçili parçacığın sağ alt tutamacı, sonra en üstteki
-    /// parçacık, yoksa arka plan resmi. `bounds` parçacık sırasıyla (x, y, genişlik, yükseklik).
+    /// parçacık. `bounds` parçacık sırasıyla (x, y, genişlik, yükseklik).
     pub fn screen_press(
         &mut self,
         px: i32,
@@ -500,15 +415,9 @@ impl EditState {
             (l..r).contains(&px) && (t..bt).contains(&py)
         });
         self.screen_widget = hit;
-        if let Some(i) = hit {
+        hit.map(|i| {
             let (x, y, w, h) = bounds[i];
-            return Some(Drag::Move { x, y, w, h });
-        }
-        let bg = &self.design()?.background;
-        bg.image.as_ref()?;
-        Some(Drag::Background {
-            x: bg.offset_x,
-            y: bg.offset_y,
+            Drag::Move { x, y, w, h }
         })
     }
 
@@ -529,15 +438,6 @@ impl EditState {
                 // Pil çubuğunun yüksekliği boyutun yarısıdır.
                 let delta = if bar { dy * 2 } else { dy };
                 self.edit_widget(|w| w.size = (i32::from(size) + delta).clamp(8, 96) as u8);
-            }
-            Drag::Background { x, y } => {
-                let place = |start: i16, delta: i32| {
-                    (i32::from(start) + delta).clamp(-OFFSET_LIMIT, OFFSET_LIMIT) as i16
-                };
-                self.edit_design(|d| {
-                    d.background.offset_x = place(x, dx);
-                    d.background.offset_y = place(y, dy);
-                });
             }
         }
     }
@@ -1306,7 +1206,14 @@ mod tests {
 
     fn screen_state() -> EditState {
         let mut st = EditState::new(cfg3());
-        st.new_design();
+        for kind in [
+            WidgetKind::BatteryPercent,
+            WidgetKind::Dpi,
+            WidgetKind::Date,
+        ] {
+            st.add_widget(kind, String::new());
+        }
+        st.screen_widget = None;
         st
     }
 
@@ -1328,7 +1235,7 @@ mod tests {
         assert_eq!(
             drag,
             Drag::Resize {
-                size: 28,
+                size: 20,
                 bar: false
             }
         );
@@ -1344,31 +1251,26 @@ mod tests {
         let bounds = [(0, 0, 50, 50), (10, 10, 50, 50), (200, 200, 5, 5)];
         st.screen_press(20, 20, &bounds);
         assert_eq!(st.screen_widget, Some(1));
-        // Resim yoksa boş alanda sürükleme yok; seçim kalkar.
+        // Boş alanda sürükleme yok; seçim kalkar.
         assert_eq!(st.screen_press(100, 100, &bounds), None);
         assert_eq!(st.screen_widget, None);
-        st.edit_design(|d| d.background.image = Some("a.png".into()));
-        let drag = st.screen_press(100, 100, &bounds).unwrap();
-        st.screen_drag(drag, 7, -9);
-        let bg = &st.design().unwrap().background;
-        assert_eq!((bg.offset_x, bg.offset_y), (7, -9));
     }
 
     #[test]
-    fn design_rename_and_delete_follow_auto_design() {
-        let mut st = screen_state();
-        st.copy_design();
-        assert_eq!(st.design().unwrap().name, "Tasarım 1 1");
-        st.select_design(0);
-        st.edit_screen(|c| c.auto_design = Some("Tasarım 1".into()));
-        assert!(st.rename_design("Tasarım 1 1").is_err());
-        assert!(st.rename_design("  ").is_err());
-        st.rename_design(" Pano ").unwrap();
-        assert_eq!(st.cfg.screen.auto_design.as_deref(), Some("Pano"));
-        assert_eq!(st.design().unwrap().name, "Pano");
-        st.delete_design();
+    fn auto_update_follows_picture_and_slot() {
+        let mut st = EditState::new(cfg3());
+        st.set_auto(true, 2);
+        assert_eq!(st.cfg.screen.auto_design, None, "resim yoksa açılmaz");
+        st.add_widget(WidgetKind::Dpi, String::new());
+        assert_eq!(st.design().unwrap().name, "Resim");
+        st.move_auto(3);
         assert_eq!(st.cfg.screen.auto_design, None);
-        assert_eq!(st.design().unwrap().name, "Tasarım 1 1");
+        st.set_auto(true, 2);
+        st.move_auto(4);
+        assert_eq!(st.cfg.screen.auto_design.as_deref(), Some("Resim"));
+        assert_eq!(st.cfg.screen.auto_layer, 4);
+        st.set_auto(false, 4);
+        assert_eq!(st.cfg.screen.auto_design, None);
     }
 
     #[test]
@@ -1388,7 +1290,7 @@ mod tests {
         let mut st = EditState::new(cfg3());
         st.set_autostart(!st.cfg.autostart);
         assert!(!st.screen_unsaved());
-        st.new_design();
+        st.picture_design();
         assert!(st.screen_unsaved());
         let sent = st.screen_save_config();
         assert_eq!(sent.autostart, st.saved.autostart);

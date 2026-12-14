@@ -20,14 +20,6 @@ pub fn pick_exe(owner: Option<HWND>) -> Option<String> {
     pick(owner, "Programlar (*.exe)\0*.exe\0\0", "Program seç\0")
 }
 
-pub fn pick_image(owner: Option<HWND>) -> Option<String> {
-    pick(
-        owner,
-        "Resimler (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0\0",
-        "Resim seç\0",
-    )
-}
-
 pub fn pick_media(owner: Option<HWND>) -> Option<String> {
     pick(
         owner,

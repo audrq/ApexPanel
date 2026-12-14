@@ -1,15 +1,12 @@
-//! "Ekran" sayfasının Slint ↔ `EditState` bağlantısı: tuval (`apex_screen` ile, arka plan
-//! parçasının çizdiği kodla), tasarım düzenleme, gönderme ve ilerleme yoklaması.
+//! "Ekran" sayfasının Slint ↔ `EditState` bağlantısı: önizleme (`apex_screen` ile, arka plan
+//! parçasının çizdiği kodla), eklenen öğeler, gönderme ve ilerleme yoklaması.
 
 use super::model::{Drag, EditState};
 use super::{filedlg, AppWindow, ScreenState, ScreenThumb, Shell};
 use crate::ipc::{PipeRequest, ScreenStatus, StatusData};
 use apex_screen::{Background, Design, Fit, Renderer, Values, WidgetKind};
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
-use slint::{
-    ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, SharedString,
-    VecModel,
-};
+use slint::{ComponentHandle, Image, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
@@ -17,18 +14,19 @@ use std::time::{Duration, SystemTime};
 
 /// `app.slint` sayfa listesindeki sıra.
 const PAGE: i32 = 3;
-const KINDS: [(WidgetKind, &str); 7] = [
-    (WidgetKind::BatteryPercent, "Pil yüzdesi"),
-    (WidgetKind::BatteryBar, "Pil çubuğu"),
-    (WidgetKind::Dpi, "DPI"),
-    (WidgetKind::Profile, "Profil adı"),
-    (WidgetKind::Date, "Tarih"),
-    (WidgetKind::Text, "Metin"),
-    (WidgetKind::Image, "Resim"),
+/// Öğe türleri; sıra `screen.slint`teki "ekle" düğmeleri ve `widget-kind` ile aynı. Son tür
+/// (resim) eklenmez, yalnızca eski config'te bulunabilir.
+const KINDS: [WidgetKind; 7] = [
+    WidgetKind::BatteryPercent,
+    WidgetKind::BatteryBar,
+    WidgetKind::Dpi,
+    WidgetKind::Profile,
+    WidgetKind::Date,
+    WidgetKind::Text,
+    WidgetKind::Image,
 ];
-const FITS: [Fit; 3] = [Fit::Contain, Fit::Cover, Fit::Stretch];
-/// Elle gönderimde sabit resmin katmanı (standda tek resim ekranı var).
-const LAYER: u8 = 0;
+/// Standdaki sabit resim yuvası (katman) sayısı.
+const SLOTS: usize = 5;
 
 /// Sayfanın config'e girmeyen durumu.
 #[derive(Default)]
@@ -49,6 +47,10 @@ pub struct View {
     ticks: Cell<u32>,
     writes_today: Cell<u32>,
     thumbs: RefCell<Vec<Option<(u64, SystemTime)>>>,
+    /// Kullanıcının son tıkladığı ya da gönderdiği yuva.
+    last_slot: Cell<Option<u8>>,
+    /// Yuva tıklama/gönderim sonrası sabit kalır; yeni dosya seçilince yeniden önerilir.
+    slot_held: Cell<bool>,
     timer: slint::Timer,
 }
 
@@ -89,60 +91,29 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         }
     });
     let s = sh.clone();
-    g.on_committed(move || s.refresh_all());
-
-    let s = sh.clone();
-    g.on_design_selected(move |i| edit(&s, |st| st.select_design(i.max(0) as usize)));
-    let s = sh.clone();
-    g.on_design_new(move || edit(&s, EditState::new_design));
-    let s = sh.clone();
-    g.on_design_copy(move || edit(&s, EditState::copy_design));
-    let s = sh.clone();
-    g.on_design_delete(move || edit(&s, EditState::delete_design));
-    let s = sh.clone();
-    g.on_design_rename(move |name| {
-        let res = s.state.borrow_mut().rename_design(&name);
-        match res {
-            Ok(()) => s.refresh_all(),
-            Err(e) => s.info(e, true),
-        }
-    });
-
-    let s = sh.clone();
-    g.on_widget_selected(move |i| edit(&s, |st| st.screen_widget = usize::try_from(i).ok()));
-    let s = sh.clone();
     g.on_widget_delete(move || edit(&s, EditState::delete_widget));
     let s = sh.clone();
     g.on_widget_add(move |i| {
-        let Some(&(kind, _)) = KINDS.get(i.max(0) as usize) else {
+        let Some(&kind) = usize::try_from(i).ok().and_then(|i| KINDS.get(i)) else {
             return;
         };
-        let text = match kind {
-            WidgetKind::Image => match pick_image(&s) {
-                Some(path) => path,
-                None => return,
-            },
-            WidgetKind::Text => "Metin".into(),
-            _ => String::new(),
+        let text = if kind == WidgetKind::Text {
+            "Metin".into()
+        } else {
+            String::new()
         };
         edit(&s, |st| st.add_widget(kind, text));
     });
     let s = sh.clone();
-    g.on_widget_geometry(move |x, y, size| {
+    g.on_widget_resized(move |size| {
         edit(&s, |st| {
-            st.edit_widget(|w| {
-                w.x = x.clamp(-1000, 127) as i16;
-                w.y = y.clamp(-1000, 127) as i16;
-                w.size = size.clamp(8, 96) as u8;
-            })
+            st.edit_widget(|w| w.size = size.clamp(8, 96) as u8)
         })
     });
     let s = sh.clone();
     g.on_widget_color(move |r, g, b| {
-        s.state
-            .borrow_mut()
-            .edit_widget(|w| w.color = color(r, g, b));
-        redraw(&s);
+        let color = [r, g, b].map(|c| c.clamp(0, 255) as u8);
+        edit(&s, |st| st.edit_widget(|w| w.color = color));
     });
     let s = sh.clone();
     g.on_widget_text_edited(move |text| {
@@ -151,68 +122,46 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             .edit_widget(|w| w.text = text.to_string());
         redraw(&s);
     });
-    let s = sh.clone();
-    g.on_widget_image_pick(move || {
-        if let Some(path) = pick_image(&s) {
-            edit(&s, |st| st.edit_widget(|w| w.text = path));
-        }
-    });
-
-    let s = sh.clone();
-    g.on_bg_color(move |r, g, b| {
-        s.state
-            .borrow_mut()
-            .edit_design(|d| d.background.color = color(r, g, b));
-        redraw(&s);
-    });
-    let s = sh.clone();
-    g.on_bg_image_pick(move || {
-        if let Some(path) = pick_image(&s) {
-            set_background(&s, path);
-        }
-    });
-    let s = sh.clone();
-    g.on_bg_image_clear(move || edit(&s, |st| st.edit_design(|d| d.background.image = None)));
-    let s = sh.clone();
-    g.on_bg_fit_selected(move |i| {
-        if let Some(&fit) = FITS.get(i.max(0) as usize) {
-            edit(&s, |st| st.edit_design(|d| d.background.fit = fit));
-        }
-    });
-    let s = sh.clone();
-    g.on_bg_zoomed(move |z| {
-        s.state
-            .borrow_mut()
-            .edit_design(|d| d.background.zoom = z.round().clamp(100.0, 800.0) as u16);
-        redraw(&s);
-    });
-    let s = sh.clone();
-    g.on_bg_centered(move || {
-        edit(&s, |st| {
-            st.edit_design(|d| {
-                d.background.offset_x = 0;
-                d.background.offset_y = 0;
-            })
-        })
-    });
 
     let s = sh.clone();
     g.on_send(move || {
-        let design = s.state.borrow().design().map(|d| d.name.clone());
-        if let Some(design) = design {
-            send_design(&s, design);
-        }
+        let (design, Some(w)) = (
+            s.state.borrow().design().map(|d| d.name.clone()),
+            s.win.upgrade(),
+        ) else {
+            return;
+        };
+        let Some(design) = design else {
+            return;
+        };
+        let layer = w
+            .global::<ScreenState>()
+            .get_slot()
+            .clamp(0, SLOTS as i32 - 1) as u8;
+        hold_slot(&s, layer);
+        edit(&s, |st| st.move_auto(layer));
+        submit(
+            &s,
+            PipeRequest::ScreenSend {
+                design,
+                layer,
+                force_same: false,
+                wear_ok: false,
+            },
+        );
     });
     let s = sh.clone();
-    g.on_send_picture(move || {
-        let design = {
-            let st = s.state.borrow();
-            st.picture_index()
-                .map(|i| st.cfg.screen.designs[i].name.clone())
+    g.on_slot_picked(move |i| {
+        let Some(slot) = u8::try_from(i).ok().filter(|&i| usize::from(i) < SLOTS) else {
+            return;
         };
-        if let Some(design) = design {
-            send_design(&s, design);
+        hold_slot(&s, slot);
+        // Bekleyen onay eski yuva içindi.
+        cancel_confirm(&s);
+        if let Some(w) = s.win.upgrade() {
+            w.global::<ScreenState>().set_slot(i);
         }
+        edit(&s, |st| st.move_auto(slot));
     });
     let s = sh.clone();
     g.on_send_confirmed(move || {
@@ -225,23 +174,21 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_send_cancelled(move || cancel_confirm(&s));
 
     let s = sh.clone();
-    g.on_auto_changed(move |on, design, layer, minutes| {
+    g.on_auto_toggled(move |on| {
+        let Some(w) = s.win.upgrade() else {
+            return;
+        };
         let was_on = s.state.borrow().cfg.screen.auto_design.is_some();
-        edit(&s, |st| {
-            st.edit_screen(|c| {
-                c.auto_design = c
-                    .designs
-                    .get(design.max(0) as usize)
-                    .filter(|_| on)
-                    .map(|d| d.name.clone());
-                c.auto_layer = layer.clamp(0, 4) as u8;
-                c.auto_min_minutes = minutes.max(0) as u32;
-            })
-        });
+        let slot = w
+            .global::<ScreenState>()
+            .get_slot()
+            .clamp(0, SLOTS as i32 - 1) as u8;
+        hold_slot(&s, slot);
+        edit(&s, |st| st.set_auto(on, slot));
         if on && !was_on {
             s.info(
-                "Uyarı: otomatik güncelleme ekranın kalıcı belleğine kendiliğinden yazar ve \
-                 ömrünü kısaltır (günde en çok 24 kez). \"Kaydet\" ile etkinleşir.",
+                "Uyarı: kendiliğinden güncelleme ekranın kalıcı belleğine yazar ve ömrünü \
+                 kısaltır (günde en çok 24 kez). \"Kaydet\" ile etkinleşir.",
                 true,
             );
         }
@@ -328,64 +275,67 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
     let cfg = &st.cfg.screen;
     g.set_ready(ready);
 
-    let names: Vec<SharedString> = cfg.designs.iter().map(|d| d.name.as_str().into()).collect();
-    if !g.get_designs().iter().eq(names.iter().cloned()) {
-        // Liste aynıyken model değişmez: açılır kutuların seçimi sıfırlanmasın.
-        g.set_designs(ModelRc::new(VecModel::from(names)));
-    }
-    let index = st.design_index().map_or(-1, |i| i as i32);
-    g.set_design_index(index);
-    let design = st.design();
-    g.set_design_name(design.map_or("", |d| &d.name).into());
-
-    let labels: Vec<SharedString> = design
-        .map(|d| d.widgets.iter().map(widget_label).collect())
-        .unwrap_or_default();
-    g.set_widgets(ModelRc::new(VecModel::from(labels)));
     let widget = st.widget();
     g.set_widget_index(widget.map_or(-1, |(i, _)| i as i32));
     if let Some((_, w)) = widget {
-        g.set_widget_kind(KINDS.iter().position(|k| k.0 == w.kind).unwrap_or(0) as i32);
-        g.set_widget_x(w.x.into());
-        g.set_widget_y(w.y.into());
+        g.set_widget_kind(KINDS.iter().position(|&k| k == w.kind).unwrap_or(0) as i32);
         g.set_widget_size(w.size.clamp(8, 96).into());
-        g.set_widget_r(w.color[0].into());
-        g.set_widget_g(w.color[1].into());
-        g.set_widget_b(w.color[2].into());
         g.set_widget_text(w.text.as_str().into());
-    }
-    if let Some(d) = design {
-        let bg = &d.background;
-        g.set_bg_r(bg.color[0].into());
-        g.set_bg_g(bg.color[1].into());
-        g.set_bg_b(bg.color[2].into());
-        g.set_has_bg_image(bg.image.is_some());
-        g.set_bg_name(file_name(bg.image.as_deref().unwrap_or_default()).into());
-        g.set_bg_fit(FITS.iter().position(|&f| f == bg.fit).unwrap_or(0) as i32);
-        g.set_bg_zoom(bg.zoom.clamp(100, 800).into());
     }
 
     g.set_auto_on(cfg.auto_design.is_some());
-    let auto = cfg
-        .auto_design
-        .as_deref()
-        .and_then(|n| cfg.designs.iter().position(|d| d.name == n));
-    g.set_auto_design(auto.map_or(index, |i| i as i32));
-    g.set_auto_layer(cfg.auto_layer.into());
-    g.set_auto_minutes(cfg.auto_min_minutes as i32);
     g.set_clock_sync(cfg.clock_sync);
-    let picture = st.picture_index().map(|i| &cfg.designs[i].background);
-    let image = picture.and_then(|bg| bg.image.as_deref());
-    g.set_has_picture(image.is_some());
+    let picture = st.design();
+    let image = picture.and_then(|d| d.background.image.as_deref());
+    g.set_has_picture(image.is_some() || picture.is_some_and(|d| !d.widgets.is_empty()));
     let name = image.map(|p| picture_label(sh.screen.picture_name.borrow().as_deref(), p));
     g.set_picture_name(name.unwrap_or_default().into());
-    if let Some(bg) = picture.filter(|bg| bg.image.is_some()) {
+    if let Some(d) = picture.filter(|d| d.background.image.is_some()) {
         if !g.get_show_gif() {
-            g.set_picture_fit(choice_of(bg.fit));
+            g.set_picture_fit(choice_of(d.background.fit));
         }
     }
 
+    let auto_slot = cfg.auto_design.as_ref().map(|_| cfg.auto_layer);
+    g.set_auto_slot(auto_slot.map_or(-1, i32::from));
+    suggest_slot(sh, &g, false);
+
     draw_with(sh, win, st);
+}
+
+/// Sabitlenmemiş yuva seçimini yeniler. Kendiliğinden güncelleme açıkken eldeki resmin yuvası
+/// onunkidir; yeni dosyada dolu olan o yuva atlanır.
+fn suggest_slot(sh: &Shell, g: &ScreenState<'_>, new_file: bool) {
+    if sh.screen.slot_held.get() {
+        return;
+    }
+    let thumbs = sh.screen.thumbs.borrow();
+    let filled: [bool; SLOTS] = std::array::from_fn(|i| thumbs.get(i).is_some_and(Option::is_some));
+    let auto = u8::try_from(g.get_auto_slot()).ok();
+    let slot = match auto {
+        Some(a) if !new_file => a,
+        _ => {
+            let taken = auto.filter(|&a| filled.get(usize::from(a)) == Some(&true));
+            default_slot(filled, taken, sh.screen.last_slot.get())
+        }
+    };
+    g.set_slot(slot.into());
+}
+
+/// İlk boş yuva; hepsi doluysa son seçilen, o da yoksa ilki. Otomatik panonunki atlanır.
+fn default_slot(filled: [bool; SLOTS], auto: Option<u8>, last: Option<u8>) -> u8 {
+    let free = |i: &u8| Some(*i) != auto;
+    (0..SLOTS as u8)
+        .filter(free)
+        .find(|&i| !filled[usize::from(i)])
+        .or_else(|| last.filter(free))
+        .or_else(|| (0..SLOTS as u8).find(free))
+        .unwrap_or(0)
+}
+
+fn hold_slot(sh: &Shell, slot: u8) {
+    sh.screen.last_slot.set(Some(slot));
+    sh.screen.slot_held.set(true);
 }
 
 /// Config yerine geçince geçersiz kalan durumlar.
@@ -448,7 +398,7 @@ fn draw_with(sh: &Shell, win: &AppWindow, st: &EditState) {
         match Renderer::new() {
             Ok(r) => *slot = Some(r),
             Err(e) => {
-                g.set_warning(e.into());
+                g.set_picture_warning(e.into());
                 return;
             }
         }
@@ -456,24 +406,16 @@ fn draw_with(sh: &Shell, win: &AppWindow, st: &EditState) {
     let Some(renderer) = slot.as_mut() else {
         return;
     };
-    let values = sh.screen.live.borrow();
-    let picture = st
-        .picture_index()
-        .map(|i| &st.cfg.screen.designs[i])
-        .filter(|d| d.background.image.is_some());
-    let (picture, warning) =
-        picture.map_or_else(Default::default, |d| render(renderer, d, &values));
-    g.set_picture(picture);
-    g.set_picture_warning(warning.into());
     let Some(design) = st.design() else {
-        g.set_canvas(Image::default());
+        g.set_picture(Image::default());
+        g.set_picture_warning("".into());
         g.set_has_selection(false);
-        g.set_warning("Henüz tasarım yok. \"Yeni\" ile oluşturun.".into());
         return;
     };
-    let (canvas, warning) = render(renderer, design, &values);
-    g.set_canvas(canvas);
-    g.set_warning(warning.into());
+    let values = sh.screen.live.borrow();
+    let (picture, warning) = render(renderer, design, &values);
+    g.set_picture(picture);
+    g.set_picture_warning(warning.into());
     g.set_has_selection(st.widget().is_some());
     if let Some((_, w)) = st.widget() {
         let (x, y, width, height) = renderer.bounds(w, &values);
@@ -522,18 +464,6 @@ fn set_image(bg: &mut Background, path: String) {
     bg.offset_y = 0;
 }
 
-fn send_design(sh: &Rc<Shell>, design: String) {
-    submit(
-        sh,
-        PipeRequest::ScreenSend {
-            design,
-            layer: LAYER,
-            force_same: false,
-            wear_ok: false,
-        },
-    );
-}
-
 /// Seçili tasarımın parçacık alanları.
 fn bounds(sh: &Shell) -> Vec<(i16, i16, u16, u16)> {
     let st = sh.state.borrow();
@@ -545,30 +475,11 @@ fn bounds(sh: &Shell) -> Vec<(i16, i16, u16, u16)> {
     }
 }
 
-fn color(r: f32, g: f32, b: f32) -> [u8; 3] {
-    [r, g, b].map(|c| c.round().clamp(0.0, 255.0) as u8)
-}
-
 fn file_name(path: &str) -> String {
     Path::new(path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-fn widget_label(w: &apex_screen::Widget) -> SharedString {
-    let name = KINDS.iter().find(|k| k.0 == w.kind).map_or("", |k| k.1);
-    match w.kind {
-        WidgetKind::Text => format!("{name}: {}", w.text).into(),
-        WidgetKind::Image => format!("{name}: {}", file_name(&w.text)).into(),
-        _ => name.into(),
-    }
-}
-
-/// Resim seçtirir; okunamayan dosya kabul edilmez.
-fn pick_image(sh: &Shell) -> Option<String> {
-    let path = filedlg::pick_image(filedlg::active_window())?;
-    check_image(sh, &path).then_some(path)
 }
 
 fn check_image(sh: &Shell, path: &str) -> bool {
@@ -583,13 +494,6 @@ fn check_image(sh: &Shell, path: &str) -> bool {
             false
         }
     }
-}
-
-fn set_background(sh: &Shell, path: String) {
-    sh.screen.picture_name.borrow_mut().take();
-    edit(sh, |st| {
-        st.edit_design(|d| set_image(&mut d.background, path))
-    });
 }
 
 fn choose_gif(sh: &Shell, path: String) {
@@ -619,7 +523,7 @@ fn choose_gif(sh: &Shell, path: String) {
     *sh.screen.gif.borrow_mut() = Some(path);
 }
 
-/// Sade akış: GIF ise GIF gönderimine, resimse parçacıksız "Resim" tasarımının arka planına.
+/// GIF ise GIF gönderimine, resimse "Resim" tasarımının arka planına (eklenen öğeler kalır).
 fn choose_media(sh: &Shell, path: String) {
     let Some(win) = sh.win.upgrade() else {
         return;
@@ -627,6 +531,9 @@ fn choose_media(sh: &Shell, path: String) {
     let g = win.global::<ScreenState>();
     cancel_confirm(sh);
     g.set_result("".into());
+    // Yeni dosya: yuva yeniden önerilir.
+    sh.screen.slot_held.set(false);
+    suggest_slot(sh, &g, true);
     let gif = Path::new(&path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
@@ -635,51 +542,39 @@ fn choose_media(sh: &Shell, path: String) {
     } else if check_image(sh, &path) {
         g.set_show_gif(false);
         let fit = fit_of(g.get_picture_fit());
+        // Yuva bu dosya için sabitlenir; kendiliğinden güncelleme de oraya geçer.
+        let slot = g.get_slot().clamp(0, SLOTS as i32 - 1) as u8;
+        sh.screen.slot_held.set(true);
         *sh.screen.picture_name.borrow_mut() = Some(file_name(&path));
         edit(sh, |st| {
-            st.picture_design();
-            st.edit_design(|d| {
-                set_image(&mut d.background, path);
-                d.background.fit = fit;
+            let i = st.picture_design();
+            st.edit_screen(|c| {
+                let bg = &mut c.designs[i].background;
+                set_image(bg, path);
+                bg.fit = fit;
             });
+            st.move_auto(slot);
         });
     }
 }
 
-/// Pencereye bırakılan dosya: Resim görünümünde ya da GIF ise sade akışa; Canlı panoda resim,
-/// seçili resim parçacığına ya da arka plana.
+/// Pencereye bırakılan dosya, seçilen dosya sayılır.
 fn drop_file(sh: &Shell, path: &Path) {
     let Some(win) = sh.win.upgrade() else {
         return;
     };
-    let g = win.global::<ScreenState>();
-    if win.get_current_page() != PAGE || !g.get_ready() {
+    if win.get_current_page() != PAGE || !win.global::<ScreenState>().get_ready() {
         return;
     }
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    let path = path.to_string_lossy().into_owned();
-    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif") {
+    let supported = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["png", "jpg", "jpeg", "gif"]
+            .iter()
+            .any(|s| e.eq_ignore_ascii_case(s))
+    });
+    if supported {
+        choose_media(sh, path.to_string_lossy().into_owned());
+    } else {
         sh.info("Yalnızca png, jpg ve gif dosyaları kullanılabilir.", true);
-    } else if ext == "gif" || g.get_view() == 0 {
-        g.set_view(0);
-        choose_media(sh, path);
-    } else if sh.state.borrow().design().is_none() {
-        sh.info("Önce bir tasarım oluşturun.", true);
-    } else if check_image(sh, &path) {
-        let on_widget = sh
-            .state
-            .borrow()
-            .widget()
-            .is_some_and(|(_, w)| w.kind == WidgetKind::Image);
-        if on_widget {
-            edit(sh, |st| st.edit_widget(|w| w.text = path));
-        } else {
-            set_background(sh, path);
-        }
     }
 }
 
@@ -878,6 +773,7 @@ fn update_thumbs(sh: &Shell, g: &ScreenState<'_>, st: &ScreenStatus) {
     if *sh.screen.thumbs.borrow() != stamps {
         set_thumbs(g, &paths);
         *sh.screen.thumbs.borrow_mut() = stamps;
+        suggest_slot(sh, g, false);
     }
 }
 
@@ -926,6 +822,17 @@ mod tests {
         assert_eq!(force_same(req(false, false)), req(true, false));
         assert_eq!(wear_ok(req(false, false)), req(false, true));
         assert_eq!(wear_ok(force_same(req(false, false))), req(true, true));
+    }
+
+    #[test]
+    fn default_slot_prefers_first_empty_and_skips_dashboard() {
+        let mut filled = [true, false, false, false, false];
+        assert_eq!(default_slot(filled, None, Some(0)), 1);
+        assert_eq!(default_slot(filled, Some(1), None), 2);
+        filled = [true; SLOTS];
+        assert_eq!(default_slot(filled, None, Some(3)), 3);
+        assert_eq!(default_slot(filled, None, None), 0);
+        assert_eq!(default_slot(filled, Some(0), Some(0)), 1);
     }
 
     #[test]
