@@ -48,6 +48,14 @@ const PIPE_TIMEOUT_DEVICE: std::time::Duration = std::time::Duration::from_secs(
 /// geri alma payı 30 sn'yi aşabilir; istemci cevabı beklerken işçi yazmayı sürdürür.
 const PIPE_TIMEOUT_RESTORE: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Arayüzden gelen config'te hub'ın yönettiği alanları (yedek yolu, kablolu yazma) mevcut
+/// değerinde tutar: arayüz bunları göstermez/değiştirmez, eski kopyası değişikliğin üzerine
+/// yazmamalı (`wired_write` yalnızca `config.toml`'dan ve uygulama yeniden başlayınca değişir).
+fn keep_hub_owned(new: &mut Config, cur: &Config) {
+    new.backup_path = cur.backup_path.clone();
+    new.wired_write = cur.wired_write;
+}
+
 fn pipe_timeout(req: &PipeRequest) -> std::time::Duration {
     match req {
         PipeRequest::RestoreBackup => PIPE_TIMEOUT_RESTORE,
@@ -410,7 +418,7 @@ impl Hub {
     fn set_config(&mut self, mut new: Config) -> PipeResponse {
         let mut warnings = new.sanitize();
         // Yedek yolunu hub yönetir; arayüzden gelen değer yok sayılır.
-        new.backup_path = self.cfg.backup_path.clone();
+        keep_hub_owned(&mut new, &self.cfg);
         if self.config_broken && self.cfg_path.exists() {
             let bad = self
                 .cfg_path
@@ -445,6 +453,8 @@ impl Hub {
         }
         if let Some(c) = self.settings_child.as_mut() {
             if matches!(c.try_wait(), Ok(None)) {
+                // Zaten açık: pencereyi (simgedeyse eski hâline getirip) öne al.
+                crate::winfront::bring_to_front(crate::ui::PENCERE_BASLIGI, Some(c.id()));
                 return;
             }
             self.settings_child = None;
@@ -856,6 +866,29 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn set_config_keeps_hub_owned_fields() {
+        let cur = Config {
+            backup_path: Some("yedek.json".into()),
+            wired_write: true,
+            ..Config::default()
+        };
+        // Arayüz bu alanları bilmez ya da eski kopyasını gönderir.
+        let mut new = Config {
+            backup_path: None,
+            wired_write: false,
+            autostart: true,
+            ..Config::default()
+        };
+        keep_hub_owned(&mut new, &cur);
+        assert_eq!(new.backup_path.as_deref(), Some("yedek.json"));
+        assert!(new.wired_write);
+        assert!(new.autostart, "kullanıcının ayarı korunur");
+        let mut off = Config::default();
+        keep_hub_owned(&mut off, &Config::default());
+        assert!(!off.wired_write);
+    }
 
     #[test]
     fn warn_when_at_or_below_highest_threshold() {

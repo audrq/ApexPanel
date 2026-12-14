@@ -1,0 +1,127 @@
+//! Ayar penceresini öne getirme: hem tepsi (hub, çocuk sürecin PID'i bilinir) hem de ikinci
+//! `--ui` örneği (PID bilinmez, aynı exe'nin penceresi aranır) kullanır.
+
+use std::path::Path;
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    SetForegroundWindow, ShowWindow, SW_RESTORE,
+};
+
+struct Search {
+    title: Vec<u16>,
+    pid: Option<u32>,
+    exe: String,
+    found: HWND,
+}
+
+/// Sürecin exe yolu (küçük harf); alınamazsa boş.
+fn image_path(pid: u32) -> String {
+    // SAFETY: yalnızca sorgu hakkıyla açılan tutamaç aynı fonksiyonda kapatılır; tampon yerel.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(h);
+        if ok == 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..len as usize]).to_lowercase()
+    }
+}
+
+/// Pencere adayı bu aramaya uyuyor mu? PID verilmişse yalnızca o süreç; verilmemişse aynı exe.
+fn wanted(s: &Search, window_pid: u32, window_exe: impl FnOnce() -> String) -> bool {
+    match s.pid {
+        Some(p) => window_pid == p,
+        None => !s.exe.is_empty() && window_exe() == s.exe,
+    }
+}
+
+unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
+    // SAFETY: lparam, `bring_to_front` içindeki yerel `Search`'ü gösterir ve çağrı boyunca yaşar.
+    let s = unsafe { &mut *(lparam as *mut Search) };
+    // SAFETY: hwnd EnumWindows'tan gelir; tamponlar yerel.
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut buf = [0u16; 256];
+        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if n <= 0 || buf[..n as usize] != s.title[..] {
+            return 1;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if wanted(s, pid, || image_path(pid)) {
+            s.found = hwnd;
+            return 0;
+        }
+    }
+    1
+}
+
+/// Başlığı `title` olan ve (`pid` verilmişse o sürece, verilmemişse bu exe'nin bir sürecine ait)
+/// üst düzey pencereyi bulur; simgedeyse eski hâline getirip öne alır. Bulunduysa `true`.
+pub fn bring_to_front(title: &str, pid: Option<u32>) -> bool {
+    let exe = std::env::current_exe()
+        .map(|p| path_key(&p))
+        .unwrap_or_default();
+    let mut s = Search {
+        title: title.encode_utf16().collect(),
+        pid,
+        exe,
+        found: std::ptr::null_mut(),
+    };
+    // SAFETY: `visit` yalnızca bu çağrı süresince, `s` yaşarken çağrılır.
+    unsafe {
+        EnumWindows(Some(visit), &mut s as *mut Search as LPARAM);
+        if s.found.is_null() {
+            return false;
+        }
+        // Yalnızca simgedeyse eski hâline getirilir; ekranı kaplayan pencere küçültülmez.
+        if IsIconic(s.found) != 0 {
+            ShowWindow(s.found, SW_RESTORE);
+        }
+        SetForegroundWindow(s.found);
+    }
+    true
+}
+
+fn path_key(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn search(pid: Option<u32>, exe: &str) -> Search {
+        Search {
+            title: Vec::new(),
+            pid,
+            exe: exe.into(),
+            found: std::ptr::null_mut(),
+        }
+    }
+
+    #[test]
+    fn match_by_pid_or_same_exe() {
+        // PID verilmişse yalnızca o süreç; exe aranmaz.
+        let s = search(Some(10), "c:\\a.exe");
+        assert!(wanted(&s, 10, || panic!("exe sorulmamalı")));
+        assert!(!wanted(&s, 11, || "c:\\a.exe".into()));
+        // PID yoksa aynı exe; başlığı aynı olan başka bir programın penceresi (ör. Gezgin) eşleşmez.
+        let s = search(None, "c:\\a.exe");
+        assert!(wanted(&s, 5, || "c:\\a.exe".into()));
+        assert!(!wanted(&s, 5, || "c:\\windows\\explorer.exe".into()));
+        assert!(!wanted(&search(None, ""), 5, String::new));
+    }
+}

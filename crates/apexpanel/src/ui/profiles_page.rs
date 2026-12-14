@@ -5,12 +5,25 @@
 use super::{filedlg, model, AppWindow, GameRow, ProfileRow, ProfilesState, Shell};
 use crate::ipc::PipeRequest;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 const DIALOG_NEW: i32 = 1;
 const DIALOG_COPY: i32 = 2;
 const DIALOG_RENAME: i32 = 3;
 const DIALOG_DELETE: i32 = 4;
+
+thread_local! {
+    /// Sil/kopyala/yeniden adlandır kutusu açılırken seçili olan profil: kutu açıkken seçim
+    /// değişse bile işlem kutuda adı geçen profile uygulanır.
+    static DIALOG_TARGET: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Profil kutusunu kapatır (seçim ya da config değişince hedef geçersiz olur).
+pub fn close_dialog(win: &AppWindow) {
+    DIALOG_TARGET.with(|t| *t.borrow_mut() = None);
+    win.global::<ProfilesState>().set_dialog_mode(0);
+}
 
 const SAVE_FIRST: &str =
     "Önce kaydedin: bu işlem hemen çalışır ve kaydedilmemiş değişiklikleri görmez.";
@@ -44,7 +57,9 @@ fn truncate_name(s: String) -> String {
 
 fn open_dialog(sh: &Rc<Shell>, mode: i32) {
     let Some(win) = sh.win.upgrade() else { return };
-    let Some(sel) = selected_name(sh) else {
+    let sel = selected_name(sh);
+    DIALOG_TARGET.with(|t| *t.borrow_mut() = sel.clone());
+    let Some(sel) = sel else {
         if mode == DIALOG_NEW {
             set_dialog(&win, mode, "Yeni profilin adı:", "");
         }
@@ -87,7 +102,7 @@ fn confirm_dialog(sh: &Rc<Shell>, text: &str) {
     let Some(win) = sh.win.upgrade() else { return };
     let g = win.global::<ProfilesState>();
     let mode = g.get_dialog_mode();
-    let sel = selected_name(sh);
+    let sel = DIALOG_TARGET.with(|t| t.borrow().clone());
     let res: Result<(), String> = {
         let mut st = sh.state.borrow_mut();
         match (mode, sel.as_deref()) {
@@ -100,7 +115,7 @@ fn confirm_dialog(sh: &Rc<Shell>, text: &str) {
     };
     match res {
         Ok(()) => {
-            g.set_dialog_mode(0);
+            close_dialog(&win);
             sh.refresh_all();
         }
         Err(e) => g.set_dialog_error(e.into()),
@@ -113,20 +128,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.set_games(ModelRc::new(VecModel::<GameRow>::default()));
 
     let s = sh.clone();
-    g.on_profile_selected(move |i| {
-        {
-            let mut st = s.state.borrow_mut();
-            if let Some(name) = st
-                .cfg
-                .profiles
-                .get(i.max(0) as usize)
-                .map(|p| p.name.clone())
-            {
-                st.selected = name;
-            }
-        }
-        s.refresh_all();
-    });
+    g.on_profile_selected(move |i| s.select_profile(i));
     let s = sh.clone();
     g.on_dialog_opened(move |mode| open_dialog(&s, mode));
     let s = sh.clone();
@@ -248,11 +250,7 @@ fn send_pin(sh: &Rc<Shell>, name: Option<String>) {
         PipeRequest::Pin { name },
         move |sh, res| match Shell::ok_data(res) {
             Ok(_) => {
-                {
-                    let mut st = sh.state.borrow_mut();
-                    st.cfg.pinned_profile = sent.clone();
-                    st.saved.pinned_profile = sent.clone();
-                }
+                sh.state.borrow_mut().apply_pin(sent.clone());
                 sh.refresh_all();
                 match sent {
                     Some(n) => sh.info(format!("\"{n}\" profili sabitlendi."), false),

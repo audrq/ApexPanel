@@ -65,13 +65,43 @@ impl EditState {
         self.cfg.profile(&self.selected)
     }
 
-    /// Seçili profili değiştirir ve `dirty` işaretler; profil yoksa `false`.
+    /// Seçili profili değiştirir ve `dirty` işaretler; profil yoksa `None`.
+    #[cfg(test)]
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut Profile) -> R) -> Option<R> {
         let sel = self.selected.clone();
-        let p = self.cfg.profiles.iter_mut().find(|p| p.name == sel)?;
+        self.edit_profile(&sel, f)
+    }
+
+    /// Adı verilen profili değiştirir ve `dirty` işaretler; profil yoksa `None` (uzun süren bir
+    /// isteğin cevabı geldiğinde hedef profil silinmiş ya da yeniden adlandırılmış olabilir).
+    pub fn edit_profile<R>(&mut self, name: &str, f: impl FnOnce(&mut Profile) -> R) -> Option<R> {
+        let p = self.cfg.profiles.iter_mut().find(|p| p.name == name)?;
         let r = f(p);
         self.dirty = true;
         Some(r)
+    }
+
+    /// Arka plandan yeni çekilen config'i (kaydedilmiş durum) alır: kullanıcı bir şey düzenlemediyse
+    /// (`dirty` değil) ve içerik değiştiyse yerel kopyanın yerini alır. Değiştiyse `true`.
+    pub fn sync_saved(&mut self, fresh: Config) -> bool {
+        if self.dirty || fresh == self.saved {
+            return false;
+        }
+        self.reload(fresh);
+        true
+    }
+
+    /// `pin` cevabı: hub sabitlemeyi kaydetti. Kaydedilmiş kopya her zaman güncellenir; yerel kopya
+    /// yalnızca düzenlenmemişse (`dirty` değil) ve hedef profil hâlâ varsa. Hedef (yerelde) yoksa
+    /// ya da düzenleme varsa yerel kopya olduğu gibi kalır.
+    pub fn apply_pin(&mut self, name: Option<String>) {
+        let exists = |cfg: &Config| name.as_deref().is_none_or(|n| cfg.profile(n).is_some());
+        if exists(&self.saved) {
+            self.saved.pinned_profile = name.clone();
+        }
+        if !self.dirty && exists(&self.cfg) {
+            self.cfg.pinned_profile = name;
+        }
     }
 
     pub fn profile_names(&self) -> Vec<String> {
@@ -768,10 +798,77 @@ mod tests {
             "01.01.2026 00:00"
         );
         // Kalıba uymayan ad yalnızca dosya adı olarak gösterilir.
-        assert_eq!(backup_label(Some(r"C:\yedekler\eski-yedek.json")), "eski-yedek.json");
+        assert_eq!(
+            backup_label(Some(r"C:\yedekler\eski-yedek.json")),
+            "eski-yedek.json"
+        );
         assert_eq!(
             backup_label(Some(r"C:\yedekler\backup-2026-1213.json")),
             "backup-2026-1213.json"
         );
+    }
+
+    #[test]
+    fn sync_saved_replaces_only_when_clean_and_changed() {
+        let mut st = EditState::new(cfg3());
+        st.selected = "Oyun".into();
+        let mut fresh = cfg3();
+        fresh.pinned_profile = None;
+        assert!(st.sync_saved(fresh.clone()));
+        assert_eq!(st.cfg.pinned_profile, None);
+        assert_eq!(st.selected, "Oyun", "seçim korunur");
+        assert!(!st.dirty);
+        // Aynı içerik: değişiklik yok.
+        assert!(!st.sync_saved(fresh.clone()));
+        // Düzenleme varsa yerel kopya korunur.
+        st.edit(|p| p.debounce_ms = 9);
+        let mut other = fresh;
+        other.autostart = true;
+        assert!(!st.sync_saved(other));
+        assert_eq!(st.cfg.profile("Oyun").unwrap().debounce_ms, 9);
+        assert!(st.dirty);
+        // Boş profil listesi sonradan dolar.
+        let mut st = EditState::new(Config::default());
+        assert!(st.cfg.profiles.is_empty());
+        assert!(st.sync_saved(cfg3()));
+        assert_eq!(st.profile_names().len(), 3);
+        assert_eq!(st.selected, "Varsayılan");
+    }
+
+    #[test]
+    fn pin_response_ignored_when_target_gone_or_dirty() {
+        // Temiz: yerel ve kaydedilmiş kopya güncellenir.
+        let mut st = EditState::new(cfg3());
+        st.apply_pin(Some("Ofis".into()));
+        assert_eq!(st.cfg.pinned_profile.as_deref(), Some("Ofis"));
+        assert_eq!(st.saved.pinned_profile.as_deref(), Some("Ofis"));
+        assert!(!st.dirty);
+        st.apply_pin(None);
+        assert_eq!(st.cfg.pinned_profile, None);
+        // İstek sürerken hedef yeniden adlandırıldı: bozuk sabit profil oluşmaz.
+        let mut st = EditState::new(cfg3());
+        st.rename_profile("Ofis", "Is").unwrap();
+        st.apply_pin(Some("Ofis".into()));
+        assert_eq!(st.cfg.pinned_profile.as_deref(), Some("Oyun"));
+        assert!(st.cfg.profile("Ofis").is_none());
+        // Düzenleme varsa yerel kopyaya dokunulmaz.
+        let mut st = EditState::new(cfg3());
+        st.edit(|p| p.debounce_ms = 7);
+        st.apply_pin(Some("Ofis".into()));
+        assert_eq!(st.cfg.pinned_profile.as_deref(), Some("Oyun"));
+        assert_eq!(st.saved.pinned_profile.as_deref(), Some("Ofis"));
+    }
+
+    #[test]
+    fn edit_profile_targets_named_profile_only() {
+        let mut st = EditState::new(cfg3());
+        st.selected = "Ofis".into();
+        assert_eq!(st.edit_profile("Oyun", |p| p.debounce_ms = 8), Some(()));
+        assert_eq!(st.cfg.profile("Oyun").unwrap().debounce_ms, 8);
+        assert_ne!(st.cfg.profile("Ofis").unwrap().debounce_ms, 8);
+        assert!(st.dirty);
+        let mut st = EditState::new(cfg3());
+        assert_eq!(st.edit_profile("Yok", |p| p.debounce_ms = 8), None);
+        assert!(!st.dirty, "olmayan profil dirty yapmaz");
     }
 }

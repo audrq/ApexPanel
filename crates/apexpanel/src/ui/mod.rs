@@ -23,15 +23,12 @@ use std::ptr::null;
 use std::rc::Rc;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
-};
 
 slint::include_modules!();
 
 /// Pencere başlığı; ikinci örnek var olan pencereyi bu başlıkla bulur.
 /// Arka plan parçasının gizli pencere başlığı "ApexPanelHub" olduğundan çakışmaz.
-const PENCERE_BASLIGI: &str = "ApexPanel";
+pub(crate) const PENCERE_BASLIGI: &str = "ApexPanel";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -55,6 +52,9 @@ pub struct Shell {
     loaded: Cell<bool>,
     loading: Cell<bool>,
     saving: Cell<bool>,
+    /// Her başarılı kayıtta artar: uçuştaki bir `get_config` cevabı, kayıttan önce istendiyse
+    /// eskimiştir ve atılır.
+    save_gen: Cell<u64>,
     /// Arka plan parçasının çalışıp çalışmadığı (son durum cevabına göre).
     background_running: Cell<bool>,
     pending: RefCell<HashMap<u64, Done>>,
@@ -101,6 +101,32 @@ impl Shell {
         }
     }
 
+    /// Düzenlenen profili değiştirir (Fare, Tuşlar ve Profiller sayfalarının ortak seçicisi). Açık
+    /// profil kutusu (sil/kopyala/yeniden adlandır) kapanır, tuş sayfasının geçici durumu sıfırlanır.
+    pub fn select_profile(&self, index: i32) {
+        {
+            let mut st = self.state.borrow_mut();
+            if let Some(name) = st
+                .cfg
+                .profiles
+                .get(index.max(0) as usize)
+                .map(|p| p.name.clone())
+            {
+                st.selected = name;
+            }
+        }
+        self.reset_transient();
+        self.refresh_all();
+    }
+
+    /// Düzenlenen profil ya da config yerine geçtiğinde geçersiz kalan arayüz durumları.
+    fn reset_transient(&self) {
+        if let Some(win) = self.win.upgrade() {
+            profiles_page::close_dialog(&win);
+            keys_page::reset_transient(&win);
+        }
+    }
+
     /// Düzenleme durumunu tüm sayfalara ve alt çubuğa yansıtır. Sonraki sayfalar kendi
     /// `refresh` çağrılarını buraya ekler.
     pub fn refresh_all(&self) {
@@ -113,7 +139,9 @@ impl Shell {
         mouse_page::refresh(&win, &names, &st.selected, st.profile());
         keys_page::refresh(&win, &names, &st.selected, st.profile());
         profiles_page::refresh(&win, &st);
-        battery_page::refresh(&win, &st, self.loaded.get());
+        // Profil yokken (fare henüz bağlanmadı) config boştur; kaydetmek yeni profilleri silerdi.
+        let ready = self.loaded.get() && !st.cfg.profiles.is_empty();
+        battery_page::refresh(&win, &st, ready);
         about_page::refresh(&win, &st, self.background_running.get());
     }
 
@@ -132,22 +160,41 @@ impl Shell {
         }
     }
 
-    /// Config henüz alınmadıysa `get_config` ister (açılışta ve arka plan geç gelirse).
+    /// Config'i arka plandan çeker: açılışta (ya da arka plan geç gelirse) ilk kez, sonra her durum
+    /// yoklamasında; böylece tepsiden sabitleme, açılışta başlatma, yeni oluşan profiller ve yedek
+    /// yolu gibi arka plan değişiklikleri yansır. Kullanıcı düzenlemişse (`dirty`) ya da kayıt
+    /// sürüyorsa atlanır; kayıttan önce istenmiş eski cevap atılır.
     fn load_config(self: &Rc<Self>) {
-        if self.loaded.get() || self.loading.get() {
+        if self.loading.get() || self.saving.get() {
+            return;
+        }
+        if self.loaded.get() && self.state.borrow().dirty {
             return;
         }
         self.loading.set(true);
-        self.request(PipeRequest::GetConfig, |sh, res| {
+        let gen = self.save_gen.get();
+        self.request(PipeRequest::GetConfig, move |sh, res| {
             sh.loading.set(false);
             let missing = matches!(res, Err(ClientError::NoServer));
             match Shell::ok_data(res).and_then(|d| {
-                serde_json::from_value(d).map_err(|e| format!("Ayarlar çözülemedi: {e}"))
+                serde_json::from_value::<crate::config::Config>(d)
+                    .map_err(|e| format!("Ayarlar çözülemedi: {e}"))
             }) {
                 Ok(cfg) => {
-                    *sh.state.borrow_mut() = EditState::new(cfg);
-                    sh.loaded.set(true);
-                    sh.refresh_all();
+                    if sh.saving.get() || sh.save_gen.get() != gen {
+                        return;
+                    }
+                    if !sh.loaded.get() {
+                        *sh.state.borrow_mut() = EditState::new(cfg);
+                        sh.loaded.set(true);
+                        sh.refresh_all();
+                    } else {
+                        let changed = sh.state.borrow_mut().sync_saved(cfg);
+                        if changed {
+                            sh.reset_transient();
+                            sh.refresh_all();
+                        }
+                    }
                 }
                 Err(_) if missing => {}
                 Err(e) => sh.info(format!("Ayarlar yüklenemedi: {e}"), true),
@@ -157,6 +204,20 @@ impl Shell {
 
     fn save(self: &Rc<Self>) {
         if self.saving.get() || !self.state.borrow().dirty {
+            return;
+        }
+        if self.state.borrow().cfg.profiles.is_empty() {
+            self.info(
+                "Henüz profil yok (fare bağlanınca oluşur); kaydedilirse profiller silinirdi.",
+                true,
+            );
+            return;
+        }
+        if keys_page::has_pending() {
+            self.info(
+                "Klavye türü seçilen bir tuşa henüz tuş atanmadı: tuşu seçin ya da türü değiştirin.",
+                true,
+            );
             return;
         }
         let sent = self.state.borrow().cfg.clone();
@@ -170,6 +231,7 @@ impl Shell {
             },
             move |sh, res| {
                 sh.saving.set(false);
+                sh.save_gen.set(sh.save_gen.get() + 1);
                 if let Some(w) = sh.win.upgrade() {
                     w.set_saving(false);
                 }
@@ -207,6 +269,7 @@ impl Shell {
         let sh = self.clone();
         win.on_revert_clicked(move || {
             sh.state.borrow_mut().revert();
+            sh.reset_transient();
             sh.info("", false);
             sh.refresh_all();
         });
@@ -247,6 +310,7 @@ pub fn run() -> i32 {
         loaded: Cell::new(false),
         loading: Cell::new(false),
         saving: Cell::new(false),
+        save_gen: Cell::new(0),
         background_running: Cell::new(false),
         pending: RefCell::new(HashMap::new()),
         next_id: Cell::new(0),
@@ -262,30 +326,18 @@ pub fn run() -> i32 {
 
     // İlk durum ve config yoklamayı beklemeden istenir (yoklama 1 sn sonra başlar).
     shell.request(PipeRequest::Status, |sh, res| {
-        let st = Shell::ok_data(res)
-            .and_then(|d| serde_json::from_value(d).map_err(|e| format!("Beklenmeyen cevap: {e}")))
-            .map_err(ClientError::Protocol);
-        sh.handle_status(st);
+        sh.handle_status(bridge::status_from(res));
     });
     shell.load_config();
 
     let ok = pencere.run().is_ok();
-    // Köprüyü pencereyle birlikte kapat (iş parçacığı beklenir).
-    SHELL.with(|s| s.borrow_mut().take());
-    drop(shell);
-    drop(pencere);
-    i32::from(!ok)
+    // Pencere kapanınca süreç hemen biter: köprüyü beklemek (süren bir boru isteği 60 sn'ye kadar
+    // sürebilir) süreci ve tek örnek kilidini görünmez biçimde açık tutardı. Çıkışta işletim sistemi
+    // iş parçacığını, boruyu ve mutex'i serbest bırakır.
+    std::process::exit(i32::from(!ok));
 }
 
-/// Çalışan ayar penceresini bulup öne getirir.
+/// Çalışan ayar penceresini bulup öne getirir (aynı exe'ye ait, başlığı eşleşen pencere).
 fn one_getir() {
-    let baslik = wide(PENCERE_BASLIGI);
-    // SAFETY: başlık sıfır sonlandırmalı; dönen tutamaç yalnızca bu çağrılarda kullanılır.
-    unsafe {
-        let hwnd = FindWindowW(null(), baslik.as_ptr());
-        if !hwnd.is_null() {
-            ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
-        }
-    }
+    crate::winfront::bring_to_front(PENCERE_BASLIGI, None);
 }

@@ -15,17 +15,29 @@ const LIFT_LAST: u8 = 2;
 /// Seçili profili `f` ile değiştirir; değişiklik varsa `dirty` işaretler. Her durumda arayüz
 /// durumdan yeniden yazılır (yuvarlanan değerler kutulara geri döner).
 pub(super) fn change(sh: &Shell, f: impl FnOnce(&mut Profile)) {
-    {
+    let sel = sh.state.borrow().selected.clone();
+    change_named(sh, &sel, f);
+}
+
+/// Adı verilen profili `f` ile değiştirir (uzun süren bir okumanın cevabı geldiğinde seçim
+/// değişmiş olabilir). Profil yoksa `false`; her durumda arayüz durumdan yeniden yazılır.
+pub(super) fn change_named(sh: &Shell, name: &str, f: impl FnOnce(&mut Profile)) -> bool {
+    let found = {
         let mut st = sh.state.borrow_mut();
-        if let Some(cur) = st.profile() {
-            let mut next = cur.clone();
-            f(&mut next);
-            if next != *cur {
-                st.edit(|p| *p = next);
+        match st.cfg.profile(name) {
+            Some(cur) => {
+                let mut next = cur.clone();
+                f(&mut next);
+                if next != *cur {
+                    st.edit_profile(name, |p| *p = next);
+                }
+                true
             }
+            None => false,
         }
-    }
+    };
     sh.refresh_all();
+    found
 }
 
 /// `read_mouse` cevabını (profil JSON'u) seçili profile işler; ad ve tuş atamalarına dokunmaz.
@@ -44,20 +56,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.set_stages(ModelRc::new(VecModel::<StageRow>::default()));
 
     let s = sh.clone();
-    g.on_profile_selected(move |i| {
-        {
-            let mut st = s.state.borrow_mut();
-            if let Some(name) = st
-                .cfg
-                .profiles
-                .get(i.max(0) as usize)
-                .map(|p| p.name.clone())
-            {
-                st.selected = name;
-            }
-        }
-        s.refresh_all();
-    });
+    g.on_profile_selected(move |i| s.select_profile(i));
     let s = sh.clone();
     g.on_stage_changed(move |i, v| {
         change(&s, |p| {
@@ -126,7 +125,9 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_read_clicked(move || {
         let Some(win) = s.win.upgrade() else { return };
         win.global::<MouseState>().set_reading(true);
-        s.request(PipeRequest::ReadMouse, |sh, res| {
+        // Okuma sürerken seçim değişebilir: sonuç yalnızca okumayı başlatan profile yazılır.
+        let target = s.state.borrow().selected.clone();
+        s.request(PipeRequest::ReadMouse, move |sh, res| {
             if let Some(win) = sh.win.upgrade() {
                 win.global::<MouseState>().set_reading(false);
             }
@@ -134,11 +135,17 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                 serde_json::from_value::<Profile>(d).map_err(|e| format!("Beklenmeyen cevap: {e}"))
             }) {
                 Ok(m) => {
-                    change(sh, |p| fill_from_mouse(p, m));
-                    sh.info(
-                        "Fare ayarları okundu; kaydetmek için \"Kaydet ve uygula\".",
-                        false,
-                    );
+                    if change_named(sh, &target, |p| fill_from_mouse(p, m)) {
+                        sh.info(
+                            "Fare ayarları okundu; kaydetmek için \"Kaydet ve uygula\".",
+                            false,
+                        );
+                    } else {
+                        sh.info(
+                            format!("Okunan ayarlar uygulanmadı: \"{target}\" profili artık yok."),
+                            true,
+                        );
+                    }
                 }
                 Err(e) => sh.info(format!("Fareden okunamadı: {e}"), true),
             }

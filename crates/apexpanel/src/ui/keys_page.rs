@@ -3,7 +3,7 @@
 //! yapar; kaydetme ortak alt çubuktan. Profilin `keys` alanı boşsa tuş atamalarına dokunulmaz.
 
 use super::keys::{self, Kind, DEFAULT_MATRIX, MODIFIERS, ROW_TITLES};
-use super::mouse_page::change;
+use super::mouse_page::{change, change_named};
 use super::{AppWindow, KeyRow, KeysState, Shell};
 use crate::config::Profile;
 use crate::ipc::PipeRequest;
@@ -41,6 +41,18 @@ fn clear_pending() {
     PENDING.with(|p| p.set([false; USER_KEYS]));
 }
 
+/// Tuş seçilmemiş "Klavye" satırı var mı? (Kaydetmeden önce uyarılır.)
+pub fn has_pending() -> bool {
+    PENDING.with(|p| p.get().iter().any(|&x| x))
+}
+
+/// Profil ya da config yerine geçtiğinde (seçim değişimi, geri al, arka plandan yeni config)
+/// geçici arayüz durumunu sıfırlar: bekleyen "Klavye" seçimleri ve tuş yakalama.
+pub fn reset_transient(win: &AppWindow) {
+    clear_pending();
+    win.global::<KeysState>().set_capture_row(-1);
+}
+
 /// Profilin 6 kodu (bozuk girişler devre dışı sayılır); `keys` boşsa `None` (anahtar kapalı).
 fn codes_of(p: &Profile) -> Option<[[u8; 4]; USER_KEYS]> {
     if p.keys.is_empty() {
@@ -59,12 +71,7 @@ fn current_codes(sh: &Shell) -> Option<[[u8; 4]; USER_KEYS]> {
 
 /// Satırın etkin türü (bekleyen "Klavye" seçimi dahil).
 fn effective_kind(row: usize, code: [u8; 4]) -> Kind {
-    let kind = keys::kind_of(code);
-    if kind == Kind::Disabled && pending(row) {
-        Kind::Keyboard
-    } else {
-        kind
-    }
+    keys::display_kind(code, pending(row))
 }
 
 /// Satırın kodunu değiştirir. Sol tık hiçbir girişte kalmayacaksa değişiklik uygulanmaz ve bilgi
@@ -135,24 +142,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.set_modifier_items(strings(keys::modifier_labels()));
 
     let s = sh.clone();
-    g.on_profile_selected(move |i| {
-        {
-            let mut st = s.state.borrow_mut();
-            if let Some(name) = st
-                .cfg
-                .profiles
-                .get(i.max(0) as usize)
-                .map(|p| p.name.clone())
-            {
-                st.selected = name;
-            }
-        }
-        clear_pending();
-        if let Some(win) = s.win.upgrade() {
-            win.global::<KeysState>().set_capture_row(-1);
-        }
-        s.refresh_all();
-    });
+    g.on_profile_selected(move |i| s.select_profile(i));
 
     let s = sh.clone();
     g.on_use_toggled(move |on| {
@@ -223,7 +213,12 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         match (m, code) {
             (Some(m), Some(code)) => {
                 let (_, k1, k2) = keys::key_fields(code);
-                apply_row(&s, row, keys::key_code(m, k1, k2));
+                let new = keys::key_code(m, k1, k2);
+                if apply_row(&s, row, new) {
+                    // Değiştirici ve tuş birlikte boşaldıysa satır "Klavye" kalır (devre dışı değil).
+                    set_pending(row, new == [0; 4]);
+                    s.refresh_all();
+                }
             }
             _ => s.refresh_all(),
         }
@@ -282,7 +277,9 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_read_clicked(move || {
         let Some(win) = s.win.upgrade() else { return };
         win.global::<KeysState>().set_reading(true);
-        s.request(PipeRequest::ReadKeys, |sh, res| {
+        // Okuma sürerken seçim değişebilir: sonuç yalnızca okumayı başlatan profile yazılır.
+        let target = s.state.borrow().selected.clone();
+        s.request(PipeRequest::ReadKeys, move |sh, res| {
             if let Some(win) = sh.win.upgrade() {
                 win.global::<KeysState>().set_reading(false);
             }
@@ -298,7 +295,13 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                     let hex = keys::to_hex(&codes);
                     LAST_READ.with(|l| *l.borrow_mut() = Some(hex.clone()));
                     clear_pending();
-                    change(sh, |p| p.keys = hex);
+                    if !change_named(sh, &target, |p| p.keys = hex) {
+                        sh.info(
+                            format!("Okunan atamalar uygulanmadı: \"{target}\" profili artık yok."),
+                            true,
+                        );
+                        return;
+                    }
                     let warn = warning_for(&codes);
                     if warn.is_empty() {
                         sh.info(
@@ -341,10 +344,8 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
         .flatten()
         .enumerate()
         .map(|(i, &code)| {
-            let mut kind = keys::kind_of(code);
-            if kind == Kind::Disabled && pending(i) {
-                kind = Kind::Keyboard;
-            } else if kind != Kind::Disabled {
+            let kind = keys::display_kind(code, pending(i));
+            if !keys::pending_stays(code) {
                 set_pending(i, false);
             }
             let (m, k1, k2) = keys::key_fields(code);

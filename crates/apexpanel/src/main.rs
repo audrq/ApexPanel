@@ -13,6 +13,7 @@ mod osd;
 mod pipe;
 mod tray;
 mod ui;
+mod winfront;
 
 use std::ptr::null;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};

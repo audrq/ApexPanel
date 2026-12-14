@@ -28,19 +28,27 @@ fn request(
         *conn = Some(PipeClient::connect(name)?);
     }
     let r = conn.as_mut().expect("bağlantı kuruldu").request(req);
-    if matches!(r, Err(ClientError::Io(_))) {
+    // Her hatadan sonra bağlantı düşer: satır ortasında kalan (çok uzun, bozuk) bir cevabın
+    // kuyruğu sonraki cevap sanılıp akışı kaydırmasın.
+    if r.is_err() {
         *conn = None;
     }
     r
 }
 
-fn status(conn: &mut Option<PipeClient>, name: &str) -> Result<StatusData, ClientError> {
-    let resp = request(conn, name, &PipeRequest::Status)?;
+/// `status` cevabını çözer; bağlantı hataları olduğu gibi kalır, yalnızca hatalı cevap ve çözme
+/// hataları `Protocol` olur.
+pub fn status_from(res: Result<PipeResponse, ClientError>) -> Result<StatusData, ClientError> {
+    let resp = res?;
     if !resp.ok {
         return Err(ClientError::Protocol(resp.error.unwrap_or_default()));
     }
     serde_json::from_value(resp.data.unwrap_or_default())
         .map_err(|e| ClientError::Protocol(e.to_string()))
+}
+
+fn status(conn: &mut Option<PipeClient>, name: &str) -> Result<StatusData, ClientError> {
+    status_from(request(conn, name, &PipeRequest::Status))
 }
 
 impl Bridge {
@@ -171,5 +179,48 @@ mod tests {
         });
         drop(bridge);
         srv2.stop();
+    }
+
+    #[test]
+    fn bridge_drops_connection_after_any_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let name = format!(r"\\.\pipe\ApexPanel-bridge-drop-{}", std::process::id());
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let mut srv = spawn(&name, move |_| {
+            if n2.fetch_add(1, Ordering::SeqCst) == 0 {
+                // Satır sınırını aşan cevap: istemci `Protocol("satır çok uzun")` görür.
+                PipeResponse::err("x".repeat(crate::pipe::MAX_LINE + 100))
+            } else {
+                st_resp(5)
+            }
+        })
+        .unwrap();
+        let mut conn = None;
+        let r = request(&mut conn, &name, &PipeRequest::Status);
+        assert!(matches!(r, Err(ClientError::Protocol(_))), "{r:?}");
+        assert!(conn.is_none(), "hata sonrası bağlantı düşmeli");
+        let st = status(&mut conn, &name).unwrap();
+        assert_eq!(st.battery, Some(5));
+        assert!(conn.is_some());
+        srv.stop();
+    }
+
+    #[test]
+    fn status_from_keeps_client_errors() {
+        assert_eq!(
+            status_from(Err(ClientError::NoServer)),
+            Err(ClientError::NoServer)
+        );
+        assert!(matches!(
+            status_from(Ok(PipeResponse::err("kötü"))),
+            Err(ClientError::Protocol(m)) if m == "kötü"
+        ));
+        let st = status_from(st_resp_ok()).unwrap();
+        assert_eq!(st.battery, Some(9));
+    }
+
+    fn st_resp_ok() -> Result<PipeResponse, ClientError> {
+        Ok(st_resp(9))
     }
 }
