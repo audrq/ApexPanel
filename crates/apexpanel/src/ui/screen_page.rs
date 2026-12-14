@@ -437,7 +437,7 @@ fn draw_with(sh: &Shell, win: &AppWindow, st: &EditState) {
     let Some(design) = st.design() else {
         g.set_canvas(Image::default());
         g.set_has_selection(false);
-        g.set_warning("Henüz tasarım yok: \"Yeni\" ile başlayın.".into());
+        g.set_warning("Henüz görüntü seçilmedi.".into());
         return;
     };
     let values = sh.screen.live.borrow();
