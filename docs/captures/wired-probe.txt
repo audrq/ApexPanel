@@ -1,0 +1,101 @@
+# Kablolu fare doğrulaması (2026-12-14, kullanıcı çalıştırdı)
+
+$ apexprobe list
+WiredMouse  AJAZZ AJ159 APEX  \\?\HID#VID_3151&PID_4026&MI_02#7&34f68c41&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}
+
+$ apexprobe backup --device wired
+C:\Users\<kullanıcı>\AppData\Roaming\ApexPanel\backup-20261214-123120.json
+
+$ apexprobe wired-check --yaz
+211 (OPTIONPARAM0):
+00: D3 00 00 00 00 00 00 2C 00 82 04 00 04 00 0C 01
+10: 01 00 00 00 00 00 00 00 01 04 04 07 00 D4 FF 00
+20: 00 00 00 00 00 00 00 00 14 00 00 00 2C 01 00 00
+30: 00 00 64 64 00 01 00 00 00 00 00 00 00 00 00 00
+MouseOptions { profile: 0, report_rate_hz: 4000, rate_code: 130, debounce_ms: 4, x_sensitivity: 100, y_sensitivity: 100, lift_cutoff: 0, angle_snap: true, flags: 4, sleep: SleepTimes { bt_s: 20, bt_deep_s: 0, rf_s: 300, rf_deep_s: 0 } }
+not: tarama hızı 4000 Hz; kablolu hız 1000 Hz üstünde yazılmaz (aşağıdaki adımlar hızı değiştirmez)
+212 yuva 0 (OPTIONPARAM1):
+00: D4 00 01 08 00 00 00 2B 90 01 20 03 B0 04 40 06
+10: 60 09 80 0C 00 00 00 00 90 01 20 03 B0 04 40 06
+20: 60 09 80 0C 00 00 00 00 FF 3B 30 00 D4 FF 34 C7
+30: 59 FF CC 00 AF 52 DE FF 95 00 FF 2D 55 FF FF FF
+DPI: etkin kademe 1 (0 tabanlı), üst sınır 8, kademeler [400, 800, 1200, 1600, 2400, 3200]
+212 yuva 1 (OPTIONPARAM1):
+00: D4 01 01 08 00 00 00 2A 90 01 20 03 B0 04 40 06
+10: 60 09 80 0C 00 00 00 00 90 01 20 03 B0 04 40 06
+20: 60 09 80 0C 00 00 00 00 FF 3B 30 00 D4 FF 34 C7
+30: 59 FF CC 00 AF 52 DE FF 95 00 FF 2D 55 FF FF FF
+DPI: etkin kademe 1 (0 tabanlı), üst sınır 8, kademeler [400, 800, 1200, 1600, 2400, 3200]
+208 yuva 0 (KEYMATRIX):
+00: 01 00 F0 00 01 00 F1 00 01 00 F2 00 01 00 F4 00
+10: 01 00 F3 00 14 00 00 00 00 00 00 00 00 00 00 00
+20: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+30: 01 00 F9 01 01 00 F9 FF 01 00 F5 01 01 00 F5 FF
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+208 yuva 1 (KEYMATRIX):
+00: 01 00 F0 00 01 00 F1 00 01 00 F2 00 01 00 F4 00
+10: 01 00 F3 00 14 00 00 00 00 00 00 00 00 00 00 00
+20: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+30: 01 00 F9 01 01 00 F9 FF 01 00 F5 01 01 00 F5 FF
+   0: 01 00 F0 00  sol tık
+   1: 01 00 F1 00  sağ tık
+   2: 01 00 F2 00  orta tık
+   3: 01 00 F4 00  ileri
+   4: 01 00 F3 00  geri
+   5: 14 00 00 00  DPI döngüsü
+   6: 00 00 00 00  devre dışı (arayüzde yok)
+   7: 00 00 00 00  devre dışı (arayüzde yok)
+   8: 00 00 00 00  devre dışı (arayüzde yok)
+   9: 00 00 00 00  devre dışı (arayüzde yok)
+  10: 00 00 00 00  devre dışı (arayüzde yok)
+  11: 00 00 00 00  devre dışı (arayüzde yok)
+  12: 01 00 F9 01  bilinmeyen (01 00 F9 01) (arayüzde yok)
+  13: 01 00 F9 FF  bilinmeyen (01 00 F9 FF) (arayüzde yok)
+  14: 01 00 F5 01  tekerlek yukarı (arayüzde yok)
+  15: 01 00 F5 FF  tekerlek aşağı (arayüzde yok)
+etkin yuva (211 [8]): 0
+(a) 83 değişikliksiz geri yazma, paket:
+00: 53 00 00 00 00 00 00 AC 00 82 04 00 04 00 0C 01
+10: 01 00 00 00 00 00 00 00 01 04 04 07 00 D4 FF 00
+20: 00 00 00 00 00 00 00 00 14 00 00 00 2C 01 00 00
+30: 00 00 64 64 00 01 00 00 00 00 00 00 00 00 00 00
+geri okuma [8..64]: aynı
+(a) doğrulandı
+(b) debounce 4 -> 5 ms, paket:
+00: 53 00 00 00 00 00 00 AC 00 82 05 00 04 00 0C 01
+10: 01 00 00 00 00 00 00 00 01 04 04 07 00 D4 FF 00
+20: 00 00 00 00 00 00 00 00 14 00 00 00 2C 01 00 00
+30: 00 00 64 64 00 01 00 00 00 00 00 00 00 00 00 00
+geri okuma [8..64]: fark: [10] 04 -> 05
+debounce değişimi doğrulandı
+özgün değer geri yazılıyor, paket:
+00: 53 00 00 00 00 00 00 AC 00 82 04 00 04 00 0C 01
+10: 01 00 00 00 00 00 00 00 01 04 04 07 00 D4 FF 00
+20: 00 00 00 00 00 00 00 00 14 00 00 00 2C 01 00 00
+30: 00 00 64 64 00 01 00 00 00 00 00 00 00 00 00 00
+geri okuma [8..64]: aynı
+özgün değer geri yüklendi (doğrulandı)
+(b) doğrulandı, özgün debounce geri yüklendi
+(c) 84 değişikliksiz geri yazma (yuva 0), paket:
+00: 54 00 01 08 00 00 00 A2 90 01 20 03 B0 04 40 06
+10: 60 09 80 0C 00 00 00 00 90 01 20 03 B0 04 40 06
+20: 60 09 80 0C 00 00 00 00 FF 3B 30 00 D4 FF 34 C7
+30: 59 FF CC 00 AF 52 DE FF 95 00 FF 2D 55 FF FF FF
+geri okuma [8..64]: aynı
+(c) doğrulandı
+wired-check: tüm adımlar doğrulandı.
