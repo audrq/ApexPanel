@@ -573,14 +573,8 @@ impl Hub {
                 wear_ok,
             } => {
                 let r = self.screen_ready().and_then(|()| {
-                    self.screen.send_gif(
-                        &self.cfg.screen,
-                        &path,
-                        fit,
-                        force_same,
-                        wear_ok,
-                        Now::read(),
-                    )
+                    self.screen
+                        .send_gif(&path, fit, force_same, wear_ok, Now::read())
                 });
                 self.dispatch(r)
             }

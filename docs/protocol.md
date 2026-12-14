@@ -121,7 +121,7 @@ Kaynak: orijinal sürücünün JS'i (`setTFTLCDDataRGBImg`, `getTFTLCDDataRGBImg
 | Sabit resim | kare sayısı 1, `[1]` = katman 0..4 |
 | GIF | kare sayısı n (<=194), `[1]` = kare sırası; 165 yalnızca ilk kareden önce; dikdörtgen tüm karelerin birleşimi |
 | Depolama | **flash** (kare sınırı 4096'lık kesimlerle hesaplanıyor; 172 `FLASHCHIPERASSE` ~55 sn'de ekranı siliyor). RAM'e anlık yazma yolu bulunamadı |
-| 172 ekranı temizle | Orijinalin `dangle` sınıfının `setFlashChipErase` işlevi (bu stand `dangle_3950b`, tür `dangle`); cihazda henüz doğrulanmadı. 64 bayt: `[0]`=172, `[7]` BIT7, kalanı 0; alıcının kendisine (röle yok). ~150 ms sonra cevap, başarı `[0..5]` = 172, 170, 170, 85, 85; orijinal ayrıca `05 2C 00 00` giriş raporunu "silme bitti" sayıyor. TÜM resim ve GIF'ler silinir, ~55 sn sürer, geri alınamaz. İlk deneme 44 ile yapıldı (fare ailesinin sınıfı): cevap gelmedi, tamponda eski F7 cevabı okundu |
+| 172 ekranı temizle | Orijinalin `dangle` sınıfının `setFlashChipErase` işlevi (bu stand `dangle_3950b`, tür `dangle`); **cihazda doğrulandı (2026-12-14: cevap `AC AA AA 55 55`)**. 64 bayt: `[0]`=172, `[7]` BIT7, kalanı 0; alıcının kendisine (röle yok). ~150 ms sonra cevap, başarı `[0..5]` = 172, 170, 170, 85, 85; orijinal ayrıca `05 2C 00 00` giriş raporunu "silme bitti" sayıyor. TÜM resim ve GIF'ler silinir, ~55 sn sürer, geri alınamaz. İlk deneme 44 ile yapıldı (fare ailesinin sınıfı): cevap gelmedi, tamponda eski F7 cevabı okundu |
 | Geri okuma | yok (165 yalnızca hazır bayrağı döndürür) |
 | Katman seçimi | gösterilen katmanı seçen bir komut bulunamadı |
 

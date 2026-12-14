@@ -397,7 +397,6 @@ impl ScreenCtl {
 
     pub fn send_gif(
         &mut self,
-        cfg: &ScreenCfg,
         path: &str,
         fit: Fit,
         force_same: bool,
@@ -405,9 +404,6 @@ impl ScreenCtl {
         now: Now,
     ) -> Result<Outcome, String> {
         self.check_idle()?;
-        if !cfg.gif_enabled {
-            return Err("GIF gönderimi kapalı (deneysel)".into());
-        }
         let meta = std::fs::metadata(path).map_err(|e| format!("GIF okunamadı: {e}"))?;
         if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
             return Err("GIF dosyası en fazla 20 MB olabilir".into());
@@ -673,15 +669,12 @@ mod tests {
         let path = t.0.join("a.gif");
         std::fs::write(&path, "GIF89a").unwrap();
         let path = path.to_string_lossy().into_owned();
-        let cfg = ScreenCfg {
-            gif_enabled: true,
-            ..cfg(WidgetKind::Dpi)
-        };
+        let cfg = cfg(WidgetKind::Dpi);
         let mut c = ScreenCtl::new(t.0.clone(), now(0));
         assert_eq!(send(&mut c, &cfg, false, 0), Ok(true));
         c.finish(Ok(()), None);
         assert!(c
-            .send_gif(&cfg, &path, Fit::Contain, false, false, now(20))
+            .send_gif(&path, Fit::Contain, false, false, now(20))
             .is_ok());
         c.finish(Ok(()), None);
         assert_eq!(send(&mut c, &cfg, false, 40), Ok(true));
@@ -730,19 +723,14 @@ mod tests {
     }
 
     #[test]
-    fn gif_is_off_by_default() {
+    fn gif_is_accepted_with_default_config() {
         let t = Tmp::new("gif");
         let path = t.0.join("a.gif");
         std::fs::write(&path, "GIF89a").unwrap();
         let path = path.to_string_lossy().into_owned();
-        let mut cfg = ScreenCfg::default();
         let mut c = ScreenCtl::new(t.0.clone(), now(0));
-        assert!(c
-            .send_gif(&cfg, &path, Fit::Contain, true, true, now(0))
-            .is_err());
-        cfg.gif_enabled = true;
         assert!(matches!(
-            c.send_gif(&cfg, &path, Fit::Contain, false, false, now(0)),
+            c.send_gif(&path, Fit::Contain, false, false, now(0)),
             Ok(Outcome::Upload(ScreenJob::Gif { .. }, _))
         ));
     }

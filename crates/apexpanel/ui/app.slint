@@ -154,7 +154,7 @@ export component AppWindow inherits Window {
             if root.current-page == 0: MousePage { }
             if root.current-page == 1: KeysPage { }
             if root.current-page == 2: ProfilesPage { }
-            if root.current-page == 3: ScreenPage { }
+            if root.current-page == 3: ScreenPage { connected: root.connected; }
             if root.current-page == 4: BatteryPage { }
             if root.current-page == 5: AboutPage { }
         }

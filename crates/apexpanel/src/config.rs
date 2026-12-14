@@ -44,8 +44,6 @@ pub struct ScreenCfg {
     pub auto_min_minutes: u32,
     /// Standın saatini kendiliğinden eşitle.
     pub clock_sync: bool,
-    /// Deneysel GIF gönderimi.
-    pub gif_enabled: bool,
 }
 
 impl Default for ScreenCfg {
@@ -56,7 +54,6 @@ impl Default for ScreenCfg {
             auto_layer: 0,
             auto_min_minutes: MIN_AUTO_MINUTES,
             clock_sync: true,
-            gif_enabled: false,
         }
     }
 }
@@ -428,7 +425,10 @@ mod tests {
         assert_eq!(cfg.screen, ScreenCfg::default());
         assert_eq!(cfg.screen.auto_design, None);
         assert_eq!(cfg.screen.auto_min_minutes, 30);
-        assert!(cfg.screen.clock_sync && !cfg.screen.gif_enabled);
+        assert!(cfg.screen.clock_sync);
+        // Eski sürümün kaldırılan anahtarı yok sayılır.
+        let old: Config = toml::from_str("[screen]\ngif-enabled = false\n").unwrap();
+        assert_eq!(old.screen, ScreenCfg::default());
     }
 
     #[test]

@@ -56,14 +56,16 @@ export component Button {
     // Çerçevesiz, vurgu renkli bağlantı düğmesi.
     in property <bool> flat: false;
     in property <bool> enabled: true;
+    // Sayfanın ana eylemi: daha yüksek.
+    in property <bool> large: false;
     callback clicked();
 
     property <color> ink: !root.enabled ? Theme.muted.with-alpha(0.6)
         : root.primary ? Theme.on-accent
         : root.flat ? Theme.accent : Theme.fg;
 
-    min-height: 32px;
-    max-height: 32px;
+    min-height: root.large ? 40px : 32px;
+    max-height: root.large ? 40px : 32px;
     horizontal-stretch: 0;
     forward-focus: fs;
 

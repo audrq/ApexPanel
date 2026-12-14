@@ -4,7 +4,7 @@
 use super::model::{Drag, EditState};
 use super::{filedlg, AppWindow, ScreenState, ScreenThumb, Shell};
 use crate::ipc::{PipeRequest, ScreenStatus, StatusData};
-use apex_screen::{Fit, Renderer, Values, WidgetKind};
+use apex_screen::{Background, Design, Fit, Renderer, Values, WidgetKind};
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{
     ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, SharedString,
@@ -27,8 +27,8 @@ const KINDS: [(WidgetKind, &str); 7] = [
     (WidgetKind::Image, "Resim"),
 ];
 const FITS: [Fit; 3] = [Fit::Contain, Fit::Cover, Fit::Stretch];
-/// Bir GIF karesinin yaklaşık yükleme süresi.
-const SECONDS_PER_FRAME: f32 = 2.5;
+/// Elle gönderimde sabit resmin katmanı (standda tek resim ekranı var).
+const LAYER: u8 = 0;
 
 /// Sayfanın config'e girmeyen durumu.
 #[derive(Default)]
@@ -40,6 +40,8 @@ pub struct View {
     /// Onay bekleyen gönderim.
     confirm: RefCell<Option<PipeRequest>>,
     gif: RefCell<Option<String>>,
+    /// Seçilen resmin asıl adı (config'teki yol kopyaya döner).
+    picture_name: RefCell<Option<String>>,
     /// Gönderme isteği cevap bekliyor; bu sırada gelen ilerleme eskidir.
     sending: Cell<bool>,
     busy: Cell<bool>,
@@ -197,19 +199,20 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     let s = sh.clone();
     g.on_send(move || {
         let design = s.state.borrow().design().map(|d| d.name.clone());
-        let (Some(design), Some(w)) = (design, s.win.upgrade()) else {
-            return;
+        if let Some(design) = design {
+            send_design(&s, design);
+        }
+    });
+    let s = sh.clone();
+    g.on_send_picture(move || {
+        let design = {
+            let st = s.state.borrow();
+            st.picture_index()
+                .map(|i| st.cfg.screen.designs[i].name.clone())
         };
-        let layer = w.global::<ScreenState>().get_layer().clamp(0, 4) as u8;
-        submit(
-            &s,
-            PipeRequest::ScreenSend {
-                design,
-                layer,
-                force_same: false,
-                wear_ok: false,
-            },
-        );
+        if let Some(design) = design {
+            send_design(&s, design);
+        }
     });
     let s = sh.clone();
     g.on_send_confirmed(move || {
@@ -238,7 +241,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         if on && !was_on {
             s.info(
                 "Uyarı: otomatik güncelleme ekranın kalıcı belleğine kendiliğinden yazar ve \
-                 ömrünü kısaltır (günde en çok 24 kez). \"Kaydet ve uygula\" ile etkinleşir.",
+                 ömrünü kısaltır (günde en çok 24 kez). \"Kaydet\" ile etkinleşir.",
                 true,
             );
         }
@@ -256,8 +259,6 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
 
     let s = sh.clone();
-    g.on_gif_toggled(move |on| edit(&s, |st| st.edit_screen(|c| c.gif_enabled = on)));
-    let s = sh.clone();
     g.on_media_pick(move || {
         if let Some(path) = filedlg::pick_media(filedlg::active_window()) {
             choose_media(&s, path);
@@ -265,16 +266,28 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
     let s = sh.clone();
     g.on_erase(move || submit(&s, PipeRequest::ScreenErase));
-    // Sığdırma kare sayısını değiştirmez (gönderirken okunur); yalnızca eski onay düşer.
+    // GIF'te sığdırma gönderirken okunur; resimde tasarıma yazılır.
     let s = sh.clone();
-    g.on_gif_fit_selected(move |_| cancel_confirm(&s));
+    g.on_picture_fit_selected(move |choice| {
+        cancel_confirm(&s);
+        let Some(w) = s.win.upgrade() else {
+            return;
+        };
+        if !w.global::<ScreenState>().get_show_gif() {
+            edit(&s, |st| {
+                if let Some(i) = st.picture_index() {
+                    st.edit_screen(|c| c.designs[i].background.fit = fit_of(choice));
+                }
+            });
+        }
+    });
     let s = sh.clone();
     g.on_gif_send(move || {
         let path = s.screen.gif.borrow().clone();
         let (Some(path), Some(w)) = (path, s.win.upgrade()) else {
             return;
         };
-        let fit = FITS[w.global::<ScreenState>().get_gif_fit().clamp(0, 2) as usize];
+        let fit = fit_of(w.global::<ScreenState>().get_picture_fit());
         submit(
             &s,
             PipeRequest::ScreenSendGif {
@@ -361,7 +374,16 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
     g.set_auto_layer(cfg.auto_layer.into());
     g.set_auto_minutes(cfg.auto_min_minutes as i32);
     g.set_clock_sync(cfg.clock_sync);
-    g.set_gif_enabled(cfg.gif_enabled);
+    let picture = st.picture_index().map(|i| &cfg.designs[i].background);
+    let image = picture.and_then(|bg| bg.image.as_deref());
+    g.set_has_picture(image.is_some());
+    let name = image.map(|p| picture_label(sh.screen.picture_name.borrow().as_deref(), p));
+    g.set_picture_name(name.unwrap_or_default().into());
+    if let Some(bg) = picture.filter(|bg| bg.image.is_some()) {
+        if !g.get_show_gif() {
+            g.set_picture_fit(choice_of(bg.fit));
+        }
+    }
 
     draw_with(sh, win, st);
 }
@@ -434,17 +456,24 @@ fn draw_with(sh: &Shell, win: &AppWindow, st: &EditState) {
     let Some(renderer) = slot.as_mut() else {
         return;
     };
+    let values = sh.screen.live.borrow();
+    let picture = st
+        .picture_index()
+        .map(|i| &st.cfg.screen.designs[i])
+        .filter(|d| d.background.image.is_some());
+    let (picture, warning) =
+        picture.map_or_else(Default::default, |d| render(renderer, d, &values));
+    g.set_picture(picture);
+    g.set_picture_warning(warning.into());
     let Some(design) = st.design() else {
         g.set_canvas(Image::default());
         g.set_has_selection(false);
-        g.set_warning("Henüz görüntü seçilmedi.".into());
+        g.set_warning("Henüz tasarım yok. \"Yeni\" ile oluşturun.".into());
         return;
     };
-    let values = sh.screen.live.borrow();
-    let out = renderer.render(design, &values);
-    let buffer = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&out.rgb, 128, 128);
-    g.set_canvas(Image::from_rgb8(buffer));
-    g.set_warning(out.warnings.join("\n").into());
+    let (canvas, warning) = render(renderer, design, &values);
+    g.set_canvas(canvas);
+    g.set_warning(warning.into());
     g.set_has_selection(st.widget().is_some());
     if let Some((_, w)) = st.widget() {
         let (x, y, width, height) = renderer.bounds(w, &values);
@@ -453,6 +482,56 @@ fn draw_with(sh: &Shell, win: &AppWindow, st: &EditState) {
         g.set_sel_w(width.max(8).into());
         g.set_sel_h(height.into());
     }
+}
+
+/// Tasarımın görüntüsü ve çizim uyarıları.
+fn render(renderer: &mut Renderer, design: &Design, values: &Values) -> (Image, String) {
+    let out = renderer.render(design, values);
+    let buffer = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&out.rgb, 128, 128);
+    (Image::from_rgb8(buffer), out.warnings.join("\n"))
+}
+
+/// Resim görünümünün sığdırma seçimi: 0 "Ekranı doldur", 1 "Tamamı görünsün".
+fn fit_of(choice: i32) -> Fit {
+    if choice == 1 {
+        Fit::Contain
+    } else {
+        Fit::Cover
+    }
+}
+
+fn choice_of(fit: Fit) -> i32 {
+    i32::from(fit == Fit::Contain)
+}
+
+/// Seçilen resmin gösterilecek adı; kopyalanmış dosyanın özet adı gösterilmez.
+fn picture_label(chosen: Option<&str>, path: &str) -> String {
+    match chosen {
+        Some(name) => name.to_string(),
+        None => Some(file_name(path))
+            .filter(|n| !n.starts_with("img-"))
+            .unwrap_or_else(|| "Kayıtlı resim".into()),
+    }
+}
+
+/// Arka plana yeni resim: yakınlık ve konum sıfırlanır.
+fn set_image(bg: &mut Background, path: String) {
+    bg.image = Some(path);
+    bg.zoom = 100;
+    bg.offset_x = 0;
+    bg.offset_y = 0;
+}
+
+fn send_design(sh: &Rc<Shell>, design: String) {
+    submit(
+        sh,
+        PipeRequest::ScreenSend {
+            design,
+            layer: LAYER,
+            force_same: false,
+            wear_ok: false,
+        },
+    );
 }
 
 /// Seçili tasarımın parçacık alanları.
@@ -507,13 +586,9 @@ fn check_image(sh: &Shell, path: &str) -> bool {
 }
 
 fn set_background(sh: &Shell, path: String) {
+    sh.screen.picture_name.borrow_mut().take();
     edit(sh, |st| {
-        st.edit_design(|d| {
-            d.background.image = Some(path);
-            d.background.zoom = 100;
-            d.background.offset_x = 0;
-            d.background.offset_y = 0;
-        })
+        st.edit_design(|d| set_image(&mut d.background, path))
     });
 }
 
@@ -522,22 +597,26 @@ fn choose_gif(sh: &Shell, path: String) {
         return;
     };
     let g = win.global::<ScreenState>();
-    let fit = FITS[g.get_gif_fit().clamp(0, 2) as usize];
-    let (chosen, info) = match apex_screen::load_gif(Path::new(&path), fit) {
-        Ok(frames) => {
-            let seconds = (frames.len() as f32 * SECONDS_PER_FRAME).ceil() as u32;
-            let info = format!(
-                "{} · {} kare · tahmini yükleme ~{seconds} sn",
-                file_name(&path),
-                frames.len()
-            );
-            (Some(path), info)
+    let frames = match apex_screen::load_gif(Path::new(&path), fit_of(g.get_picture_fit())) {
+        Ok(frames) => frames.len(),
+        Err(e) => {
+            sh.info(e, true);
+            return;
         }
-        Err(e) => (None, e),
     };
-    g.set_gif_chosen(chosen.is_some());
-    g.set_gif_info(info.into());
-    *sh.screen.gif.borrow_mut() = chosen;
+    // Önizleme: ilk kare.
+    let preview = apex_screen::load_image(Path::new(&path)).map(|img| {
+        Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+        ))
+    });
+    g.set_gif_preview(preview.unwrap_or_default());
+    g.set_gif_info(format!("{} · {frames} kare", file_name(&path)).into());
+    g.set_gif_chosen(true);
+    g.set_show_gif(true);
+    *sh.screen.gif.borrow_mut() = Some(path);
 }
 
 /// Sade akış: GIF ise GIF gönderimine, resimse parçacıksız "Resim" tasarımının arka planına.
@@ -547,30 +626,28 @@ fn choose_media(sh: &Shell, path: String) {
     };
     let g = win.global::<ScreenState>();
     cancel_confirm(sh);
+    g.set_result("".into());
     let gif = Path::new(&path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
     if gif {
-        // Önizleme: ilk kare.
-        let preview = apex_screen::load_image(Path::new(&path)).map(|img| {
-            Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                img.as_raw(),
-                img.width(),
-                img.height(),
-            ))
-        });
         choose_gif(sh, path);
-        g.set_show_gif(g.get_gif_chosen());
-        g.set_gif_preview(preview.unwrap_or_default());
     } else if check_image(sh, &path) {
         g.set_show_gif(false);
-        edit(sh, EditState::picture_design);
-        set_background(sh, path);
+        let fit = fit_of(g.get_picture_fit());
+        *sh.screen.picture_name.borrow_mut() = Some(file_name(&path));
+        edit(sh, |st| {
+            st.picture_design();
+            st.edit_design(|d| {
+                set_image(&mut d.background, path);
+                d.background.fit = fit;
+            });
+        });
     }
 }
 
-/// Pencereye bırakılan dosya: GIF açıksa GIF bölümüne; yoksa seçili resim parçacığına ya da
-/// arka plana.
+/// Pencereye bırakılan dosya: Resim görünümünde ya da GIF ise sade akışa; Canlı panoda resim,
+/// seçili resim parçacığına ya da arka plana.
 fn drop_file(sh: &Shell, path: &Path) {
     let Some(win) = sh.win.upgrade() else {
         return;
@@ -585,10 +662,11 @@ fn drop_file(sh: &Shell, path: &Path) {
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     let path = path.to_string_lossy().into_owned();
-    if ext == "gif" && g.get_gif_enabled() {
-        choose_media(sh, path);
-    } else if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif") {
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif") {
         sh.info("Yalnızca png, jpg ve gif dosyaları kullanılabilir.", true);
+    } else if ext == "gif" || g.get_view() == 0 {
+        g.set_view(0);
+        choose_media(sh, path);
     } else if sh.state.borrow().design().is_none() {
         sh.info("Önce bir tasarım oluşturun.", true);
     } else if check_image(sh, &path) {
@@ -625,6 +703,14 @@ fn wear_ok(mut req: PipeRequest) -> PipeRequest {
     req
 }
 
+fn set_result(sh: &Shell, text: &str, error: bool) {
+    if let Some(w) = sh.win.upgrade() {
+        let g = w.global::<ScreenState>();
+        g.set_result_error(error);
+        g.set_result(text.into());
+    }
+}
+
 fn set_confirm(sh: &Shell, text: &str) {
     if let Some(w) = sh.win.upgrade() {
         w.global::<ScreenState>().set_confirm_text(text.into());
@@ -653,8 +739,10 @@ fn submit(sh: &Rc<Shell>, req: PipeRequest) {
     cancel_confirm(sh);
     set_busy(sh, true, 0);
     if let Some(w) = sh.win.upgrade() {
-        w.global::<ScreenState>()
-            .set_erasing(req == PipeRequest::ScreenErase);
+        let g = w.global::<ScreenState>();
+        g.set_erasing(req == PipeRequest::ScreenErase);
+        g.set_error("".into());
+        g.set_result("".into());
     }
     let unsaved = sh.state.borrow().screen_unsaved();
     if unsaved {
@@ -688,7 +776,7 @@ fn transmit(sh: &Rc<Shell>, req: PipeRequest) {
                 ),
                 None => {
                     set_busy(sh, false, 0);
-                    sh.info(format!("Gönderilemedi: {e}"), true);
+                    set_result(sh, &format!("Gönderilemedi: {e}"), true);
                 }
             },
             Ok(d) if d["unchanged"] == true => ask(
@@ -751,7 +839,7 @@ fn apply_status(sh: &Shell, st: ScreenStatus) {
         } else {
             "Yükleme tamamlandı."
         };
-        sh.info(done, false);
+        set_result(sh, done, false);
     }
     g.set_error(st.error.or(st.warning).unwrap_or_default().into());
 }
@@ -838,5 +926,20 @@ mod tests {
         assert_eq!(force_same(req(false, false)), req(true, false));
         assert_eq!(wear_ok(req(false, false)), req(false, true));
         assert_eq!(wear_ok(force_same(req(false, false))), req(true, true));
+    }
+
+    #[test]
+    fn fit_choice_maps_both_ways() {
+        assert_eq!(fit_of(0), Fit::Cover);
+        assert_eq!(fit_of(1), Fit::Contain);
+        assert_eq!(choice_of(Fit::Contain), 1);
+        assert_eq!(choice_of(Fit::Cover), 0);
+    }
+
+    #[test]
+    fn picture_label_hides_copy_names() {
+        assert_eq!(picture_label(Some("a.png"), "x/img-1.png"), "a.png");
+        assert_eq!(picture_label(None, "x/img-1.png"), "Kayıtlı resim");
+        assert_eq!(picture_label(None, "x/kedi.png"), "kedi.png");
     }
 }

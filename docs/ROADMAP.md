@@ -37,4 +37,6 @@ Her faz kendi sohbetinde yürür (`Faz N: <ad>`). Her fazın planı `docs/superp
 **v0.2.1 (2026-12-14):** Orijinal yazılım kapanınca açık kalan `iot_driver` süreci artık ayrı tanınıyor: pencere nedeni söylüyor, "Süreci kapat" düğmesi kapatıyor (kendiliğinden süreç sonlandırılmaz). Tepsiden Çıkış ayar penceresini de kapatıyor. "Kaydet ve uygula" kalktı; ayarlar 600 ms gecikmeyle kendiliğinden uygulanıyor, yalnız ekran ayarı için düğme kaldı (flash yıpranması). Ekran sayfası sadeleşti, "Ekranı temizle" eklendi (44, tüm içeriği siler; cihazda henüz doğrulanmadı: `apexprobe screen-erase --yaz`). Sürüm tek dosya: `ApexPanel-Kurulum.exe` (kurar; kaldırma Windows Uygulamalar listesinden).
 - Elle denenecekler: ekran silme, "Süreci kapat", tepsiden Çıkış, anında uygulama, kaldırma.
 
+**v0.2.2 (2026-12-14):** Ekran silme komutu 172'ye düzeltildi (stand `dangle` sınıfı) ve cihazda doğrulandı. Ekran sayfası adım adım düzene geçti: resim/GIF seç, önizle, gönder; canlı pano ayrı sekmede; katman seçimi gizli, GIF anahtarı kalktı.
+
 Faz 2'den 4'e kadar olan fazların ayrıntılı planları, Faz 1'de doğrulanan protokole göre yazılır.

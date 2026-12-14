@@ -22,6 +22,8 @@ const READY_TRIES: u32 = 3;
 const READY_INTERVAL: Duration = Duration::from_millis(100);
 /// 165'i gönderip cevabını okumadan önceki bekleme (orijinaldeki gibi).
 const PREPARE_DELAY: Duration = Duration::from_millis(100);
+/// 172 (silme) cevabını okumadan önceki bekleme.
+const ERASE_DELAY: Duration = Duration::from_millis(150);
 const CHUNK_GAP: Duration = Duration::from_millis(CHUNK_GAP_MS);
 const AFTER_UPLOAD: Duration = Duration::from_millis(500);
 /// İptal ve sürücü denetiminin paket aralığı (her karenin başında da yapılır).
@@ -63,7 +65,7 @@ impl ScreenLink for DongleScreen<'_> {
 
     fn erase(&self, p: &Packet) -> Result<[u8; 64], HidError> {
         self.transport
-            .erase_screen(p, SafetyMode::Write, PREPARE_DELAY)
+            .erase_screen(p, SafetyMode::Write, ERASE_DELAY)
     }
 
     fn driver_running(&self) -> bool {

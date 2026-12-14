@@ -365,15 +365,18 @@ impl EditState {
         });
     }
 
-    /// Sade akışın tasarımı: parçacıksız "Resim" (yoksa oluşturulur); arka planına resim konur.
-    pub fn picture_design(&mut self) {
-        let found = self
-            .cfg
+    /// Varsa sade akışın tasarımı (seçimi değiştirmez).
+    pub fn picture_index(&self) -> Option<usize> {
+        self.cfg
             .screen
             .designs
             .iter()
-            .position(|d| d.widgets.is_empty() && d.name.starts_with("Resim"));
-        match found {
+            .position(|d| d.widgets.is_empty() && d.name.starts_with("Resim"))
+    }
+
+    /// Sade akışın tasarımı: parçacıksız "Resim" (yoksa oluşturulur); arka planına resim konur.
+    pub fn picture_design(&mut self) {
+        match self.picture_index() {
             Some(i) => self.select_design(i),
             None => {
                 let name = if self.cfg.screen.design("Resim").is_none() {
