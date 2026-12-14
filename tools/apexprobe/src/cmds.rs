@@ -2286,7 +2286,7 @@ pub struct ScreenEraseArgs {
 fn cmd_screen_erase(a: &ScreenEraseArgs) -> Result<(), ProbeError> {
     let packet = erase_packet();
     if !a.flag.yaz {
-        println!("standdaki TÜM resim ve GIF'ler silinirdi: 1 paket (44)");
+        println!("standdaki TÜM resim ve GIF'ler silinirdi: 1 paket (172)");
         println!("paket:\n{}", hexdump(&packet.0));
         println!("--yaz yok: paket gönderilmedi");
         return Ok(());
@@ -2297,14 +2297,14 @@ fn cmd_screen_erase(a: &ScreenEraseArgs) -> Result<(), ProbeError> {
     let t = Transport::open(&info)?;
     // Sürücü arada açılmış olabilir; göndermeden hemen önce bir kez daha denetle.
     refuse_if_driver_running()?;
-    let resp = t.erase_screen(&packet, SafetyMode::Write, Duration::from_millis(100))?;
+    let resp = t.erase_screen(&packet, SafetyMode::Write, Duration::from_millis(150))?;
     println!("cevap:\n{}", hexdump(&resp));
     if erase_ok(&resp) {
         println!("BAŞARILI: silme yaklaşık 55 sn sürer; bu sürede standa dokunmayın");
         Ok(())
     } else {
         Err(ProbeError(
-            "BAŞARISIZ: beklenen cevap 2C AA AA 55 55".into(),
+            "BAŞARISIZ: beklenen cevap AC AA AA 55 55".into(),
         ))
     }
 }

@@ -166,7 +166,7 @@ impl Transport {
         self.exchange_locked(p, delay)
     }
 
-    /// Ekran belleğini silen 44 paketi (yalnızca `check_erase`ten geçen) ALICIYA gönderilir,
+    /// Ekran belleğini silen 172 paketi (yalnızca `check_erase`ten geçen) ALICIYA gönderilir,
     /// `delay` sonra cevap okunur. Çağıran taşıyıcının alıcı olduğunu bilmelidir.
     pub fn erase_screen(
         &self,

@@ -2,7 +2,7 @@
 //! kendisine gider (röle yok); hepsi BIT7 sağlamalıdır.
 
 use crate::checksum::{apply_checksum, ChecksumAlgo, ChecksumPos};
-use crate::cmd::{GETTFTLCDDATA, SETTFTLCDDATA, SET_FLASHCHIPERASSE, SET_OLEDCLOCK};
+use crate::cmd::{GETTFTLCDDATA, GET_FLASHCHIPERASSE, SETTFTLCDDATA, SET_OLEDCLOCK};
 use crate::packet::Packet;
 use std::fmt;
 
@@ -173,14 +173,18 @@ fn check_header(h: &FrameHeader) -> Result<(), ScreenError> {
     Ok(())
 }
 
-/// Ekran belleğini tümüyle siler (44); yükün tamamı sıfır. Yalnızca `safety::check_erase`ten geçer.
+/// Alıcının "ekranı temizle" komutu. Orijinalin `dangle` sınıfı 172 gönderir (172 öteki ailede
+/// GET_FLASHCHIPERASSE adını taşır; 44 bu standda cevap vermedi).
+const DONGLE_ERASE: u8 = GET_FLASHCHIPERASSE;
+
+/// Ekran belleğini tümüyle siler; yükün tamamı sıfır. Yalnızca `safety::check_erase`ten geçer.
 pub fn erase_packet() -> Packet {
-    finish(Packet::new(SET_FLASHCHIPERASSE))
+    finish(Packet::new(DONGLE_ERASE))
 }
 
-/// Silme cevabı başarılı mı: `44 170 170 85 85`.
+/// Silme cevabı başarılı mı: `172 170 170 85 85`.
 pub fn erase_ok(resp: &[u8; 64]) -> bool {
-    resp[..5] == [SET_FLASHCHIPERASSE, 170, 170, 85, 85]
+    resp[..5] == [DONGLE_ERASE, 170, 170, 85, 85]
 }
 
 fn finish(mut p: Packet) -> Packet {

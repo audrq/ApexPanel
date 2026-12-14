@@ -120,8 +120,8 @@ Kaynak: orijinal sürücünün JS'i (`setTFTLCDDataRGBImg`, `getTFTLCDDataRGBImg
 | 37 veri (BIT7) | `[1..4]` başlıktakiyle aynı, `[4..6]` paket sırası u16 LE, `[6]` geçerli bayt (<=56), `[8..64]` veri; 3 ms arayla (orijinalde 1 ms bekleme + ara servis gecikmesi), cevap okunmaz |
 | Sabit resim | kare sayısı 1, `[1]` = katman 0..4 |
 | GIF | kare sayısı n (<=194), `[1]` = kare sırası; 165 yalnızca ilk kareden önce; dikdörtgen tüm karelerin birleşimi |
-| Depolama | **flash** (kare sınırı 4096'lık kesimlerle hesaplanıyor; 44 `FLASHCHIPERASSE` ~55 sn'de ekranı siliyor). RAM'e anlık yazma yolu bulunamadı |
-| 44 ekranı temizle | JS'ten (orijinalin setFlashChipErase / 一键清屏), cihazda henüz doğrulanmadı. 64 bayt: `[0]`=44, `[7]` BIT7, kalanı 0; alıcının kendisine (röle yok). ~100 ms sonra cevap okunur, başarı `[0..5]` = 44, 170, 170, 85, 85. TÜM resim ve GIF'ler silinir (tek tek silme yok), ~55 sn sürer, geri alınamaz; bu sürede ApexPanel aygıtla konuşmaz |
+| Depolama | **flash** (kare sınırı 4096'lık kesimlerle hesaplanıyor; 172 `FLASHCHIPERASSE` ~55 sn'de ekranı siliyor). RAM'e anlık yazma yolu bulunamadı |
+| 172 ekranı temizle | Orijinalin `dangle` sınıfının `setFlashChipErase` işlevi (bu stand `dangle_3950b`, tür `dangle`); cihazda henüz doğrulanmadı. 64 bayt: `[0]`=172, `[7]` BIT7, kalanı 0; alıcının kendisine (röle yok). ~150 ms sonra cevap, başarı `[0..5]` = 172, 170, 170, 85, 85; orijinal ayrıca `05 2C 00 00` giriş raporunu "silme bitti" sayıyor. TÜM resim ve GIF'ler silinir, ~55 sn sürer, geri alınamaz. İlk deneme 44 ile yapıldı (fare ailesinin sınıfı): cevap gelmedi, tamponda eski F7 cevabı okundu |
 | Geri okuma | yok (165 yalnızca hazır bayrağı döndürür) |
 | Katman seçimi | gösterilen katmanı seçen bir komut bulunamadı |
 
@@ -143,7 +143,7 @@ Açık (elle denemede bakılacak): 165'in silmeyi ne zaman yaptığı, katmanlar
 | 5 | Ekran içeriği geri okunabilir mi | Hayır: 165 yalnızca hazır bayrağı döndürüyor (JS + kayıt) |
 
 ## Yasak komutlar (asla gönderilmez)
-Tek istisna 44: yalnızca yazma kipinde, birebir "ekranı temizle" paketi olarak ve yalnızca alıcıya (`safety::check_erase` + `Transport::erase_screen`; `check`/`check_packet` 44'ü reddetmeyi sürdürür). 172 yasak kalır.
+Tek istisna 172: yalnızca yazma kipinde, birebir "ekranı temizle" paketi olarak ve yalnızca alıcıya (`safety::check_erase` + `Transport::erase_screen`; `check`/`check_packet` 172'yi reddetmeyi sürdürür). 44 yasak kalır.
 0 SET_REV, 1 SET_WIRELESS_SYNC, 2 SET_RESERT, 44/172 FLASHCHIPERASSE, 48/176 OLED_BOOT, 49/177 OLED_BOOTSTART,
 başka ailelerden 64, 65, 67, 68, 127, 192, 193, 195, 196. Ek olarak 0xFE (uzunluk bildirimi) ve F6 gönderilmez.
 Alıcının kendi komut alanı (0xF0-0xFF) GET = SET | 0x80 kuralına uymaz (`FE 40`, `F6 05` ayar komutları). Güvenlik süzgeci bu aralıkta yalnızca F1, F7, FC, FD'ye izin verir; aralıktaki öteki her değer yasaktır (`safety::DONGLE_RANGE_ALLOWED`).

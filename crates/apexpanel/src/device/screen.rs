@@ -1,5 +1,5 @@
 //! Stand ekranına yükleme ve saat eşitleme. Ekran paketleri alıcının KENDİSİNE gider (röle yok);
-//! kablolu farede ekran yoktur. 37 ve 165 yalnızca `upload`dan, 40 yalnızca `set_clock`tan, 44 yalnızca `erase`den
+//! kablolu farede ekran yoktur. 37 ve 165 yalnızca `upload`dan, 40 yalnızca `set_clock`tan, 172 yalnızca `erase`den
 //! çıkar.
 //!
 //! İşçi alıcıya bağlıyken: `DongleScreen::new(link)` ile ekranı alır. `upload` uzun sürer
@@ -286,7 +286,7 @@ mod tests {
             self.sent.borrow_mut().push(*p);
             let mut r = [0u8; 64];
             if self.erase_ok {
-                r[..5].copy_from_slice(&[44, 170, 170, 85, 85]);
+                r[..5].copy_from_slice(&[172, 170, 170, 85, 85]);
             }
             Ok(r)
         }
@@ -487,10 +487,10 @@ mod tests {
         assert!(matches!(erase(&link), Err(UploadError::Invalid(_))));
         link.erase_ok = true;
         assert_eq!(erase(&link), Ok(()));
-        assert_eq!(link.count(44), 2);
+        assert_eq!(link.count(172), 2);
         link.driver_after.set(Some(0));
         assert_eq!(erase(&link), Err(UploadError::DriverRunning));
-        assert_eq!(link.count(44), 2);
+        assert_eq!(link.count(172), 2);
     }
 
     #[test]
