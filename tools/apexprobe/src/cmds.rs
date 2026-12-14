@@ -209,6 +209,8 @@ pub enum Command {
     WiredCheck(WiredCheckArgs),
     /// Stand ekranına (128×128) sınama deseni yükle; `--yaz` gerekir
     ScreenTest(ScreenTestArgs),
+    /// En küçük güvenli paket aralığını ikiye bölerek bulur (her denemede sorar); `--yaz` gerekir
+    ScreenTune(ScreenTuneArgs),
     /// Standın saatini yerel saatle eşitle; `--yaz` gerekir
     Clock(ClockArgs),
 }
@@ -345,6 +347,7 @@ pub fn run() -> Result<(), ProbeError> {
         Command::SetProfile(a) => cmd_set_profile(&a),
         Command::WiredCheck(a) => cmd_wired_check(&a),
         Command::ScreenTest(a) => cmd_screen_test(&a),
+        Command::ScreenTune(a) => cmd_screen_tune(&a),
         Command::Clock(a) => cmd_clock(&a),
     }
 }
@@ -2066,12 +2069,30 @@ fn cmd_screen_test(a: &ScreenTestArgs) -> Result<(), ProbeError> {
     require_dongle(DeviceArg::Dongle)?;
     let info = pick_device(DeviceArg::Dongle)?;
     let t = Transport::open(&info)?;
+    send_screen(&t, &prepare, &packets, a.bekle, a.oku)?;
+    println!(
+        "katman {} sınama deseni gönderildi ({} veri paketi, paket arası {} ms)",
+        a.katman,
+        packets.len(),
+        a.bekle
+    );
+    Ok(())
+}
+
+/// 165 hazırlığı ve 37 paketlerini gönderir; veri paketlerinin süresini döner.
+fn send_screen(
+    t: &Transport,
+    prepare: &Packet,
+    packets: &[Packet],
+    bekle: u64,
+    oku: bool,
+) -> Result<Duration, ProbeError> {
     // 165: en çok 3 kez; hazır değilse 100 ms arayla yeniden dene, hiçbiri hazır değilse
     // veri göndermeden vazgeç.
     let mut ready = false;
     for attempt in 1..=3u32 {
         refuse_if_driver_running()?;
-        let resp = t.exchange(&prepare, SafetyMode::Write, Duration::from_millis(100))?;
+        let resp = t.exchange(prepare, SafetyMode::Write, Duration::from_millis(100))?;
         if prepare_ready(&resp) {
             ready = true;
             break;
@@ -2094,8 +2115,8 @@ fn cmd_screen_test(a: &ScreenTestArgs) -> Result<(), ProbeError> {
         if i % 64 == 0 {
             refuse_if_driver_running()?;
         }
-        sleep(Duration::from_millis(a.bekle));
-        if a.oku {
+        sleep(Duration::from_millis(bekle));
+        if oku {
             let r = t.exchange(p, SafetyMode::Write, Duration::ZERO)?;
             let mut bas = [0u8; 8];
             bas.copy_from_slice(&r[..8]);
@@ -2117,12 +2138,102 @@ fn cmd_screen_test(a: &ScreenTestArgs) -> Result<(), ProbeError> {
         println!("... toplam {} farklı cevap", cevaplar.len());
     }
     sleep(Duration::from_millis(500));
-    println!(
-        "katman {} sınama deseni gönderildi ({} veri paketi, paket arası {} ms)",
-        a.katman,
-        packets.len(),
-        a.bekle
-    );
+    Ok(sure)
+}
+
+#[derive(Debug, Args)]
+pub struct ScreenTuneArgs {
+    /// Ekran katmanı (1..=5)
+    #[arg(long = "katman", default_value_t = 5, value_parser = parse_katman)]
+    pub katman: u8,
+    #[command(flatten)]
+    pub flag: WriteFlag,
+}
+
+/// 1 ms'de görüntü bozuk, 10 ms'de düzgün (cihazda görüldü): arama bu aralıkta.
+const TUNE_BAD_MS: u64 = 1;
+const TUNE_GOOD_MS: u64 = CHUNK_GAP_MS;
+
+/// İkiye bölme: bilinen bozuk ve bilinen düzgün arasındaki sıradaki deneme.
+fn next_gap(bozuk: u64, duzgun: u64) -> Option<u64> {
+    (duzgun > bozuk + 1).then_some((bozuk + duzgun) / 2)
+}
+
+/// Sınama deseni + ortada deneme sayısı kadar beyaz kare: eski görüntü yeni sanılmasın.
+fn build_tune_pattern(deneme: usize) -> Vec<u8> {
+    let mut rgb = build_test_pattern();
+    for i in 0..deneme.min(8) {
+        let x = 16 + i * 12;
+        fill_rect(&mut rgb, x, 60, x + 8, 68, [255, 255, 255]);
+    }
+    rgb
+}
+
+fn ask_good(soru: &str) -> Result<bool, ProbeError> {
+    loop {
+        println!("{soru}");
+        let mut satir = String::new();
+        if std::io::stdin().read_line(&mut satir)? == 0 {
+            return Err(ProbeError("girdi kapandı; ayar yarıda kaldı".into()));
+        }
+        match satir.trim().to_lowercase().as_str() {
+            "e" => return Ok(true),
+            "h" => return Ok(false),
+            _ => println!("yalnızca e (düzgün) ya da h (dağınık) yazın"),
+        }
+    }
+}
+
+fn cmd_screen_tune(a: &ScreenTuneArgs) -> Result<(), ProbeError> {
+    if !a.flag.yaz {
+        println!(
+            "en çok 4 sınama deseni gönderilir (katman {}), her birinden sonra sorulur",
+            a.katman
+        );
+        println!("--yaz yok: paket gönderilmedi");
+        return Ok(());
+    }
+    refuse_if_driver_running()?;
+    require_dongle(DeviceArg::Dongle)?;
+    let info = pick_device(DeviceArg::Dongle)?;
+    let t = Transport::open(&info)?;
+    let kayit = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/screen-tune.txt");
+    let mut satirlar = String::new();
+    let (mut bozuk, mut duzgun) = (TUNE_BAD_MS, TUNE_GOOD_MS);
+    let mut deneme = 0;
+    while let Some(bekle) = next_gap(bozuk, duzgun) {
+        deneme += 1;
+        let rgb = build_tune_pattern(deneme);
+        let rect = content_rect(&rgb);
+        let header = FrameHeader {
+            index: a.katman - 1,
+            count: 1,
+            delay_ms: 0,
+            rect,
+        };
+        let prepare = prepare_packet(&header).map_err(err_text)?;
+        let packets = data_packets(&header, &encode_pixels(&rgb, rect)).map_err(err_text)?;
+        println!("\nDeneme {deneme}: paket arası {bekle} ms gönderiliyor...");
+        let sure = send_screen(&t, &prepare, &packets, bekle, false)?;
+        let iyi = ask_good(&format!(
+            "Ekranda ortada {deneme} beyaz kare ve düzgün desen var mı? e = düzgün, h = dağınık (sonra Enter)"
+        ))?;
+        let _ = writeln!(
+            satirlar,
+            "bekle={bekle}ms sure={:.2}sn sonuc={}",
+            sure.as_secs_f64(),
+            if iyi { "duzgun" } else { "daginik" }
+        );
+        std::fs::write(&kayit, &satirlar)?;
+        if iyi {
+            duzgun = bekle;
+        } else {
+            bozuk = bekle;
+        }
+    }
+    let _ = writeln!(satirlar, "en_kucuk_duzgun={duzgun}ms");
+    std::fs::write(&kayit, &satirlar)?;
+    println!("\nBitti: en küçük düzgün bekleme {duzgun} ms. Sonuç dosyaya yazıldı.");
     Ok(())
 }
 
@@ -3240,6 +3351,29 @@ mod tests {
             panic!()
         };
         assert!(a.flag.yaz);
+    }
+
+    #[test]
+    fn tune_bisects_between_bad_and_good() {
+        assert_eq!(next_gap(1, 10), Some(5));
+        assert_eq!(next_gap(1, 5), Some(3));
+        assert_eq!(next_gap(5, 10), Some(7));
+        assert_eq!(next_gap(4, 5), None);
+        // Her cevap dizisi en çok 4 denemede biter.
+        for limit in 2..=10u64 {
+            let (mut lo, mut hi, mut n) = (1, 10, 0);
+            while let Some(m) = next_gap(lo, hi) {
+                n += 1;
+                if m >= limit {
+                    hi = m;
+                } else {
+                    lo = m;
+                }
+            }
+            assert_eq!(hi, limit);
+            assert!(n <= 4, "{limit}: {n}");
+        }
+        assert_ne!(build_tune_pattern(1), build_tune_pattern(2));
     }
 
     #[test]
