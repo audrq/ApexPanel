@@ -17,6 +17,10 @@ use apex_proto::keys::{
     build_get_keymatrix, build_set_key, code_to_hex, matrix_entries, matrix_plausible,
     parse_code_hex, KeyAction, LEFT_CLICK, MATRIX_LEN, USER_KEYS,
 };
+use apex_proto::screen::{
+    clock_packet, content_rect, data_packets, encode_pixels, prepare_packet, prepare_ready,
+    ClockTime, FrameHeader, Rect, SCREEN_H, SCREEN_W,
+};
 use apex_proto::{
     apply_checksum, check, decode_dongle_status, decode_dpi, decode_input_report, decode_options0,
     decode_relay_status, is_invalid_response, rate_code, set_options0, set_options1, set_profile,
@@ -203,6 +207,10 @@ pub enum Command {
     SetProfile(SetProfileArgs),
     /// Kablolu fareyi (PID 0x4026) doğrudan okur; `--yaz` ile yazma yolunu üç adımda doğrular
     WiredCheck(WiredCheckArgs),
+    /// Stand ekranına (128×128) sınama deseni yükle; `--yaz` gerekir
+    ScreenTest(ScreenTestArgs),
+    /// Standın saatini yerel saatle eşitle; `--yaz` gerekir
+    Clock(ClockArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -336,6 +344,8 @@ pub fn run() -> Result<(), ProbeError> {
         Command::GetProfile => cmd_get_profile(),
         Command::SetProfile(a) => cmd_set_profile(&a),
         Command::WiredCheck(a) => cmd_wired_check(&a),
+        Command::ScreenTest(a) => cmd_screen_test(&a),
+        Command::Clock(a) => cmd_clock(&a),
     }
 }
 
@@ -1935,6 +1945,219 @@ fn cmd_wired_check(a: &WiredCheckArgs) -> Result<(), ProbeError> {
     wired_check(&t, a.flag.yaz, WRITE_SETTLE, &mut |s| println!("{s}"))
 }
 
+// ---------------------------------------------------------------------------------------------
+// Stand ekranı: `screen-test` ve `clock`. Paketler alıcının KENDİSİNE gider (röle yok); kablolu
+// farede ekran yoktur, bu yüzden aygıt her zaman alıcıdır. `--yaz` olmadan yalnızca kurulacak
+// paketler basılır; aygıt hiç açılmaz.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Args)]
+pub struct ScreenTestArgs {
+    /// Ekran katmanı (1..=5)
+    #[arg(long = "katman", default_value_t = 5, value_parser = parse_katman)]
+    pub katman: u8,
+    #[command(flatten)]
+    pub flag: WriteFlag,
+}
+
+#[derive(Debug, Args)]
+pub struct ClockArgs {
+    #[command(flatten)]
+    pub flag: WriteFlag,
+}
+
+fn parse_katman(s: &str) -> Result<u8, String> {
+    let n = parse_u8(s)?;
+    if (1..=5).contains(&n) {
+        Ok(n)
+    } else {
+        Err(format!("katman 1..=5 olmalı: {n}"))
+    }
+}
+
+/// Orijinal sürücü çalışıyorsa hiçbir şey göndermeden reddeder (Türkçe ileti).
+fn refuse_if_driver_running() -> Result<(), ProbeError> {
+    if apex_hid::guard::original_driver_running() {
+        return Err(ProbeError(
+            "orijinal AJAZZ sürücüsü çalışıyor; önce kapatın (paket gönderilmedi)".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn fill_rect(rgb: &mut [u8], left: usize, top: usize, right: usize, bottom: usize, color: [u8; 3]) {
+    let w = usize::from(SCREEN_W);
+    for y in top..bottom {
+        for x in left..right {
+            let i = (y * w + x) * 3;
+            rgb[i..i + 3].copy_from_slice(&color);
+        }
+    }
+}
+
+/// 128×128 RGB888 sınama deseni: koyu mavi arka plan; 16×16 köşe blokları (sol üst kırmızı,
+/// sağ üst yeşil, sol alt mavi, sağ alt beyaz) ve üst blokların hemen altında 4 px'lik
+/// sarı yatay çubuk.
+pub fn build_test_pattern() -> Vec<u8> {
+    const DARK_BLUE: [u8; 3] = [0, 0, 128];
+    const RED: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 255, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const WHITE: [u8; 3] = [255, 255, 255];
+    const YELLOW: [u8; 3] = [255, 255, 0];
+    const BLOCK: usize = 16;
+    let (w, h) = (usize::from(SCREEN_W), usize::from(SCREEN_H));
+    let mut rgb = vec![0u8; w * h * 3];
+    fill_rect(&mut rgb, 0, 0, w, h, DARK_BLUE);
+    // Köşe blokları.
+    fill_rect(&mut rgb, 0, 0, BLOCK, BLOCK, RED);
+    fill_rect(&mut rgb, w - BLOCK, 0, w, BLOCK, GREEN);
+    fill_rect(&mut rgb, 0, h - BLOCK, BLOCK, h, BLUE);
+    fill_rect(&mut rgb, w - BLOCK, h - BLOCK, w, h, WHITE);
+    // Üst blokların hemen altındaki 4 px sarı çubuk (`y` 16..20, tam genişlik).
+    fill_rect(&mut rgb, 0, BLOCK, w, BLOCK + 4, YELLOW);
+    rgb
+}
+
+/// Sınama deseni için (hazırlık paketi 165, veri paketleri 37) kurar; katman 1'den 5'e
+/// `FrameHeader.index = katman - 1`, `count = 1`, `delay_ms = 0`.
+pub fn build_screen_test(katman: u8) -> Result<(Packet, Vec<Packet>), ProbeError> {
+    if !(1..=5).contains(&katman) {
+        return Err(ProbeError(format!("katman 1..=5 olmalı: {katman}")));
+    }
+    let rgb = build_test_pattern();
+    let rect: Rect = content_rect(&rgb);
+    let header = FrameHeader {
+        index: katman - 1,
+        count: 1,
+        delay_ms: 0,
+        rect,
+    };
+    let prepare = prepare_packet(&header).map_err(err_text)?;
+    let data = encode_pixels(&rgb, rect);
+    let packets = data_packets(&header, &data).map_err(err_text)?;
+    Ok((prepare, packets))
+}
+
+fn cmd_screen_test(a: &ScreenTestArgs) -> Result<(), ProbeError> {
+    let (prepare, packets) = build_screen_test(a.katman)?;
+    if !a.flag.yaz {
+        println!(
+            "katman {}: {} veri paketi + 1 hazırlık paketi (toplam {} paket) gönderilirdi",
+            a.katman,
+            packets.len(),
+            packets.len() + 1
+        );
+        println!("ilk paket (hazırlık, 165):\n{}", hexdump(&prepare.0));
+        if let Some(first) = packets.first() {
+            println!("ilk veri paketi (37):\n{}", hexdump(&first.0));
+        }
+        println!("--yaz yok: paket gönderilmedi");
+        return Ok(());
+    }
+    // Önce sürücü denetimi: sürücü açıksa aygıt hiç açılmaz, hiçbir paket gitmez.
+    refuse_if_driver_running()?;
+    require_dongle(DeviceArg::Dongle)?;
+    let info = pick_device(DeviceArg::Dongle)?;
+    let t = Transport::open(&info)?;
+    // 165: en çok 10 kez; hazır değilse 100 ms arayla yeniden dene, hiçbiri hazır değilse
+    // veri göndermeden vazgeç.
+    let mut ready = false;
+    for attempt in 1..=10u32 {
+        refuse_if_driver_running()?;
+        let resp = t.exchange(&prepare, SafetyMode::Write, Duration::from_millis(100))?;
+        if prepare_ready(&resp) {
+            ready = true;
+            break;
+        }
+        if attempt < 10 {
+            sleep(Duration::from_millis(100));
+        }
+    }
+    if !ready {
+        return Err(ProbeError(
+            "stand ekranı 10 hazırlık denemesinde hazır olmadı; veri paketi gönderilmedi".into(),
+        ));
+    }
+    sleep(Duration::from_millis(100));
+    // 37: paketler 1 ms arayla; orijinal sürücü her 64 pakette yeniden denetlenir.
+    for (i, p) in packets.iter().enumerate() {
+        if i % 64 == 0 {
+            refuse_if_driver_running()?;
+        }
+        sleep(Duration::from_millis(1));
+        t.send_only(p, SafetyMode::Write)?;
+    }
+    sleep(Duration::from_millis(500));
+    println!(
+        "katman {} sınama deseni gönderildi ({} veri paketi)",
+        a.katman,
+        packets.len()
+    );
+    Ok(())
+}
+
+/// Yerel saat (`ClockTime`): Windows'ta `GetLocalTime`, öteki sistemlerde `chrono::Local`.
+#[cfg(windows)]
+fn local_clock_time() -> ClockTime {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: SYSTEMTIME düz veri; sıfır geçerli başlangıçtır ve GetLocalTime onu doldurur.
+    let t: SYSTEMTIME = unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    };
+    let u8_of = |v: u16| u8::try_from(v).unwrap_or_default();
+    ClockTime {
+        year: t.wYear,
+        month: u8_of(t.wMonth),
+        day: u8_of(t.wDay),
+        hour: u8_of(t.wHour),
+        minute: u8_of(t.wMinute),
+        second: u8_of(t.wSecond),
+    }
+}
+
+/// Yerel saat (`ClockTime`): Windows dışı yedek; `chrono::Local` zaten bağımlılıkta var.
+#[cfg(not(windows))]
+fn local_clock_time() -> ClockTime {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Local::now();
+    ClockTime {
+        year: u16::try_from(now.year()).unwrap_or_default(),
+        month: now.month() as u8,
+        day: now.day() as u8,
+        hour: now.hour() as u8,
+        minute: now.minute() as u8,
+        second: now.second() as u8,
+    }
+}
+
+fn cmd_clock(a: &ClockArgs) -> Result<(), ProbeError> {
+    let time = local_clock_time();
+    let packet = clock_packet(&time).map_err(err_text)?;
+    let label = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        time.year, time.month, time.day, time.hour, time.minute, time.second
+    );
+    if !a.flag.yaz {
+        println!("yerel saat {label} gönderilirdi: 1 paket");
+        println!("ilk paket:\n{}", hexdump(&packet.0));
+        println!("--yaz yok: paket gönderilmedi");
+        return Ok(());
+    }
+    refuse_if_driver_running()?;
+    require_dongle(DeviceArg::Dongle)?;
+    let info = pick_device(DeviceArg::Dongle)?;
+    let t = Transport::open(&info)?;
+    // Sürücü arada açılmış olabilir; göndermeden hemen önce bir kez daha denetle.
+    refuse_if_driver_running()?;
+    t.send_only(&packet, SafetyMode::Write)?;
+    println!("yerel saat {label} gönderildi");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2901,5 +3124,103 @@ mod tests {
             .starts_with("YANKISIZ: 01 00 F0 00"));
         assert!(check_backup_keymatrix(&doc, 0).is_ok());
         assert!(check_backup_keymatrix(&doc, 1).is_ok());
+    }
+
+    // ---- screen-test / clock ----
+
+    fn pattern_pixel(rgb: &[u8], x: usize, y: usize) -> [u8; 3] {
+        let i = (y * usize::from(SCREEN_W) + x) * 3;
+        [rgb[i], rgb[i + 1], rgb[i + 2]]
+    }
+
+    #[test]
+    fn test_pattern_corners() {
+        let rgb = build_test_pattern();
+        assert_eq!(rgb.len(), 128 * 128 * 3);
+        // Sol üst: kırmızı 16×16 blok.
+        assert_eq!(pattern_pixel(&rgb, 0, 0), [255, 0, 0]);
+        assert_eq!(pattern_pixel(&rgb, 15, 0), [255, 0, 0]);
+        assert_eq!(pattern_pixel(&rgb, 0, 15), [255, 0, 0]);
+        assert_eq!(pattern_pixel(&rgb, 15, 15), [255, 0, 0]);
+        // Sağ üst: yeşil 16×16 blok.
+        assert_eq!(pattern_pixel(&rgb, 112, 0), [0, 255, 0]);
+        assert_eq!(pattern_pixel(&rgb, 127, 0), [0, 255, 0]);
+        assert_eq!(pattern_pixel(&rgb, 112, 15), [0, 255, 0]);
+        assert_eq!(pattern_pixel(&rgb, 127, 15), [0, 255, 0]);
+        // Sol alt: mavi 16×16 blok.
+        assert_eq!(pattern_pixel(&rgb, 0, 112), [0, 0, 255]);
+        assert_eq!(pattern_pixel(&rgb, 15, 112), [0, 0, 255]);
+        assert_eq!(pattern_pixel(&rgb, 0, 127), [0, 0, 255]);
+        assert_eq!(pattern_pixel(&rgb, 15, 127), [0, 0, 255]);
+        // Sağ alt: beyaz 16×16 blok.
+        assert_eq!(pattern_pixel(&rgb, 112, 112), [255, 255, 255]);
+        assert_eq!(pattern_pixel(&rgb, 127, 112), [255, 255, 255]);
+        assert_eq!(pattern_pixel(&rgb, 112, 127), [255, 255, 255]);
+        assert_eq!(pattern_pixel(&rgb, 127, 127), [255, 255, 255]);
+    }
+
+    #[test]
+    fn test_pattern_background_and_yellow_bar() {
+        let rgb = build_test_pattern();
+        // Koyu mavi arka plan (ör. merkez ve blokların hemen yanı).
+        assert_eq!(pattern_pixel(&rgb, 64, 64), [0, 0, 128]);
+        assert_eq!(pattern_pixel(&rgb, 16, 0), [0, 0, 128]);
+        assert_eq!(pattern_pixel(&rgb, 64, 111), [0, 0, 128]);
+        // 4 px sarı çubuk: üst blokların altında, tam genişlikte (`y` 16..20).
+        for y in 16..20 {
+            assert_eq!(pattern_pixel(&rgb, 0, y), [255, 255, 0], "y={y}");
+            assert_eq!(pattern_pixel(&rgb, 64, y), [255, 255, 0], "y={y}");
+            assert_eq!(pattern_pixel(&rgb, 127, y), [255, 255, 0], "y={y}");
+        }
+        assert_eq!(pattern_pixel(&rgb, 64, 20), [0, 0, 128]);
+    }
+
+    #[test]
+    fn screen_test_and_clock_parse() {
+        let c = Cli::try_parse_from(["apexprobe", "screen-test"]).unwrap();
+        let Command::ScreenTest(a) = c.command else {
+            panic!()
+        };
+        assert_eq!((a.katman, a.flag.yaz), (5, false));
+        let c =
+            Cli::try_parse_from(["apexprobe", "screen-test", "--katman", "1", "--yaz"]).unwrap();
+        let Command::ScreenTest(a) = c.command else {
+            panic!()
+        };
+        assert_eq!((a.katman, a.flag.yaz), (1, true));
+        for bad in ["0", "6"] {
+            assert!(
+                Cli::try_parse_from(["apexprobe", "screen-test", "--katman", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        let c = Cli::try_parse_from(["apexprobe", "clock"]).unwrap();
+        let Command::Clock(a) = c.command else {
+            panic!()
+        };
+        assert!(!a.flag.yaz);
+        let c = Cli::try_parse_from(["apexprobe", "clock", "--yaz"]).unwrap();
+        let Command::Clock(a) = c.command else {
+            panic!()
+        };
+        assert!(a.flag.yaz);
+    }
+
+    #[test]
+    fn screen_test_packets_use_katman_index() {
+        let (prepare, packets) = build_screen_test(5).unwrap();
+        assert_eq!(
+            (prepare.0[0], prepare.0[1], prepare.0[2], prepare.0[3]),
+            (165, 4, 1, 0)
+        );
+        assert_eq!(packets.len(), 586);
+        assert_eq!(
+            (packets[0].0[0], packets[0].0[1], packets[0].0[2]),
+            (37, 4, 1)
+        );
+        let (prepare, _) = build_screen_test(1).unwrap();
+        assert_eq!(prepare.0[1], 0);
+        assert!(build_screen_test(0).is_err());
+        assert!(build_screen_test(6).is_err());
     }
 }
