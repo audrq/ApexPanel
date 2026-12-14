@@ -1147,6 +1147,52 @@ mod tests {
     }
 
     #[test]
+    fn wired_never_writes_key_matrix_even_with_wired_write() {
+        use apex_proto::keys::code_to_hex;
+        let t = Tmp::new("wired-keys");
+        let m = mouse::fake::WiredFake {
+            mouse: std::rc::Rc::new(FakeMouse::new()),
+            write: true,
+        };
+        let mut p = profile("Oyun", 250);
+        let mut codes = mouse::fake::default_matrix();
+        codes[3] = [1, 0, 0xF3, 0];
+        p.keys = codes[..6].iter().map(|c| code_to_hex(*c)).collect();
+        let (mut backup, mut gate) = (None, ready_gate());
+        gate.set_pending(p, 1);
+        // Ayarlar yazılır, tuşlar uyarıyla atlanır: 80 hiç gönderilmez.
+        match run_pending(&mut gate, &m, &mut backup, &t.0) {
+            Step::Applied { warnings, .. } => {
+                assert!(
+                    warnings.iter().any(|w| w.contains(mouse::WIRED_KEYS_MSG)),
+                    "{warnings:?}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!m.mouse.sets().contains(&80));
+        assert!(m.mouse.0.borrow().key_writes.is_empty());
+        // Yedekten geri yükleme de kabloluda tuşlara dokunmaz.
+        m.mouse.0.borrow_mut().keys[0][3] = [1, 0, 0xF3, 0];
+        let path = PathBuf::from(backup.unwrap());
+        let warnings = backup::restore_from(&m, &path).unwrap();
+        assert!(warnings.iter().any(|w| w.contains(mouse::WIRED_KEYS_MSG)));
+        assert!(!m.mouse.sets().contains(&80));
+        // Doğrudan çağrı da reddedilir.
+        let want: [[u8; 4]; 6] = codes[..6].try_into().unwrap();
+        assert!(keys::apply_keys(
+            &m,
+            0,
+            &want,
+            Duration::ZERO,
+            &mut |_, _| Ok(()),
+            keys::KeyMode::Apply
+        )
+        .is_err());
+        assert!(!m.mouse.sets().contains(&80));
+    }
+
+    #[test]
     fn shutdown_waits_for_worker_ack_and_returns_true_when_worker_gone() {
         let (tx, rx) = mpsc::channel::<DeviceCmd>();
         let h = std::thread::spawn(move || {

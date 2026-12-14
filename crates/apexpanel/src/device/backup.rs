@@ -158,16 +158,17 @@ pub fn ensure_in(
     // geçersiz cevap yedekte "HATA" olarak kalır. Yalnızca 208/209 yankısız cevap verir (ham
     // cevap olduğu gibi yazılır); 128/143'te yankısız cevap bayat/yanlış sayılır.
     // 208 yuva başınadır (`[1]` yuvayı seçer; cihazda doğrulandı): yuva 0 `208`, yuva 1 `208_p1`.
-    // Bayat/boş tampon ya da sol tıksız matris özgün sayılmaz: kayıt "GEÇERSİZ:" işaretiyle yazılır
-    // (yedek yine alınır, ayarlar yazılabilir); bu yuvanın tuş yazımı ise engellenir.
+    // Bayat/boş tampon ya da sol tıksız matris özgün sayılmaz: bir kez yeniden okunur, yine
+    // geçersizse kayıt YAZILMAZ (yedek yine alınır). Yuvanın özgün matrisi ilk tuş yazımından önce
+    // doğrulanmış okumayla `record_slot_208` tarafından eklenir.
     for slot in [0u8, 1] {
-        let r = mouse::get_raw(l, MOUSE_GET_KEYMATRIX, Some(slot))?;
-        let v = if valid_matrix(&r).is_some() {
-            hex(&r)
-        } else {
-            format!("GEÇERSİZ: {}", hex(&r))
-        };
-        put(&keys_key(slot), v);
+        let mut r = mouse::get_raw(l, MOUSE_GET_KEYMATRIX, Some(slot))?;
+        if valid_matrix(&r).is_none() {
+            r = mouse::get_raw(l, MOUSE_GET_KEYMATRIX, Some(slot))?;
+        }
+        if valid_matrix(&r).is_some() {
+            put(&keys_key(slot), hex(&r));
+        }
     }
     put(
         &MOUSE_GET_FNMATRIX.to_string(),
@@ -274,10 +275,14 @@ fn write_doc(path: &Path, doc: &serde_json::Value) -> Result<(), String> {
     })
 }
 
+/// Eski sürümlerin yedek alırken geçersiz 208 okumasına koyduğu işaret.
+const INVALID_MARK: &str = "GEÇERSİZ:";
+
 /// Yuvanın tuş matrisini ilk yazımdan önce (doğrulanmış 208 okumasıyla) yedeğe `208`/`208_p<yuva>`
-/// olarak ekler ve yuvayı `tus_yazilan_yuvalar` listesine işler. Yedekte yuvanın kaydı VARSA
-/// (geçerli ya da geçersiz) ASLA ezilmez: geçerliyse yalnızca liste güncellenir, geçersizse hata
-/// verilir. Geçersiz okuma ya da yazılamama hatadır (çağıran tuşlara dokunmaz).
+/// olarak ekler ve yuvayı `tus_yazilan_yuvalar` listesine işler. Yedekte yuvanın GEÇERLİ kaydı varsa
+/// ASLA ezilmez (yalnızca liste güncellenir). Eski sürümlerin yazdığı `GEÇERSİZ:` işaretli kayıt
+/// doğrulanmış okumayla değiştirilir; başka biçimde bozuk kayıt hatadır. Geçersiz okuma ya da
+/// yazılamama hatadır (çağıran tuşlara dokunmaz).
 pub fn record_slot_208(path: &Path, slot: u8, raw: &[u8; 64]) -> Result<(), MouseError> {
     let io = |m: String| MouseError::Failed(format!("Tuş matrisi yedeği yazılamadı: {m}"));
     let text = std::fs::read_to_string(path).map_err(|e| io(e.to_string()))?;
@@ -288,19 +293,24 @@ pub fn record_slot_208(path: &Path, slot: u8, raw: &[u8; 64]) -> Result<(), Mous
         .and_then(|f| f.as_object_mut())
         .ok_or_else(|| io("\"fare\" bölümü yok".into()))?;
     let mut changed = false;
-    match fare.get(&key) {
-        Some(v) => {
-            if v.as_str()
-                .and_then(parse_keys_hex)
+    // (kayıt geçerli mi, eski `GEÇERSİZ:` işaretli mi)
+    let existing = fare.get(&key).map(|v| {
+        let s = v.as_str();
+        (
+            s.and_then(parse_keys_hex)
                 .and_then(|r| valid_matrix(&r))
-                .is_none()
-            {
-                return Err(io(format!(
-                    "yedekte yuva {slot} için {key} kaydı var ama geçersiz; tuşlara dokunulmadı"
-                )));
-            }
+                .is_some(),
+            s.is_some_and(|s| s.trim_start().starts_with(INVALID_MARK)),
+        )
+    });
+    match existing {
+        Some((true, _)) => {}
+        Some((false, false)) => {
+            return Err(io(format!(
+                "yedekte yuva {slot} için {key} kaydı var ama geçersiz; tuşlara dokunulmadı"
+            )));
         }
-        None => {
+        Some((false, true)) | None => {
             if valid_matrix(raw).is_none() {
                 return Err(io("208 okuması geçersiz ya da sol tıksız".into()));
             }
@@ -532,6 +542,13 @@ fn restore_with(
     }
     // Tuşlar: kaydı geçerli yuvalar (80 `[1]` yuvayı seçer, etkin yuva fark etmez). Bir yuvanın tuş
     // hatası uyarıya çevrilir ve döngü sürer; cihaz kopması/sürücü/uyku hemen yukarı iletilir.
+    // Kabloluda tuş matrisi yazılmaz (80 doğrulanmadı): tuşlar atlanır, yazım listesi değişmez.
+    if !l.keys_writable() {
+        if !b.keys.is_empty() {
+            warnings.push(format!("{}; tuşlar geri yüklenmedi", mouse::WIRED_KEYS_MSG));
+        }
+        return Ok(warnings);
+    }
     let mut failed_slots = Vec::new();
     for (slot, codes) in &b.keys {
         match keys::apply_keys(
@@ -835,8 +852,16 @@ mod tests {
         );
     }
 
+    fn flat(m: &[Code; MATRIX_LEN]) -> [u8; 64] {
+        let mut raw = [0u8; 64];
+        for (i, e) in m.iter().enumerate() {
+            raw[4 * i..4 * i + 4].copy_from_slice(e);
+        }
+        raw
+    }
+
     #[test]
-    fn ensure_marks_invalid_keymatrix_but_still_takes_backup() {
+    fn ensure_skips_invalid_keymatrix_and_record_fills_it_before_first_write() {
         for bad in [[[0u8; 4]; 16], {
             // Sol tıksız ama matrise benzeyen.
             let mut k = default_matrix();
@@ -850,37 +875,65 @@ mod tests {
                 // Yedek yine alınır (ayarlar yazılabilir) ...
                 let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
                 assert!(valid_backup(&path, &t.0));
+                // ... geçersiz okuma bir kez yeniden denendi (geçersiz yuvada iki, ötekinde bir 208).
+                let reads = m.0.borrow().log.iter().filter(|(c, _)| *c == 208).count();
+                assert_eq!(reads, 3);
                 let doc = doc_of(&path);
                 let (bad_key, good_key) = if slot == 0 {
                     ("208", "208_p1")
                 } else {
                     ("208_p1", "208")
                 };
-                assert!(doc["fare"][bad_key]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("GEÇERSİZ:"));
+                // Geçersiz okuma kayda girmez (GEÇERSİZ işareti yazılmaz).
+                assert!(doc["fare"].get(bad_key).is_none());
                 assert!(doc["fare"][good_key]
                     .as_str()
                     .unwrap()
                     .starts_with("01 00 F0"));
-                // ... yalnızca o yuvanın tuş yazımı/geri dönüşü engellenir.
                 assert!(original_keys(&path, slot as u8).is_none());
                 assert!(original_keys(&path, 1 - slot as u8).is_some());
-                let raw = [1u8, 0, 0xF0, 0].repeat(16);
-                let raw: [u8; 64] = raw.try_into().unwrap();
-                let e = record_slot_208(&path, slot as u8, &raw).unwrap_err();
-                assert!(
-                    matches!(&e, MouseError::Failed(s) if s.contains("geçersiz")),
-                    "{e:?}"
+                // Geçersiz okuma kayıt olarak eklenmez.
+                assert!(record_slot_208(&path, slot as u8, &flat(&bad)).is_err());
+                assert!(doc_of(&path)["fare"].get(bad_key).is_none());
+                // İlk tuş yazımından önceki doğrulanmış okuma kaydı ekler; yuva kilitlenmez.
+                record_slot_208(&path, slot as u8, &flat(&default_matrix())).unwrap();
+                assert_eq!(
+                    original_keys(&path, slot as u8),
+                    Some(default_matrix()[..USER_KEYS].try_into().unwrap())
                 );
-                // Geçersiz kayıt ezilmedi.
-                assert!(doc_of(&path)["fare"][bad_key]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("GEÇERSİZ:"));
             }
         }
+    }
+
+    #[test]
+    fn record_slot_208_replaces_only_legacy_invalid_mark() {
+        let t = Tmp::new("legacy-invalid");
+        let m = FakeMouse::new();
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        // Eski sürümün yazdığı işaretli kayıt (yuva 0) ve başka biçimde bozuk kayıt (yuva 1).
+        let mut doc = doc_of(&path);
+        doc["fare"]["208"] = serde_json::json!(format!("GEÇERSİZ: {}", hex(&[0u8; 64])));
+        doc["fare"]["208_p1"] = serde_json::json!("bozuk");
+        std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        let good = flat(&default_matrix());
+        // İşaretli kayıt geçersiz okumayla değiştirilmez ...
+        assert!(record_slot_208(&path, 0, &[0u8; 64]).is_err());
+        assert!(doc_of(&path)["fare"]["208"]
+            .as_str()
+            .unwrap()
+            .starts_with("GEÇERSİZ:"));
+        // ... doğrulanmış okumayla değiştirilir ve yuva listeye girer.
+        record_slot_208(&path, 0, &good).unwrap();
+        assert_eq!(doc_of(&path)["fare"]["208"].as_str().unwrap(), hex(&good));
+        assert_eq!(keys_written_slots(&path), vec![0]);
+        // Artık geçerli kayıt: başka bir okuma onu ASLA ezmez.
+        let mut changed = default_matrix();
+        changed[3] = [1, 0, 0xF3, 0];
+        record_slot_208(&path, 0, &flat(&changed)).unwrap();
+        assert_eq!(doc_of(&path)["fare"]["208"].as_str().unwrap(), hex(&good));
+        // İşaretsiz bozuk kayıt değiştirilmez: hata, kayıt olduğu gibi.
+        assert!(record_slot_208(&path, 1, &good).is_err());
+        assert_eq!(doc_of(&path)["fare"]["208_p1"], "bozuk");
     }
 
     #[test]

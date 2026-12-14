@@ -32,7 +32,10 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                     if warnings.is_empty() {
                         sh.info("Yedek geri yüklendi", false);
                     } else {
-                        sh.info(format!("Yedek geri yüklendi. {}", warnings.join(" · ")), false);
+                        sh.info(
+                            format!("Yedek geri yüklendi. {}", warnings.join(" · ")),
+                            false,
+                        );
                     }
                 }
             }

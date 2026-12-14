@@ -331,7 +331,7 @@ pub fn run() -> i32 {
     shell.load_config();
 
     let ok = pencere.run().is_ok();
-    // Pencere kapanınca süreç hemen biter: köprüyü beklemek (süren bir boru isteği 60 sn'ye kadar
+    // Pencere kapanınca süreç hemen biter: köprüyü beklemek (süren bir boru isteği 120 sn'ye kadar
     // sürebilir) süreci ve tek örnek kilidini görünmez biçimde açık tutardı. Çıkışta işletim sistemi
     // iş parçacığını, boruyu ve mutex'i serbest bırakır.
     std::process::exit(i32::from(!ok));

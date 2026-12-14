@@ -1,7 +1,9 @@
 //! Tuş matrisini (208/80) okuma ve doğrulamalı yazma. Cihazda doğrulandı (2026-12-13): 208 ve
 //! 80 `[1]` yuvayı seçer (etkin yuvadan bağımsız); yazma geri okumayla görülür, SET'e ack yok.
 
-use super::mouse::{self, ApplyOutcome, MouseError, MouseLink, MAX_SLOT, WIRED_WRITE_MSG};
+use super::mouse::{
+    self, ApplyOutcome, MouseError, MouseLink, MAX_SLOT, WIRED_KEYS_MSG, WIRED_WRITE_MSG,
+};
 use crate::config::Profile;
 use apex_proto::cmd::MOUSE_GET_KEYMATRIX;
 use apex_proto::keys::{
@@ -198,7 +200,8 @@ fn rollback(
 /// desteklenen bir tür olmalı ve yazmadan önceki (doğrulanmış) matriste sol tık bulunmalı.
 /// Sol tık yer değiştiriyorsa önce yeni sol tık girişi yazılıp geri okumayla doğrulanır, ancak
 /// ondan sonra eskisi ezilir. Yazma hatasında ya da uyuşmazlıkta GÖNDERİLEN girişler özgün
-/// değerlere döndürülür (iki aşamalı, bkz. `rollback`) ve hata verilir; yazmadan önceki matriste
+/// değerlere döndürülür (iki aşamalı, bkz. `rollback`) ve hata verilir (yazmadan sonraki okuma
+/// geçersiz cevap verirse de; uykuda `Asleep` olduğu gibi döner); yazmadan önceki matriste
 /// sol tık yoksa (`Restore`) geri alma yapılmaz. `Driver`/`Dead` görülürse hiçbir geri alma ya da
 /// okuma yapmadan hemen yukarı iletilir. Yazmadan önce `obs` (özgün matrisin yedeğe işlenmesi)
 /// çağrılır; hata verirse yazılmaz.
@@ -212,6 +215,9 @@ pub fn apply_keys(
 ) -> Result<ApplyOutcome, MouseError> {
     if !l.writable() {
         return Err(MouseError::Failed(WIRED_WRITE_MSG.into()));
+    }
+    if !l.keys_writable() {
+        return Err(MouseError::Failed(WIRED_KEYS_MSG.into()));
     }
     if slot > MAX_SLOT {
         return Err(MouseError::Failed("yuva 0..=7 olmalı".into()));
@@ -274,8 +280,19 @@ pub fn apply_keys(
         for &i in phase {
             expected[i] = want[i];
         }
-        // Geri okuma: yeniden deneme yok; uyuşmazlık hatadır.
-        let after = read_matrix(l, slot)?;
+        // Geri okuma: yeniden deneme yok; uyuşmazlık hatadır. Okuma başarısızsa (bayat/boş tampon)
+        // durum bilinmez: uyuşmazlık gibi gönderilenler geri alınır. Uyku geri alınamaz (SET'ler
+        // doğrulanamaz); `Uyku` olduğu gibi döner, bekleyen profil farkı yeniden çıkarır.
+        let after = match read_matrix(l, slot) {
+            Ok(m) => m,
+            Err(e) if is_fatal(&e) || e == MouseError::Asleep => return Err(e),
+            Err(e) => {
+                let state = undo(&sent)?;
+                return Err(MouseError::Failed(format!(
+                    "doğrulanamadı: yazmadan sonra geri okuma başarısız ({e}); {state}"
+                )));
+            }
+        };
         if after != expected {
             let bad: Vec<usize> = (0..MATRIX_LEN)
                 .filter(|&i| after[i] != expected[i])
@@ -597,6 +614,96 @@ mod tests {
         let mut want = defaults();
         want[3] = [1, 0, 0xF3, 0];
         assert_eq!(ap(&l, 0, &want), Err(MouseError::Driver));
+    }
+
+    /// İlk SET'ten sonraki ilk `stale` 208 okumasına boş (bayat) tampon döndüren sarmalayıcı.
+    struct StaleAfterWrite {
+        inner: FakeMouse,
+        stale: std::cell::Cell<u32>,
+        asleep: bool,
+        written: std::cell::Cell<bool>,
+    }
+
+    impl MouseLink for StaleAfterWrite {
+        fn query(
+            &self,
+            p: &apex_proto::Packet,
+            mode: apex_proto::SafetyMode,
+        ) -> Result<[u8; 64], apex_hid::HidError> {
+            if mode == apex_proto::SafetyMode::Write {
+                self.written.set(true);
+            } else if p.cmd() == 208 && self.written.get() && self.stale.get() > 0 {
+                self.stale.set(self.stale.get() - 1);
+                if self.asleep {
+                    return Err(apex_hid::HidError::NotReady);
+                }
+                return Ok([0u8; 64]);
+            }
+            self.inner.query(p, mode)
+        }
+    }
+
+    fn stale_link(stale: u32, asleep: bool) -> StaleAfterWrite {
+        StaleAfterWrite {
+            inner: FakeMouse::new(),
+            stale: std::cell::Cell::new(stale),
+            asleep,
+            written: std::cell::Cell::new(false),
+        }
+    }
+
+    #[test]
+    fn failed_readback_after_write_rolls_back_sent_entries() {
+        let l = stale_link(1, false);
+        let mut want = defaults();
+        want[3] = [1, 0, 0xF3, 0];
+        let e = ap(&l, 0, &want).unwrap_err();
+        assert!(
+            matches!(&e, MouseError::Failed(t) if t.contains("geri okuma başarısız")
+                && t.contains("geri yazıldı ve doğrulandı")),
+            "{e:?}"
+        );
+        // Gönderilen giriş özgün değerine geri yazıldı.
+        assert_eq!(
+            l.inner.0.borrow().key_writes,
+            vec![(0, 3, [1, 0, 0xF3, 0]), (0, 3, [1, 0, 0xF4, 0])]
+        );
+        assert_eq!(l.inner.0.borrow().keys[0], default_matrix());
+        // Sol tık taşınırken aşama 2'nin okuması bozulursa: sol tık hiçbir anda kaybolmaz.
+        // Aşama 1 okuması geçer; bayat okuma aşama 2'nin yazımıyla kurulur.
+        let mut moved = defaults();
+        moved[0] = RC;
+        moved[1] = LC;
+        struct Phase2Stale(StaleAfterWrite);
+        impl MouseLink for Phase2Stale {
+            fn query(
+                &self,
+                p: &apex_proto::Packet,
+                mode: apex_proto::SafetyMode,
+            ) -> Result<[u8; 64], apex_hid::HidError> {
+                // 2. SET (aşama 2'nin ilk yazımı) görülünce bir okuma bayat olur.
+                if mode == apex_proto::SafetyMode::Write
+                    && self.0.inner.0.borrow().key_writes.len() == 1
+                {
+                    self.0.stale.set(1);
+                }
+                self.0.query(p, mode)
+            }
+        }
+        let l = Phase2Stale(stale_link(0, false));
+        let e = ap(&l, 0, &moved).unwrap_err();
+        assert!(matches!(&e, MouseError::Failed(t) if t.contains("geri okuma başarısız")));
+        assert!(left_click_never_lost(&l.0.inner, 0, default_matrix()));
+        assert_eq!(l.0.inner.0.borrow().keys[0], default_matrix());
+    }
+
+    #[test]
+    fn asleep_readback_after_write_is_reported_as_asleep_without_rollback() {
+        let l = stale_link(1, true);
+        let mut want = defaults();
+        want[3] = [1, 0, 0xF3, 0];
+        assert_eq!(ap(&l, 0, &want), Err(MouseError::Asleep));
+        assert_eq!(l.inner.0.borrow().key_writes, vec![(0, 3, [1, 0, 0xF3, 0])]);
     }
 
     #[test]

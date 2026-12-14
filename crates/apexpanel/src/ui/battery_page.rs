@@ -74,7 +74,12 @@ pub fn refresh(win: &AppWindow, st: &model::EditState, ready: bool) {
     let cfg = &st.cfg;
     g.set_ready(ready);
     g.set_notify(cfg.battery.notify);
-    let thresholds: Vec<i32> = cfg.battery.thresholds.iter().map(|&t| i32::from(t)).collect();
+    let thresholds: Vec<i32> = cfg
+        .battery
+        .thresholds
+        .iter()
+        .map(|&t| i32::from(t))
+        .collect();
     g.set_thresholds(ModelRc::new(VecModel::from(thresholds)));
     g.set_can_add_threshold(cfg.battery.thresholds.len() < model::MAX_THRESHOLDS);
     g.set_osd_enabled(cfg.osd.enabled);

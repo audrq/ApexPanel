@@ -1917,7 +1917,8 @@ fn wired_check(
     emit("(c) doğrulandı".to_string());
     emit(
         "wired-check: tüm adımlar doğrulandı. Uygulamada kablolu yazmayı açmak için config.toml'a \
-         `wired-write = true` ekleyin (uygulamayı yeniden başlatın)"
+         `wired-write = true` ekleyin (uygulamayı yeniden başlatın). Not: tuş matrisi yazımı (80) \
+         bu sınamada yok; kabloluda tuş atamaları bayrak açıkken de yazılmaz"
             .to_string(),
     );
     Ok(())

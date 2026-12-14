@@ -44,9 +44,9 @@ const TRAY_RETRY_MAX: u32 = 30;
 const PIPE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Aygıt işi gerektiren istekler (fare ve tuş matrisi okuma) için.
 const PIPE_TIMEOUT_DEVICE: std::time::Duration = std::time::Duration::from_secs(30);
-/// Yedek geri yükleme: 3 yuvaya kadar ayar + iki yuvada 6'şar tuş (her ack'siz SET ~1,1 sn) ve
-/// geri alma payı 30 sn'yi aşabilir; istemci cevabı beklerken işçi yazmayı sürdürür.
-const PIPE_TIMEOUT_RESTORE: std::time::Duration = std::time::Duration::from_secs(60);
+/// Yedek geri yükleme: 3 yuvaya kadar ayar + tuş kaydı olan her yuvada 6'şar tuş (her ack'siz SET
+/// ~1,1 sn) ve geri alma payı 60 sn'yi aşabilir; süre dolsa da işçi yazmayı sürdürür.
+const PIPE_TIMEOUT_RESTORE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Arayüzden gelen config'te hub'ın yönettiği alanları (yedek yolu, kablolu yazma) mevcut
 /// değerinde tutar: arayüz bunları göstermez/değiştirmez, eski kopyası değişikliğin üzerine
@@ -54,6 +54,16 @@ const PIPE_TIMEOUT_RESTORE: std::time::Duration = std::time::Duration::from_secs
 fn keep_hub_owned(new: &mut Config, cur: &Config) {
     new.backup_path = cur.backup_path.clone();
     new.wired_write = cur.wired_write;
+}
+
+/// Boru isteği süre içinde cevaplanmadığında dönen ileti.
+fn timeout_message(req: &PipeRequest) -> &'static str {
+    match req {
+        PipeRequest::RestoreBackup => {
+            "zaman aşımı: geri yükleme cihazda sürüyor olabilir, bitmesini bekleyin"
+        }
+        _ => "zaman aşımı",
+    }
 }
 
 fn pipe_timeout(req: &PipeRequest) -> std::time::Duration {
@@ -728,9 +738,10 @@ pub fn run(
     let mut pipe_server = match pipe::spawn(PIPE_NAME, move |req| {
         let (rtx, rrx) = mpsc::channel();
         let limit = pipe_timeout(&req);
+        let late = timeout_message(&req);
         pipe_sink.send(AppEvent::Pipe(req, rtx));
         rrx.recv_timeout(limit)
-            .unwrap_or_else(|_| PipeResponse::err("zaman aşımı"))
+            .unwrap_or_else(|_| PipeResponse::err(late))
     }) {
         Ok(s) => Some(s),
         Err(e) => {
@@ -849,12 +860,15 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn restore_backup_pipe_timeout_is_60s() {
+    fn restore_backup_pipe_timeout_is_120s_with_ongoing_message() {
         use super::*;
         assert_eq!(
             pipe_timeout(&PipeRequest::RestoreBackup),
-            std::time::Duration::from_secs(60)
+            std::time::Duration::from_secs(120)
         );
+        assert!(timeout_message(&PipeRequest::RestoreBackup)
+            .contains("cihazda sürüyor olabilir, bitmesini bekleyin"));
+        assert_eq!(timeout_message(&PipeRequest::Status), "zaman aşımı");
         assert_eq!(
             pipe_timeout(&PipeRequest::ReadKeys),
             std::time::Duration::from_secs(30)

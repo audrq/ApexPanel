@@ -9,7 +9,9 @@
 use super::keys::KeyHooks;
 use crate::config::{Profile, SLEEP_MAX_S};
 use apex_hid::{HidError, Transport};
-use apex_proto::cmd::{MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1, RELAY_STATUS};
+use apex_proto::cmd::{
+    MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1, MOUSE_SET_KEYMATRIX, RELAY_STATUS,
+};
 use apex_proto::{
     apply_checksum, decode_dpi, decode_options0, rate_code, set_options0, set_options1,
     set_profile, ChecksumAlgo, ChecksumPos, DpiStages, MouseOptions, Options0Change,
@@ -42,6 +44,12 @@ pub trait MouseLink {
         true
     }
 
+    /// Tuş matrisi (80) yazılabilir mi? Kabloluda 80 doğrulanmadığından `wired-write` açık olsa
+    /// da kapalıdır (`apexprobe wired-check` 80'i sınamıyor).
+    fn keys_writable(&self) -> bool {
+        self.writable()
+    }
+
     /// Bu bağlantıdan yazılabilecek en yüksek tarama hızı (Hz); sınır yoksa `None`.
     fn max_rate_hz(&self) -> Option<u32> {
         None
@@ -50,6 +58,10 @@ pub trait MouseLink {
 
 /// Kablolu bağlantıda yazma kapalıyken kullanıcıya gösterilen ileti.
 pub const WIRED_WRITE_MSG: &str = "Kablolu bağlantıda ayar yazma henüz doğrulanmadı";
+
+/// Kablolu bağlantıda tuş matrisi yazımı (80) atlandığında gösterilen ileti.
+pub const WIRED_KEYS_MSG: &str =
+    "Kablolu bağlantıda tuş atamaları yazılmaz (doğrulanmadı); tuşlara dokunulmadı";
 
 /// Alıcı (stand) üzerinden röle ile.
 pub struct DongleLink(pub Transport);
@@ -98,8 +110,9 @@ impl WiredLink {
 
 impl MouseLink for WiredLink {
     fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
-        if mode == SafetyMode::Write && !self.write {
-            // Savunma katmanı: üst katmanlar `writable()` ile zaten durdurur.
+        // Savunma katmanı: üst katmanlar `writable()`/`keys_writable()` ile zaten durdurur. Tuş
+        // matrisi (80) kabloluda bayrak açık olsa da gönderilmez.
+        if mode == SafetyMode::Write && (!self.write || p.cmd() == MOUSE_SET_KEYMATRIX) {
             return Err(HidError::Blocked(SafetyError::NotAllowedWrite(p.cmd())));
         }
         echo_checked(p, self.transport.exchange(p, mode, WIRED_DELAY)?)
@@ -107,6 +120,10 @@ impl MouseLink for WiredLink {
 
     fn writable(&self) -> bool {
         self.write
+    }
+
+    fn keys_writable(&self) -> bool {
+        false
     }
 
     fn max_rate_hz(&self) -> Option<u32> {
@@ -145,6 +162,10 @@ impl MouseLink for GuardedLink {
 
     fn writable(&self) -> bool {
         self.inner.writable()
+    }
+
+    fn keys_writable(&self) -> bool {
+        self.inner.keys_writable()
     }
 
     fn max_rate_hz(&self) -> Option<u32> {
@@ -437,6 +458,13 @@ fn apply_profile(
     let w = Want::from_profile(want);
     let out = apply_want(l, slot, &w, settle, obs)?;
     let Some(codes) = codes else { return Ok(out) };
+    if !l.keys_writable() {
+        // Kablolu: ayarlar yazıldı, tuşlar atlanır (profil başarısız sayılmaz).
+        hooks
+            .warnings
+            .push(format!("Yuva {slot}: {WIRED_KEYS_MSG}"));
+        return Ok(out);
+    }
     let k = match super::keys::apply_keys(
         l,
         slot,
@@ -731,6 +759,10 @@ pub mod fake {
             self.write
         }
 
+        fn keys_writable(&self) -> bool {
+            false
+        }
+
         fn max_rate_hz(&self) -> Option<u32> {
             Some(WIRED_MAX_RATE_HZ)
         }
@@ -743,6 +775,10 @@ pub mod fake {
 
         fn writable(&self) -> bool {
             (**self).writable()
+        }
+
+        fn keys_writable(&self) -> bool {
+            (**self).keys_writable()
         }
 
         fn max_rate_hz(&self) -> Option<u32> {
