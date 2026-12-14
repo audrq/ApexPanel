@@ -149,15 +149,31 @@ pub fn matrix_entries(reply: &[u8; 64]) -> [[u8; 4]; MATRIX_LEN] {
 /// buna ek olarak bayat/yabancı tamponlar reddedilir: tümü sıfır; ilk baytı 0x80 ve üstü olan
 /// (GET yankıları 128/133/143/209/210/211/212/224 ve `AA 55` / `FF FF` tamponları); 0. girişi
 /// tanınmayan türde olan (ör. röle durumu `01 00 <pil> 01`: fare tuşu kodları 0xF0..=0xF9).
+/// Makro, ateşleme ve yerleşik işlev türleri (`entry_kind_known`) gerçek matrislerde bulunabilir
+/// ve geçerli sayılır.
 pub fn matrix_plausible(reply: &[u8; 64]) -> bool {
     if reply[0] & 0x80 != 0 || reply.iter().all(|&b| b == 0) {
         return false;
     }
-    match reply[0] {
-        0 | 3 | 20 => true,
-        1 => reply[1] == 0 && (0xF0..=0xF9).contains(&reply[2]),
+    entry_kind_known([reply[0], reply[1], reply[2], reply[3]])
+}
+
+/// Girişin türü (ilk bayt) orijinal sürücüde tanımlı mı? Tanımlı türler (JS): 0 klavye/devre
+/// dışı, 1 fare, 2, 3 tüketici, 6, 8 yerleşik işlev, 9 makro, 10, 11 ateşleme, 13, 14, 18-22
+/// (20 DPI). Fare türünde (1) `[1] = 0` ve kod 0xF0..=0xF9 olmalı. Bu bir YAZMA izni değildir
+/// (bkz. `is_supported`): yalnızca matrisin gerçek bir matris olduğunu ya da yedeğin geri
+/// yüklenebileceğini söyler.
+pub fn entry_kind_known(code: [u8; 4]) -> bool {
+    match code[0] {
+        1 => code[1] == 0 && (0xF0..=0xF9).contains(&code[2]),
+        0 | 2 | 3 | 6 | 8..=11 | 13 | 14 | 18..=22 => true,
         _ => false,
     }
+}
+
+/// Programın bir tuşa YAZABİLECEĞİ tür: `KeyAction`ın tanıdığı kodlar (tanınmayan `Raw` değil).
+pub fn is_supported(code: [u8; 4]) -> bool {
+    !matches!(KeyAction::from_bytes(code), KeyAction::Raw(_))
 }
 
 /// `"01 00 F0 00"` biçiminde (büyük harf, boşlukla ayrılmış) hex.
@@ -347,6 +363,30 @@ mod tests {
     }
 
     #[test]
+    fn supported_codes_are_only_recognised_actions() {
+        for ok in [
+            [0u8, 0, 0, 0],
+            [1, 0, 0xF3, 0],
+            [0x14, 0, 4, 0],
+            [3, 205, 0, 0],
+            [0, 227, 8, 0],
+        ] {
+            assert!(is_supported(ok), "{ok:?}");
+        }
+        for bad in [
+            [9u8, 1, 0, 0],
+            [11, 0, 0, 0],
+            [8, 0, 1, 0],
+            [7, 0, 0, 0],
+            [1, 0, 0xF9, 1],
+            [0, 7, 4, 0],
+        ] {
+            assert!(!is_supported(bad), "{bad:?}");
+        }
+        assert!(entry_kind_known([9, 1, 0, 0]) && !entry_kind_known([7, 0, 0, 0]));
+    }
+
+    #[test]
     fn set_key_slot_out_of_range() {
         assert!(build_set_key(7, 3, [0; 4]).is_ok());
         for slot in [8u8, 9, 255] {
@@ -408,6 +448,16 @@ mod tests {
         let mut aa = [0u8; 64];
         aa[..4].copy_from_slice(&[0xAA, 0x55, 1, 0]);
         assert!(!matrix_plausible(&aa));
+        // Makro (9), ateşleme (11) ve yerleşik işlev (8) ile başlayan gerçek matrisler geçer.
+        for kind in [8u8, 9, 11] {
+            let mut m = r;
+            m[..4].copy_from_slice(&[kind, 1, 0, 0]);
+            assert!(matrix_plausible(&m), "{kind}");
+        }
+        // Tanınmayan tür (ör. 7) reddedilir.
+        let mut seven = r;
+        seven[..4].copy_from_slice(&[7, 1, 0, 0]);
+        assert!(!matrix_plausible(&seven));
         // Devre dışı / tüketici / DPI ile başlayan gerçek matrisler geçer.
         for first in [
             [0u8, 0, 0, 0],

@@ -5,8 +5,8 @@ use super::mouse::{self, ApplyOutcome, MouseError, MouseLink, MAX_SLOT, WIRED_WR
 use crate::config::Profile;
 use apex_proto::cmd::MOUSE_GET_KEYMATRIX;
 use apex_proto::keys::{
-    build_set_key, code_to_hex, matrix_entries, matrix_plausible, parse_code_hex, LEFT_CLICK,
-    MATRIX_LEN, USER_KEYS,
+    build_set_key, code_to_hex, entry_kind_known, is_supported, matrix_entries, matrix_plausible,
+    parse_code_hex, LEFT_CLICK, MATRIX_LEN, USER_KEYS,
 };
 use std::time::Duration;
 
@@ -64,6 +64,13 @@ pub fn profile_codes(p: &Profile) -> Result<Option<[Code; USER_KEYS]>, MouseErro
     let mut out = [[0u8; 4]; USER_KEYS];
     for (o, k) in out.iter_mut().zip(&p.keys) {
         *o = parse_code_hex(k).ok_or_else(bad)?;
+        if !is_supported(*o) {
+            return Err(MouseError::Failed(format!(
+                "Profil '{}': desteklenmeyen tuş kodu ({})",
+                p.name,
+                code_to_hex(*o)
+            )));
+        }
     }
     Ok(Some(out))
 }
@@ -72,11 +79,34 @@ pub fn profile_codes(p: &Profile) -> Result<Option<[Code; USER_KEYS]>, MouseErro
 /// yazmayı durdurur (yedeğe özgün matris eklenemediyse tuşlara dokunulmaz).
 pub type KeyObserver<'a> = &'a mut dyn FnMut(u8, &[u8; 64]) -> Result<(), MouseError>;
 
-/// Uygulama sırasındaki tuş bağlamı: yedeğe kayıt kancası ve (profilin `keys` alanı boşsa) yuvanın
-/// yedekteki özgün ilk 6 girişi.
+/// Uygulama sırasındaki tuş bağlamı: yedeğe kayıt kancası, (profilin `keys` alanı boşsa) yuvanın
+/// yedekteki özgün ilk 6 girişi ve kullanıcıya gidecek uyarılar.
 pub struct KeyHooks<'a> {
     pub record: KeyObserver<'a>,
     pub original: Option<[Code; USER_KEYS]>,
+    pub warnings: Vec<String>,
+}
+
+impl<'a> KeyHooks<'a> {
+    pub fn new(record: KeyObserver<'a>, original: Option<[Code; USER_KEYS]>) -> Self {
+        Self {
+            record,
+            original,
+            warnings: Vec::new(),
+        }
+    }
+}
+
+/// `apply_keys` kipi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyMode {
+    /// Profil uygulaması: `want`ın her girişi desteklenen bir tür (`is_supported`) olmalı ve
+    /// yazmadan önceki matriste sol tık bulunmalı.
+    Apply,
+    /// Yedekten geri yükleme: `want` yedekteki özgün girişlerdir (tanımlı her tür olabilir);
+    /// mevcut matriste sol tık olmasa da yazılır (önce sol tık girişi, doğrulamalı). Matrisin
+    /// kendisi `read_matrix` ile geçerli olmalıdır.
+    Restore,
 }
 
 /// Cihaz kopması ya da orijinal sürücü: hemen durulur, geri alma ve okuma yapılmaz.
@@ -92,14 +122,15 @@ fn flatten(m: &[Code; MATRIX_LEN]) -> [u8; 64] {
     r
 }
 
-/// `idx` girişlerini `values`taki değerlerle yazar (her paket bir giriş). Cihaz kopması ve sürücü
-/// hatası hemen yukarı iletilir.
+/// `idx` girişlerini `values`taki değerlerle yazar (her paket bir giriş); gönderilen (gönderimi
+/// denenen) her giriş `sent`e eklenir. Cihaz kopması ve sürücü hatası hemen yukarı iletilir.
 fn write_entries(
     l: &dyn MouseLink,
     slot: u8,
     idx: &[usize],
     values: &[Code; USER_KEYS],
     settle: Duration,
+    sent: &mut Vec<usize>,
 ) -> Result<u8, MouseError> {
     // Tüm paketler gönderimden ÖNCE kurulur.
     let packets = idx
@@ -107,58 +138,74 @@ fn write_entries(
         .map(|&i| build_set_key(slot, i as u8, values[i]))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| MouseError::Failed(e.to_string()))?;
-    for p in &packets {
+    for (&i, p) in idx.iter().zip(&packets) {
+        sent.push(i);
         mouse::send_set(l, p)?;
         std::thread::sleep(settle);
     }
     Ok(packets.len() as u8)
 }
 
-/// Doğrulama uyuşmazlığında 0..=5 girişlerini `before` değerlerine döndürür (sol tıkı geri
-/// kazanan giriş önce). `Driver`/`Dead` hemen yukarı iletilir. Dönen metin kullanıcıya gider.
+const ROLLBACK_STOPPED: &str =
+    "geri alma tamamlanamadı (kalan girişlere dokunulmadı), tuşları yedekten geri yükleyin";
+
+/// Gönderilen girişleri (`sent`; okumaya güvenilmez) `before` değerlerine döndürür, iki aşamada:
+/// önce sol tıkı geri getiren girişler yazılır ve okunarak doğrulanır; doğrulanmazsa ya da yazma
+/// hata verirse kalan girişlere dokunulmaz. `Driver`/`Dead` hemen yukarı iletilir.
 fn rollback(
     l: &dyn MouseLink,
     slot: u8,
     before: &[Code; MATRIX_LEN],
-    after: &[Code; MATRIX_LEN],
+    sent: &[usize],
     settle: Duration,
 ) -> Result<&'static str, MouseError> {
-    let mut idx: Vec<usize> = (0..USER_KEYS).filter(|&i| after[i] != before[i]).collect();
-    if idx.is_empty() {
-        return Ok("tuş girişleri değişmedi");
-    }
-    idx.sort_by_key(|&i| (before[i] != LEFT_CLICK, i));
-    for i in idx {
-        if let Ok(p) = build_set_key(slot, i as u8, before[i]) {
+    let mut all = sent.to_vec();
+    all.sort_unstable();
+    all.dedup();
+    let (lc, other): (Vec<usize>, Vec<usize>) =
+        all.into_iter().partition(|&i| before[i] == LEFT_CLICK);
+    for group in [lc, other] {
+        if group.is_empty() {
+            continue;
+        }
+        for &i in &group {
+            let Ok(p) = build_set_key(slot, i as u8, before[i]) else {
+                return Ok(ROLLBACK_STOPPED);
+            };
             match mouse::send_set(l, &p) {
+                Ok(()) => {}
                 Err(e) if is_fatal(&e) => return Err(e),
-                _ => {}
+                Err(_) => return Ok(ROLLBACK_STOPPED),
             }
             std::thread::sleep(settle);
         }
+        match read_matrix(l, slot) {
+            Ok(m) if group.iter().all(|&i| m[i] == before[i]) => {}
+            Err(e) if is_fatal(&e) => return Err(e),
+            _ => return Ok(ROLLBACK_STOPPED),
+        }
     }
-    match read_matrix(l, slot) {
-        Ok(m) if m[..USER_KEYS] == before[..USER_KEYS] => Ok("özgün tuş değerleri geri yazıldı"),
-        Err(e) if is_fatal(&e) => Err(e),
-        _ => Ok("özgün tuş değerleri geri yazılamadı, tuşları yedekten geri yükleyin"),
-    }
+    Ok("özgün tuş değerleri geri yazıldı ve doğrulandı")
 }
 
 /// `slot` yuvasının 0..=5 girişlerini `want` yapar: yalnızca farklı girişler 80 ile yazılır, sonra
 /// 208 yeniden okunup doğrulanır (0..=5 istenen değerde, 6..=15 öncekiyle aynı).
 ///
-/// Güvenlik kuralları: `want`ta sol tık yoksa ya da yazmadan önceki (doğrulanmış) matriste sol tık
-/// yoksa aygıta yazılmaz. Sol tık yer değiştiriyorsa önce yeni sol tık girişi yazılıp geri
-/// okumayla doğrulanır, ancak ondan sonra eskisi ezilir. Uyuşmazlıkta değişen girişler özgün
-/// değerlere döndürülür (sol tıkı kazanan giriş önce) ve hata verilir. `Driver`/`Dead` görülürse
-/// hiçbir geri alma ya da okuma yapmadan hemen yukarı iletilir. Yazmadan önce `obs` (özgün
-/// matrisin yedeğe işlenmesi) çağrılır; hata verirse yazılmaz.
+/// Güvenlik kuralları: `want`ta sol tık yoksa aygıta yazılmaz; `Apply` kipinde `want`ın her girişi
+/// desteklenen bir tür olmalı ve yazmadan önceki (doğrulanmış) matriste sol tık bulunmalı.
+/// Sol tık yer değiştiriyorsa önce yeni sol tık girişi yazılıp geri okumayla doğrulanır, ancak
+/// ondan sonra eskisi ezilir. Yazma hatasında ya da uyuşmazlıkta GÖNDERİLEN girişler özgün
+/// değerlere döndürülür (iki aşamalı, bkz. `rollback`) ve hata verilir; yazmadan önceki matriste
+/// sol tık yoksa (`Restore`) geri alma yapılmaz. `Driver`/`Dead` görülürse hiçbir geri alma ya da
+/// okuma yapmadan hemen yukarı iletilir. Yazmadan önce `obs` (özgün matrisin yedeğe işlenmesi)
+/// çağrılır; hata verirse yazılmaz.
 pub fn apply_keys(
     l: &dyn MouseLink,
     slot: u8,
     want: &[Code; USER_KEYS],
     settle: Duration,
     obs: KeyObserver,
+    mode: KeyMode,
 ) -> Result<ApplyOutcome, MouseError> {
     if !l.writable() {
         return Err(MouseError::Failed(WIRED_WRITE_MSG.into()));
@@ -171,8 +218,18 @@ pub fn apply_keys(
             "Sol tık atanmamış; tuş atamaları uygulanmadı".into(),
         ));
     }
+    let allowed = |c: &Code| match mode {
+        KeyMode::Apply => is_supported(*c),
+        KeyMode::Restore => entry_kind_known(*c),
+    };
+    if !want.iter().all(allowed) {
+        return Err(MouseError::Failed(
+            "Desteklenmeyen tuş kodu var; tuş atamaları uygulanmadı".into(),
+        ));
+    }
     let before = read_matrix(l, slot)?;
-    if !before[..USER_KEYS].contains(&LEFT_CLICK) {
+    let had_left_click = before[..USER_KEYS].contains(&LEFT_CLICK);
+    if mode == KeyMode::Apply && !had_left_click {
         return Err(MouseError::Failed(
             "Farenin mevcut tuş matrisinde sol tık yok; tuşlara dokunulmadı".into(),
         ));
@@ -192,10 +249,25 @@ pub fn apply_keys(
     } else {
         vec![gaining, rest]
     };
+    let undo = |sent: &[usize]| -> Result<&'static str, MouseError> {
+        if had_left_click {
+            rollback(l, slot, &before, sent, settle)
+        } else {
+            Ok("geri alma yapılmadı (önceki matriste sol tık yoktu)")
+        }
+    };
     let mut expected = before;
     let mut packets = 0u8;
+    let mut sent: Vec<usize> = Vec::new();
     for phase in &phases {
-        packets += write_entries(l, slot, phase, want, settle)?;
+        match write_entries(l, slot, phase, want, settle, &mut sent) {
+            Ok(n) => packets += n,
+            Err(e) if is_fatal(&e) => return Err(e),
+            Err(e) => {
+                let state = undo(&sent)?;
+                return Err(MouseError::Failed(format!("yazma hatası ({e}); {state}")));
+            }
+        }
         for &i in phase {
             expected[i] = want[i];
         }
@@ -205,7 +277,7 @@ pub fn apply_keys(
             let bad: Vec<usize> = (0..MATRIX_LEN)
                 .filter(|&i| after[i] != expected[i])
                 .collect();
-            let state = rollback(l, slot, &before, &after, settle)?;
+            let state = undo(&sent)?;
             return Err(MouseError::Failed(format!(
                 "doğrulanamadı: tuş girişleri geri okumayla uyuşmuyor (girişler {bad:?}); {state}"
             )));
@@ -226,7 +298,7 @@ mod tests {
         slot: u8,
         want: &[Code; USER_KEYS],
     ) -> Result<ApplyOutcome, MouseError> {
-        apply_keys(l, slot, want, Z, &mut |_, _| Ok(()))
+        apply_keys(l, slot, want, Z, &mut |_, _| Ok(()), KeyMode::Apply)
     }
 
     fn defaults() -> [Code; USER_KEYS] {
@@ -356,6 +428,10 @@ mod tests {
         assert!(profile_codes(&p).is_err());
         p.keys = vec!["xx".into(); 6];
         assert!(profile_codes(&p).is_err());
+        // Makro gibi desteklenmeyen tür aygıta gitmeden reddedilir.
+        p.keys = defaults().iter().map(|c| code_to_hex(*c)).collect();
+        p.keys[0] = "09 01 00 00".into();
+        assert!(profile_codes(&p).is_err());
     }
 
     #[test]
@@ -411,11 +487,8 @@ mod tests {
             matches!(&e, MouseError::Failed(t) if t.contains("doğrulanamadı")),
             "{e:?}"
         );
-        assert_eq!(
-            m.0.borrow().key_writes,
-            vec![(0, 1, LC)],
-            "yalnızca yeni giriş denendi"
-        );
+        // Yeni giriş denendi ve (okumaya güvenilmediğinden) geri alındı; eski sol tık (0) hiç ezilmedi.
+        assert_eq!(m.0.borrow().key_writes, vec![(0, 1, LC), (0, 1, RC)]);
         assert_eq!(m.0.borrow().keys[0], default_matrix());
         // Normal yer değiştirme: önce yeni giriş, sonra eskisi; sol tık hiç kaybolmaz.
         let m = FakeMouse::new();
@@ -556,10 +629,17 @@ mod tests {
         let mut want = defaults();
         want[3] = [1, 0, 0xF3, 0];
         let mut seen: Vec<(u8, [u8; 64], usize)> = Vec::new();
-        let r = apply_keys(&m, 1, &want, Z, &mut |s, raw| {
-            seen.push((s, *raw, m.0.borrow().key_writes.len()));
-            Ok(())
-        });
+        let r = apply_keys(
+            &m,
+            1,
+            &want,
+            Z,
+            &mut |s, raw| {
+                seen.push((s, *raw, m.0.borrow().key_writes.len()));
+                Ok(())
+            },
+            KeyMode::Apply,
+        );
         assert!(r.is_ok());
         assert_eq!(seen.len(), 1);
         assert_eq!((seen[0].0, seen[0].2), (1, 0), "yazımdan önce, yuva 1");
@@ -570,19 +650,123 @@ mod tests {
         );
         // Değişiklik yoksa gözlemci çağrılmaz.
         let mut n = 0;
-        apply_keys(&m, 1, &want, Z, &mut |_, _| {
-            n += 1;
-            Ok(())
-        })
+        apply_keys(
+            &m,
+            1,
+            &want,
+            Z,
+            &mut |_, _| {
+                n += 1;
+                Ok(())
+            },
+            KeyMode::Apply,
+        )
         .unwrap();
         assert_eq!(n, 0);
         // Gözlemci hata verirse tuşlara dokunulmaz.
         let m = FakeMouse::new();
-        let e = apply_keys(&m, 0, &want, Z, &mut |_, _| {
-            Err(MouseError::Failed("yedek yazılamadı".into()))
-        })
+        let e = apply_keys(
+            &m,
+            0,
+            &want,
+            Z,
+            &mut |_, _| Err(MouseError::Failed("yedek yazılamadı".into())),
+            KeyMode::Apply,
+        )
         .unwrap_err();
         assert_eq!(e, MouseError::Failed("yedek yazılamadı".into()));
         assert!(m.sets().is_empty());
+    }
+
+    #[test]
+    fn rollback_stops_when_left_click_restore_is_not_verified() {
+        // Sol tık 1'de; 0 <-> 1 takası. İkinci yazımda kenar etki (geri alma tetiklenir); geri
+        // almanın ilk adımı (1 <- sol tık) düşer: kalan girişe (0 <- sağ tık) DOKUNULMAMALI.
+        let m = FakeMouse::new();
+        {
+            let mut s = m.0.borrow_mut();
+            s.keys[0][0] = RC;
+            s.keys[0][1] = LC;
+            s.key_collateral = true;
+            s.key_collateral_after = 1;
+            s.key_drop = Some(1);
+            s.key_drop_after = 2;
+        }
+        let start = m.0.borrow().keys[0];
+        let mut want = defaults();
+        want[0] = LC;
+        want[1] = RC;
+        let e = ap(&m, 0, &want).unwrap_err();
+        assert!(
+            matches!(&e, MouseError::Failed(t) if t.contains("kalan girişlere dokunulmadı")),
+            "{e:?}"
+        );
+        let idx: Vec<u8> = m.0.borrow().key_writes.iter().map(|w| w.1).collect();
+        assert_eq!(idx, vec![0, 1, 1], "geri almada 0. girişe yazılmadı");
+        // Sol tık hâlâ matriste (0. girişte).
+        assert!(m.0.borrow().keys[0][..USER_KEYS].contains(&LC));
+        assert!(left_click_never_lost(&m, 0, start));
+    }
+
+    #[test]
+    fn rollback_set_comes_from_sent_entries_not_readback() {
+        // Yazım hiç etkili olmaz (okuma özgünle aynı): yine de GÖNDERİLEN giriş özgün değerine
+        // geri yazılır; geri alınacak küme okumadan değil gönderilenlerden türer.
+        let m = FakeMouse::new();
+        m.0.borrow_mut().ignore_writes = true;
+        let mut want = defaults();
+        want[3] = [1, 0, 0xF3, 0];
+        assert!(ap(&m, 0, &want).is_err());
+        assert_eq!(
+            m.0.borrow().key_writes,
+            vec![(0, 3, [1, 0, 0xF3, 0]), (0, 3, [1, 0, 0xF4, 0])]
+        );
+    }
+
+    #[test]
+    fn unsupported_codes_are_refused_before_io_except_when_restoring_known_kinds() {
+        let macro_code = [9u8, 1, 0, 0];
+        let mut want = defaults();
+        want[0] = RC;
+        want[1] = LC;
+        want[2] = macro_code;
+        let m = FakeMouse::new();
+        let e = ap(&m, 0, &want).unwrap_err();
+        assert!(
+            matches!(&e, MouseError::Failed(t) if t.contains("Desteklenmeyen")),
+            "{e:?}"
+        );
+        assert_eq!(m.calls(), 0);
+        // Tanınmayan tür geri yüklemede de reddedilir.
+        let mut junk = want;
+        junk[2] = [7, 0, 0, 0];
+        let e = apply_keys(&m, 0, &junk, Z, &mut |_, _| Ok(()), KeyMode::Restore).unwrap_err();
+        assert!(matches!(e, MouseError::Failed(_)));
+        assert_eq!(m.calls(), 0);
+        // Yedekteki özgün makro girişi geri yüklenebilir.
+        apply_keys(&m, 0, &want, Z, &mut |_, _| Ok(()), KeyMode::Restore).unwrap();
+        assert_eq!(m.0.borrow().keys[0][2], macro_code);
+    }
+
+    #[test]
+    fn restore_mode_may_write_when_matrix_has_no_left_click_new_left_click_first() {
+        let m = FakeMouse::new();
+        // Sol tık kayıp ama matris geçerli (0. giriş sağ tık).
+        m.0.borrow_mut().keys[0][0] = RC;
+        m.0.borrow_mut().keys[0][1] = [0; 4];
+        let want = defaults();
+        // Profil uygulamasında reddedilir ...
+        assert!(ap(&m, 0, &want).is_err());
+        assert!(m.0.borrow().key_writes.is_empty());
+        // ... geri yüklemede önce sol tık girişi (0), doğrulandıktan sonra gerisi yazılır.
+        apply_keys(&m, 0, &want, Z, &mut |_, _| Ok(()), KeyMode::Restore).unwrap();
+        let idx: Vec<u8> = m.0.borrow().key_writes.iter().map(|w| w.1).collect();
+        assert_eq!(idx, vec![0, 1]);
+        assert_eq!(m.0.borrow().keys[0], default_matrix());
+        // Geçersiz (bayat) matriste geri yükleme de yazmaz.
+        let m = FakeMouse::new();
+        m.0.borrow_mut().keys[0] = [[0; 4]; 16];
+        assert!(apply_keys(&m, 0, &want, Z, &mut |_, _| Ok(()), KeyMode::Restore).is_err());
+        assert!(m.0.borrow().key_writes.is_empty());
     }
 }

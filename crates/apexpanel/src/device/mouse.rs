@@ -404,10 +404,7 @@ pub fn apply(l: &dyn MouseLink, want: &Profile, slot: u8) -> Result<ApplyOutcome
         want,
         slot,
         &mut |_, _| Ok(()),
-        KeyHooks {
-            record: &mut |_, _| Ok(()),
-            original: None,
-        },
+        &mut KeyHooks::new(&mut |_, _| Ok(()), None),
     )
 }
 
@@ -416,7 +413,7 @@ pub fn apply_observed(
     want: &Profile,
     slot: u8,
     obs: SlotObserver,
-    hooks: KeyHooks,
+    hooks: &mut KeyHooks,
 ) -> Result<ApplyOutcome, MouseError> {
     apply_profile(l, want, slot, SETTLE, obs, hooks)
 }
@@ -431,9 +428,12 @@ fn apply_profile(
     slot: u8,
     settle: Duration,
     obs: SlotObserver,
-    hooks: KeyHooks,
+    hooks: &mut KeyHooks,
 ) -> Result<ApplyOutcome, MouseError> {
-    let codes = super::keys::profile_codes(want)?.or(hooks.original);
+    let own = super::keys::profile_codes(want)?;
+    // `keys` boşken yedekteki özgün matrise dönüş: bir hata profili başarısız saymaz (uyarı).
+    let restoring = own.is_none() && hooks.original.is_some();
+    let codes = own.or(hooks.original);
     let mut w = Want::from_profile(want);
     // Bağlantının desteklemediği yüksek tarama hızı (kablolu) en yüksek değere kırpılır.
     if let (Some(max), Some(hz)) = (l.max_rate_hz(), w.rate_hz) {
@@ -441,7 +441,23 @@ fn apply_profile(
     }
     let out = apply_want(l, slot, &w, settle, obs)?;
     let Some(codes) = codes else { return Ok(out) };
-    let k = super::keys::apply_keys(l, slot, &codes, settle, hooks.record)?;
+    let k = match super::keys::apply_keys(
+        l,
+        slot,
+        &codes,
+        settle,
+        &mut *hooks.record,
+        super::keys::KeyMode::Apply,
+    ) {
+        Ok(k) => k,
+        Err(MouseError::Failed(m)) if restoring => {
+            hooks.warnings.push(format!(
+                "Yuva {slot}: özgün tuş matrisine dönülemedi, tuşlara dokunulmadı ({m})"
+            ));
+            return Ok(out);
+        }
+        Err(e) => return Err(e),
+    };
     Ok(match (out, k) {
         (ApplyOutcome::Unchanged, ApplyOutcome::Unchanged) => ApplyOutcome::Unchanged,
         (a, b) => ApplyOutcome::Written {
@@ -571,6 +587,8 @@ pub mod fake {
         pub key_drop: Option<u8>,
         /// `key_collateral` yalnızca bu kadar yazımdan SONRAKİ yazımlarda devreye girer.
         pub key_collateral_after: usize,
+        /// `key_drop` yalnızca bu kadar yazımdan SONRAKİ yazımlarda devreye girer.
+        pub key_drop_after: usize,
     }
 
     /// Fabrika matrisi (docs/protocol.md): sol, sağ, orta, ileri, geri, DPI döngüsü, 6 boş,
@@ -644,6 +662,7 @@ pub mod fake {
                 key_collateral: false,
                 key_drop: None,
                 key_collateral_after: 0,
+                key_drop_after: 0,
             }))
         }
 
@@ -767,7 +786,9 @@ pub mod fake {
                     let mut code = [0u8; 4];
                     code.copy_from_slice(&p.0[8..12]);
                     s.key_writes.push((slot, p.0[2], code));
-                    if !s.ignore_writes && s.key_drop != Some(p.0[2]) {
+                    let dropped =
+                        s.key_drop == Some(p.0[2]) && s.key_writes.len() > s.key_drop_after;
+                    if !s.ignore_writes && !dropped {
                         s.keys[usize::from(slot) % 8][idx] = code;
                         if s.key_collateral && s.key_writes.len() > s.key_collateral_after {
                             s.keys[usize::from(slot) % 8][7] = [9, 9, 9, 9];
@@ -869,24 +890,48 @@ mod tests {
         // Yedekte yuvanın özgün matrisi var: yalnızca farklı giriş yazılır.
         let m = FakeMouse::new();
         dirty(&m);
-        let h = KeyHooks {
-            record: &mut |_, _| Ok(()),
-            original: Some(orig),
-        };
+        let mut rec = |_: u8, _: &[u8; 64]| Ok(());
+        let h = &mut KeyHooks::new(&mut rec, Some(orig));
         apply_profile(&m, &p, 1, Duration::ZERO, &mut |_, _| Ok(()), h).unwrap();
         assert_eq!(m.0.borrow().key_writes, vec![(1, 3, [1, 0, 0xF4, 0])]);
         assert_eq!(m.0.borrow().keys[1], default_matrix());
         // Yedekte yok: tuşlara hiç dokunulmaz (208 bile okunmaz).
         let m = FakeMouse::new();
         dirty(&m);
-        let h = KeyHooks {
-            record: &mut |_, _| Ok(()),
-            original: None,
-        };
+        let mut rec = |_: u8, _: &[u8; 64]| Ok(());
+        let h = &mut KeyHooks::new(&mut rec, None);
         apply_profile(&m, &p, 1, Duration::ZERO, &mut |_, _| Ok(()), h).unwrap();
         assert!(m.0.borrow().key_writes.is_empty());
         assert!(m.0.borrow().log.iter().all(|(c, _)| *c != 208));
         assert_eq!(m.0.borrow().keys[1][3], [1, 0, 0xF3, 0]);
+    }
+
+    #[test]
+    fn keys_empty_profile_matrix_read_error_is_a_warning_not_a_failure() {
+        let orig = {
+            let mut o = [[0u8; 4]; 6];
+            o.copy_from_slice(&default_matrix()[..6]);
+            o
+        };
+        // Yuva 1'in 208 cevabı bozuk (geçersiz): ayarlar yine uygulanır, profil başarısız sayılmaz.
+        let m = FakeMouse::new();
+        m.0.borrow_mut().keys[1] = [[0; 4]; 16];
+        let p = Profile {
+            name: "Oyun".into(),
+            ..profile()
+        };
+        let mut rec = |_: u8, _: &[u8; 64]| Ok(());
+        let mut h = KeyHooks::new(&mut rec, Some(orig));
+        let r = apply_profile(&m, &p, 1, Duration::ZERO, &mut |_, _| Ok(()), &mut h);
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(h.warnings.len(), 1, "{:?}", h.warnings);
+        assert!(h.warnings[0].contains("özgün tuş matrisine dönülemedi"));
+        assert!(m.0.borrow().key_writes.is_empty());
+        // Kullanıcının kendi `keys` listesi bozuksa yine hata (uyarı değil).
+        let mut p2 = p.clone();
+        p2.keys = vec!["xx".into(); 6];
+        let mut h = KeyHooks::new(&mut rec, Some(orig));
+        assert!(apply_profile(&m, &p2, 1, Duration::ZERO, &mut |_, _| Ok(()), &mut h).is_err());
     }
 
     #[test]
@@ -900,10 +945,7 @@ mod tests {
             0,
             Duration::ZERO,
             &mut |_, _| Ok(()),
-            KeyHooks {
-                record: &mut |_, _| Ok(()),
-                original: None,
-            },
+            &mut KeyHooks::new(&mut |_, _| Ok(()), None),
         )
         .unwrap();
         assert!(m.0.borrow().log.iter().all(|(c, _)| *c != 80 && *c != 208));
@@ -926,10 +968,7 @@ mod tests {
                 0,
                 Duration::ZERO,
                 &mut |_, _| Ok(()),
-                KeyHooks {
-                    record: &mut |_, _| Ok(()),
-                    original: None,
-                }
+                &mut KeyHooks::new(&mut |_, _| Ok(()), None)
             ),
             Ok(ApplyOutcome::Written { packets: 2 })
         );
@@ -943,10 +982,7 @@ mod tests {
                 0,
                 Duration::ZERO,
                 &mut |_, _| Ok(()),
-                KeyHooks {
-                    record: &mut |_, _| Ok(()),
-                    original: None,
-                }
+                &mut KeyHooks::new(&mut |_, _| Ok(()), None)
             ),
             Ok(ApplyOutcome::Unchanged)
         );
@@ -959,10 +995,7 @@ mod tests {
             0,
             Duration::ZERO,
             &mut |_, _| Ok(()),
-            KeyHooks {
-                record: &mut |_, _| Ok(()),
-                original: None,
-            }
+            &mut KeyHooks::new(&mut |_, _| Ok(()), None)
         )
         .is_err());
         assert_eq!(m2.calls(), 0);
@@ -1239,10 +1272,7 @@ mod tests {
                 1,
                 Duration::ZERO,
                 &mut |_, _| Ok(()),
-                KeyHooks {
-                    record: &mut |_, _| Ok(()),
-                    original: None,
-                },
+                &mut KeyHooks::new(&mut |_, _| Ok(()), None),
             )
         };
         // 8000 Hz istendi: kablolu bağlantıda 1000 Hz yazılır; aynı istek yeniden fark çıkarmaz.

@@ -1,6 +1,6 @@
 //! `%APPDATA%\ApexPanel\config.toml` okuma, doğrulama ve yazma.
 
-use apex_proto::keys::{code_to_hex, parse_code_hex, LEFT_CLICK};
+use apex_proto::keys::{code_to_hex, is_supported, parse_code_hex, LEFT_CLICK};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -161,6 +161,13 @@ fn sanitize_keys(name: &str, keys: &mut Vec<String>) -> Option<String> {
         keys.clear();
         return Some(format!(
             "Profil '{name}': Sol tık atanmamış; tuş atamaları uygulanmadı"
+        ));
+    }
+    if let Some(bad) = codes.iter().find(|c| !is_supported(**c)) {
+        let bad = code_to_hex(*bad);
+        keys.clear();
+        return Some(format!(
+            "Profil '{name}': desteklenmeyen tuş kodu ({bad}); tuş atamaları uygulanmadı"
         ));
     }
     *keys = codes.into_iter().map(code_to_hex).collect();
@@ -594,6 +601,26 @@ mod tests {
                 "{keys:?}: {w:?}"
             );
         }
+    }
+
+    #[test]
+    fn unsupported_key_codes_are_dropped_with_warning() {
+        // Makro (09 ..) desteklenen bir tür değildir: tüm atama atılır.
+        let mut c = keys_profile(&[
+            "09 01 00 00",
+            "01 00 F1 00",
+            "01 00 F2 00",
+            "01 00 F4 00",
+            "01 00 F3 00",
+            "01 00 F0 00",
+        ]);
+        let w = c.sanitize();
+        assert!(c.profiles[0].keys.is_empty());
+        assert!(
+            w.iter()
+                .any(|m| m.contains("desteklenmeyen tuş kodu (09 01 00 00)")),
+            "{w:?}"
+        );
     }
 
     #[test]

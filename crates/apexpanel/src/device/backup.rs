@@ -151,15 +151,16 @@ pub fn ensure_in(
     // geçersiz cevap yedekte "HATA" olarak kalır. Yalnızca 208/209 yankısız cevap verir (ham
     // cevap olduğu gibi yazılır); 128/143'te yankısız cevap bayat/yanlış sayılır.
     // 208 yuva başınadır (`[1]` yuvayı seçer; cihazda doğrulandı): yuva 0 `208`, yuva 1 `208_p1`.
-    // Zorunlu okuma: bayat/boş tampon ya da sol tıksız matris yedeğe girmez (yedek alınmaz).
+    // Bayat/boş tampon ya da sol tıksız matris özgün sayılmaz: kayıt "GEÇERSİZ:" işaretiyle yazılır
+    // (yedek yine alınır, ayarlar yazılabilir); bu yuvanın tuş yazımı ise engellenir.
     for slot in [0u8, 1] {
         let r = mouse::get_raw(l, MOUSE_GET_KEYMATRIX, Some(slot))?;
-        if valid_matrix(&r).is_none() {
-            return Err(MouseError::Failed(format!(
-                "208 cevabı (yuva {slot}) geçersiz ya da sol tıksız, yedek alınamadı"
-            )));
-        }
-        put(&keys_key(slot), hex(&r));
+        let v = if valid_matrix(&r).is_some() {
+            hex(&r)
+        } else {
+            format!("GEÇERSİZ: {}", hex(&r))
+        };
+        put(&keys_key(slot), v);
     }
     put(
         &MOUSE_GET_FNMATRIX.to_string(),
@@ -223,31 +224,103 @@ pub fn original_keys(path: &Path, slot: u8) -> Option<[Code; USER_KEYS]> {
     Some(k)
 }
 
-/// Yuvanın tuş matrisini yazmadan önce (doğrulanmış 208 okumasıyla) yedeğe `208`/`208_p<yuva>`
-/// olarak ekler; yuvanın yedekte zaten geçerli kaydı varsa dokunmaz. Geçersiz okuma ya da yazılamama
-/// hatadır (çağıran tuşlara dokunmaz).
+/// ApexPanel'in tuş yazdığı yuvaların listesi (yedek dosyasının kökünde).
+const WRITTEN_KEY: &str = "tus_yazilan_yuvalar";
+
+fn written_slots_of(doc: &serde_json::Value) -> Vec<u8> {
+    doc.get(WRITTEN_KEY)
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// ApexPanel'in daha önce tuş yazdığı yuvalar (ilk tuş yazımında eklenir, yedekten geri yüklemede
+/// temizlenir). Dosya okunamazsa boş.
+pub fn keys_written_slots(path: &Path) -> Vec<u8> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .map(|d| written_slots_of(&d))
+        .unwrap_or_default()
+}
+
+/// `keys` alanı boş bir profilde yuvayı döndürülecek özgün ilk 6 giriş: yalnızca ApexPanel'in daha
+/// önce tuş yazdığı yuvalar için (kullanıcının başka araçla yaptığı değişikliklere dokunulmaz).
+pub fn original_keys_to_restore(path: &Path, slot: u8) -> Option<[Code; USER_KEYS]> {
+    keys_written_slots(path)
+        .contains(&slot)
+        .then(|| original_keys(path, slot))
+        .flatten()
+}
+
+fn write_doc(path: &Path, doc: &serde_json::Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// Yuvanın tuş matrisini ilk yazımdan önce (doğrulanmış 208 okumasıyla) yedeğe `208`/`208_p<yuva>`
+/// olarak ekler ve yuvayı `tus_yazilan_yuvalar` listesine işler. Yedekte yuvanın kaydı VARSA
+/// (geçerli ya da geçersiz) ASLA ezilmez: geçerliyse yalnızca liste güncellenir, geçersizse hata
+/// verilir. Geçersiz okuma ya da yazılamama hatadır (çağıran tuşlara dokunmaz).
 pub fn record_slot_208(path: &Path, slot: u8, raw: &[u8; 64]) -> Result<(), MouseError> {
     let io = |m: String| MouseError::Failed(format!("Tuş matrisi yedeği yazılamadı: {m}"));
-    if valid_matrix(raw).is_none() {
-        return Err(io("208 okuması geçersiz ya da sol tıksız".into()));
-    }
-    if original_keys(path, slot).is_some() {
-        return Ok(());
-    }
     let text = std::fs::read_to_string(path).map_err(|e| io(e.to_string()))?;
     let mut doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| io(e.to_string()))?;
+    let key = keys_key(slot);
     let fare = doc
         .get_mut("fare")
         .and_then(|f| f.as_object_mut())
         .ok_or_else(|| io("\"fare\" bölümü yok".into()))?;
-    fare.insert(keys_key(slot), serde_json::Value::String(hex(raw)));
-    let text = serde_json::to_string_pretty(&doc).map_err(|e| io(e.to_string()))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| io(e.to_string()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        io(e.to_string())
-    })
+    let mut changed = false;
+    match fare.get(&key) {
+        Some(v) => {
+            if v.as_str()
+                .and_then(parse_hex)
+                .and_then(|r| valid_matrix(&r))
+                .is_none()
+            {
+                return Err(io(format!(
+                    "yedekte yuva {slot} için {key} kaydı var ama geçersiz; tuşlara dokunulmadı"
+                )));
+            }
+        }
+        None => {
+            if valid_matrix(raw).is_none() {
+                return Err(io("208 okuması geçersiz ya da sol tıksız".into()));
+            }
+            fare.insert(key, serde_json::Value::String(hex(raw)));
+            changed = true;
+        }
+    }
+    let mut written = written_slots_of(&doc);
+    if !written.contains(&slot) {
+        written.push(slot);
+        written.sort_unstable();
+        doc[WRITTEN_KEY] = serde_json::json!(written);
+        changed = true;
+    }
+    if changed {
+        write_doc(path, &doc).map_err(io)?;
+    }
+    Ok(())
+}
+
+/// Geri yükleme sonrası listeyi `remaining` yuvalarına indirir (boşsa temizler): tuşu geri
+/// yüklenemeyen yuvalar "ApexPanel yazdı" olarak işli kalır.
+fn set_written_slots(path: &Path, remaining: &[u8]) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    doc[WRITTEN_KEY] = serde_json::json!(remaining);
+    write_doc(path, &doc)
 }
 
 /// Yedek dosyasından çözülmüş değerler.
@@ -437,11 +510,36 @@ fn restore_with(
     for (slot, w) in &plan {
         mouse::apply_want(l, *slot, w, settle, &mut |_, _| Ok(()))?;
     }
-    // Tuşlar: kaydı geçerli yuvalar (80 `[1]` yuvayı seçer, etkin yuva fark etmez).
+    // Tuşlar: kaydı geçerli yuvalar (80 `[1]` yuvayı seçer, etkin yuva fark etmez). Bir yuvanın tuş
+    // hatası uyarıya çevrilir ve döngü sürer; cihaz kopması/sürücü/uyku hemen yukarı iletilir.
+    let mut warnings = b.key_warnings;
+    let mut failed_slots = Vec::new();
     for (slot, codes) in &b.keys {
-        keys::apply_keys(l, *slot, codes, settle, &mut |_, _| Ok(()))?;
+        match keys::apply_keys(
+            l,
+            *slot,
+            codes,
+            settle,
+            &mut |_, _| Ok(()),
+            keys::KeyMode::Restore,
+        ) {
+            Ok(_) => {}
+            Err(MouseError::Failed(m)) => {
+                warnings.push(format!(
+                    "Yuva {slot} tuşları geri yüklenemedi ({m}); öteki yuvalara devam edildi"
+                ));
+                failed_slots.push(*slot);
+            }
+            Err(e) => return Err(e),
+        }
     }
-    Ok(b.key_warnings)
+    // Geri yükleme sonrası "ApexPanel tuş yazdı" listesi boşalır (geri yüklenemeyen yuvalar kalır).
+    if keys_written_slots(path) != failed_slots {
+        if let Err(m) = set_written_slots(path, &failed_slots) {
+            warnings.push(format!("Yedekteki tuş yazım listesi güncellenemedi: {m}"));
+        }
+    }
+    Ok(warnings)
 }
 
 #[cfg(test)]
@@ -716,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn ensure_rejects_invalid_keymatrix_and_takes_no_backup() {
+    fn ensure_marks_invalid_keymatrix_but_still_takes_backup() {
         for bad in [[[0u8; 4]; 16], {
             // Sol tıksız ama matrise benzeyen.
             let mut k = default_matrix();
@@ -727,18 +825,88 @@ mod tests {
                 let t = Tmp::new("badmatrix");
                 let m = FakeMouse::new();
                 m.0.borrow_mut().keys[slot] = bad;
-                let e = ensure_in(&m, &None, &t.0).unwrap_err();
+                // Yedek yine alınır (ayarlar yazılabilir) ...
+                let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+                assert!(valid_backup(&path, &t.0));
+                let doc = doc_of(&path);
+                let (bad_key, good_key) = if slot == 0 {
+                    ("208", "208_p1")
+                } else {
+                    ("208_p1", "208")
+                };
+                assert!(doc["fare"][bad_key]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("GEÇERSİZ:"));
+                assert!(doc["fare"][good_key]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("01 00 F0"));
+                // ... yalnızca o yuvanın tuş yazımı/geri dönüşü engellenir.
+                assert!(original_keys(&path, slot as u8).is_none());
+                assert!(original_keys(&path, 1 - slot as u8).is_some());
+                let raw = [1u8, 0, 0xF0, 0].repeat(16);
+                let raw: [u8; 64] = raw.try_into().unwrap();
+                let e = record_slot_208(&path, slot as u8, &raw).unwrap_err();
                 assert!(
-                    matches!(&e, MouseError::Failed(s) if s.contains("208") && s.contains("yedek alınamadı")),
+                    matches!(&e, MouseError::Failed(s) if s.contains("geçersiz")),
                     "{e:?}"
                 );
-                assert!(oldest_valid(&t.0).is_none());
-                assert!(
-                    std::fs::read_dir(&t.0).unwrap().next().is_none(),
-                    "dosya yazılmadı"
-                );
+                // Geçersiz kayıt ezilmedi.
+                assert!(doc_of(&path)["fare"][bad_key]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("GEÇERSİZ:"));
             }
         }
+    }
+
+    #[test]
+    fn written_slots_list_gates_original_restore_and_restore_clears_it() {
+        let t = Tmp::new("written");
+        let m = FakeMouse::new();
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        assert!(keys_written_slots(&path).is_empty());
+        // Yazılmamış yuvada özgün matrise dönüş yok (kullanıcının dış değişikliğine dokunulmaz).
+        assert!(original_keys_to_restore(&path, 1).is_none());
+        let mut raw = [0u8; 64];
+        for (i, e) in default_matrix().iter().enumerate() {
+            raw[4 * i..4 * i + 4].copy_from_slice(e);
+        }
+        record_slot_208(&path, 1, &raw).unwrap();
+        assert_eq!(keys_written_slots(&path), vec![1]);
+        assert!(original_keys_to_restore(&path, 1).is_some());
+        assert!(original_keys_to_restore(&path, 0).is_none());
+        // Özgün kayıt değişmez; ikinci çağrı listeyi çoğaltmaz.
+        let before = doc_of(&path)["fare"]["208_p1"].clone();
+        record_slot_208(&path, 1, &raw).unwrap();
+        assert_eq!(doc_of(&path)["fare"]["208_p1"], before);
+        assert_eq!(keys_written_slots(&path), vec![1]);
+        // Yedekten geri yükleme listeyi boşaltır.
+        restore_with(&m, &path, Duration::ZERO).unwrap();
+        assert!(keys_written_slots(&path).is_empty());
+        assert!(valid_backup(&path, &t.0));
+    }
+
+    #[test]
+    fn restore_continues_with_next_slot_when_one_slot_keys_fail() {
+        let t = Tmp::new("slotfail");
+        let m = FakeMouse::new();
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        // Yuva 0'ın matrisi bozuk (geçersiz okuma): o yuvanın tuşu uyarıya döner; yuva 1 yine
+        // geri yüklenir.
+        m.0.borrow_mut().keys[0] = [[0; 4]; 16];
+        m.0.borrow_mut().keys[1][3] = [1, 0, 0xF3, 0];
+        record_slot_208(&path, 0, &[1u8, 0, 0xF0, 0].repeat(16).try_into().unwrap()).unwrap();
+        let w = restore_with(&m, &path, Duration::ZERO).unwrap();
+        assert!(
+            w.iter()
+                .any(|x| x.contains("Yuva 0 tuşları geri yüklenemedi")),
+            "{w:?}"
+        );
+        assert_eq!(m.0.borrow().keys[1], default_matrix());
+        // Başarısız yuva "ApexPanel yazdı" listesinde kalır.
+        assert_eq!(keys_written_slots(&path), vec![0]);
     }
 
     #[test]

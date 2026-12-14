@@ -97,6 +97,8 @@ pub enum Step {
     Applied {
         profile: Profile,
         outcome: ApplyOutcome,
+        /// Profili başarısız saymayan uyarılar (ör. özgün tuş matrisine dönülemedi).
+        warnings: Vec<String>,
     },
     /// Fare uyuyor: bekleyen profil korundu.
     Asleep,
@@ -176,12 +178,18 @@ pub fn run_pending(
             "Yedek yolu yok; tuşlara dokunulmadı".into(),
         )),
     };
-    let hooks = keys::KeyHooks {
-        record: &mut record_keys,
-        original: path.as_deref().and_then(|p| backup::original_keys(p, slot)),
-    };
-    match mouse::apply_observed(l, &profile, slot, &mut record, hooks) {
-        Ok(outcome) => Step::Applied { profile, outcome },
+    // Özgün matrise dönüş yalnızca ApexPanel'in daha önce tuş yazdığı yuvalarda yapılır.
+    let mut hooks = keys::KeyHooks::new(
+        &mut record_keys,
+        path.as_deref()
+            .and_then(|p| backup::original_keys_to_restore(p, slot)),
+    );
+    match mouse::apply_observed(l, &profile, slot, &mut record, &mut hooks) {
+        Ok(outcome) => Step::Applied {
+            profile,
+            outcome,
+            warnings: hooks.warnings,
+        },
         Err(MouseError::Failed(m)) => Step::Failed(m),
         // Uyku, kopma, sürücü: profil korunur (yeniden uygulama farkı yeniden çıkarır).
         Err(e) => early(gate, profile, e),
@@ -668,12 +676,17 @@ impl Worker {
         self.note_backup(&before);
         match step {
             Step::Idle => {}
-            Step::Applied { profile, .. } => {
+            Step::Applied {
+                profile, warnings, ..
+            } => {
                 self.last_error = None;
                 self.status.dpi_stages = profile.dpi_stages.clone();
                 self.status.active_stage = profile.active_stage;
                 self.emit_status();
                 self.sink.send(AppEvent::ProfileApplied(profile.name));
+                for w in warnings {
+                    self.report(w);
+                }
             }
             Step::Asleep => self.emit_status(),
             Step::Dead(_) => self.lost(),
@@ -985,6 +998,23 @@ mod tests {
         let step = run_pending(&mut gate, &m, &mut backup, &t.0);
         assert!(matches!(step, Step::Applied { .. }), "{step:?}");
         assert_eq!(m.0.borrow().keys[1], default_matrix());
+    }
+
+    #[test]
+    fn keys_empty_profile_does_not_undo_changes_made_outside_apexpanel() {
+        let t = Tmp::new("ext");
+        let m = FakeMouse::new();
+        let path = backup::ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        let mut backup = Some(path.to_string_lossy().into_owned());
+        // Kullanıcı ApexPanel kapalıyken AJAZZ yazılımıyla yuva 1'in 3. girişini değiştirdi;
+        // ApexPanel bu yuvaya hiç tuş yazmadı: tuşsuz profil bu değişikliği geri almamalı.
+        m.0.borrow_mut().keys[1][3] = [1, 0, 0xF3, 0];
+        let mut gate = ready_gate();
+        gate.set_pending(profile("Başka", 1000), 1);
+        let step = run_pending(&mut gate, &m, &mut backup, &t.0);
+        assert!(matches!(step, Step::Applied { .. }), "{step:?}");
+        assert!(m.0.borrow().key_writes.is_empty());
+        assert_eq!(m.0.borrow().keys[1][3], [1, 0, 0xF3, 0]);
     }
 
     #[test]
