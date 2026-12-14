@@ -103,6 +103,9 @@ pub enum KeyMode {
     /// Profil uygulaması: `want`ın her girişi desteklenen bir tür (`is_supported`) olmalı ve
     /// yazmadan önceki matriste sol tık bulunmalı.
     Apply,
+    /// `keys` boş profilde yedekteki özgün matrise dönüş: girişler tanımlı herhangi bir tür olabilir
+    /// (makro dahil), ama `Apply` gibi yazmadan önceki matriste sol tık bulunmalıdır.
+    Original,
     /// Yedekten geri yükleme: `want` yedekteki özgün girişlerdir (tanımlı her tür olabilir);
     /// mevcut matriste sol tık olmasa da yazılır (önce sol tık girişi, doğrulamalı). Matrisin
     /// kendisi `read_matrix` ile geçerli olmalıdır.
@@ -220,7 +223,7 @@ pub fn apply_keys(
     }
     let allowed = |c: &Code| match mode {
         KeyMode::Apply => is_supported(*c),
-        KeyMode::Restore => entry_kind_known(*c),
+        KeyMode::Restore | KeyMode::Original => entry_kind_known(*c),
     };
     if !want.iter().all(allowed) {
         return Err(MouseError::Failed(
@@ -229,7 +232,7 @@ pub fn apply_keys(
     }
     let before = read_matrix(l, slot)?;
     let had_left_click = before[..USER_KEYS].contains(&LEFT_CLICK);
-    if mode == KeyMode::Apply && !had_left_click {
+    if mode != KeyMode::Restore && !had_left_click {
         return Err(MouseError::Failed(
             "Farenin mevcut tuş matrisinde sol tık yok; tuşlara dokunulmadı".into(),
         ));
@@ -746,6 +749,23 @@ mod tests {
         // Yedekteki özgün makro girişi geri yüklenebilir.
         apply_keys(&m, 0, &want, Z, &mut |_, _| Ok(()), KeyMode::Restore).unwrap();
         assert_eq!(m.0.borrow().keys[0][2], macro_code);
+    }
+
+    #[test]
+    fn original_mode_accepts_known_kinds_but_keeps_left_click_guard() {
+        let macro_code = [9u8, 1, 0, 0];
+        let mut orig = defaults();
+        orig[2] = macro_code;
+        // Matriste sol tık var: makroyu içeren özgün matrise dönüş yazılır.
+        let m = FakeMouse::new();
+        apply_keys(&m, 0, &orig, Z, &mut |_, _| Ok(()), KeyMode::Original).unwrap();
+        assert_eq!(m.0.borrow().keys[0][2], macro_code);
+        // Matriste sol tık yoksa (geçerli matris olsa da) yazılmaz.
+        let m = FakeMouse::new();
+        m.0.borrow_mut().keys[0][0] = RC;
+        m.0.borrow_mut().keys[0][1] = [0; 4];
+        assert!(apply_keys(&m, 0, &orig, Z, &mut |_, _| Ok(()), KeyMode::Original).is_err());
+        assert!(m.0.borrow().key_writes.is_empty());
     }
 
     #[test]

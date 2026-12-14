@@ -1615,9 +1615,30 @@ pub fn debounce_target(orig: u8) -> u8 {
     }
 }
 
+/// Aygıta başka dokunuş yapılmaması gereken hatalar: orijinal sürücü çalışıyor, aygıt G/Ç'si
+/// koptu ya da süzgeç reddetti (paket hiç gitmedi). Bu hatalardan sonra geri yazma/okuma yapılmaz.
+fn is_fatal_hid(e: &HidError) -> bool {
+    matches!(
+        e,
+        HidError::OriginalDriverRunning
+            | HidError::Hid(_)
+            | HidError::NotFound
+            | HidError::Blocked(_)
+    )
+}
+
 /// Doğrudan okur ve cevabın geçerli olduğunu doğrular (`read_mouse`un kablolu karşılığı).
 fn wired_read(io: &dyn WiredIo, req: &Packet) -> Result<[u8; 64], ProbeError> {
-    let r = io.get(req)?;
+    wired_read_flag(io, req, &mut false)
+}
+
+/// `wired_read`; ölümcül bir HID hatasında (`is_fatal_hid`) `fatal` işaretlenir.
+fn wired_read_flag(
+    io: &dyn WiredIo,
+    req: &Packet,
+    fatal: &mut bool,
+) -> Result<[u8; 64], ProbeError> {
+    let r = io.get(req).inspect_err(|e| *fatal |= is_fatal_hid(e))?;
     if validity(req, &r) != "geçerli" {
         return Err(ProbeError(format!(
             "geçersiz cevap (bayat tampon ya da boş):\n{}",
@@ -1639,7 +1660,9 @@ fn wired_read_matrix(io: &dyn WiredIo, slot: u8) -> Result<[u8; 64], ProbeError>
     Ok(r)
 }
 
-/// Orijinal ayarı geri yazar (değişikliksiz `plan`), bekler, geri okur; `[8..64]` özgünle aynı mı.
+/// Orijinal ayarı geri yazar (değişikliksiz `plan`), bekler, geri okur; `[8..64]` (212 için
+/// başlıktaki `[1..7]` de: yuva, etkin kademe, kademe sayısı) özgünle aynı mı. Orijinal sürücü ya da
+/// aygıt kopması görülürse okuma yapılmadan hemen `false` döner.
 fn wired_restore(
     io: &dyn WiredIo,
     plan: &Plan,
@@ -1653,15 +1676,27 @@ fn wired_restore(
         hexdump(&plan.packet.0)
     ));
     let sent = io.set(&plan.packet);
+    if let Err(e) = &sent {
+        if is_fatal_hid(e) {
+            emit(format!("geri yazma hatası: {e}"));
+            emit("UYARI: özgün değer geri DOĞRULANAMADI; yedekten elle geri yükleyin".to_string());
+            return false;
+        }
+    }
     sleep(settle);
     let read = wired_read(io, req);
+    let hdr = if req.cmd() == MOUSE_GET_OPTIONPARAM1 {
+        1
+    } else {
+        7
+    };
     let ok = match (&sent, &read) {
         (Ok(()), Ok(after)) => {
             emit(format!(
                 "geri okuma [8..64]: {}",
                 diff_report(original, after)
             ));
-            original[8..64] == after[8..64]
+            original[hdr..7] == after[hdr..7] && original[8..64] == after[8..64]
         }
         _ => {
             if let Err(e) = &sent {
@@ -1682,14 +1717,25 @@ fn wired_restore(
 }
 
 /// (b) adımı: debounce'u `target`a yazar ve geri okur; özgün değere dönüş çağıranın işidir.
-/// `sent` SET'in gönderilmeye başlandığını işaretler (hata olsa da özgün değer geri yazılır).
+/// (b) adımının ilerleme durumu.
+#[derive(Default)]
+struct StepState {
+    /// SET gerçekten gönderildi (hata olsa da özgün değer geri yazılır).
+    sent: bool,
+    /// Orijinal sürücü ya da aygıt kopması görüldü: bundan sonra aygıta dokunulmaz.
+    fatal: bool,
+}
+
+/// `st.sent` SET'in gerçekten gönderildiğini işaretler (hata olsa da özgün değer geri yazılır);
+/// paket hiç gitmediyse (süzgeç/sürücü/aygıt hatası) işaretlenmez. `fatal`, orijinal sürücü ya da
+/// aygıt kopması görüldüğünü işaretler: bundan sonra aygıta dokunulmaz.
 fn wired_debounce_step(
     io: &dyn WiredIo,
     req: &Packet,
     before: &[u8; 64],
     target: u8,
     settle: Duration,
-    sent: &mut bool,
+    st: &mut StepState,
     emit: &mut dyn FnMut(String),
 ) -> Result<(), ProbeError> {
     let plan = build_set_debounce(before, target)?;
@@ -1698,10 +1744,20 @@ fn wired_debounce_step(
         decode_options0(before).map_err(err_text)?.debounce_ms,
         hexdump(&plan.packet.0)
     ));
-    *sent = true;
-    io.set(&plan.packet)?;
+    match io.set(&plan.packet) {
+        Ok(()) => st.sent = true,
+        Err(e) if is_fatal_hid(&e) => {
+            st.fatal = true;
+            return Err(e.into());
+        }
+        Err(e) => {
+            // Zaman aşımı gibi: paket gitmiş olabilir, özgün değer geri yazılır.
+            st.sent = true;
+            return Err(e.into());
+        }
+    }
     sleep(settle);
-    let after = wired_read(io, req)?;
+    let after = wired_read_flag(io, req, &mut st.fatal)?;
     emit(format!(
         "geri okuma [8..64]: {}",
         diff_report(before, &after)
@@ -1800,8 +1856,22 @@ fn wired_check(
 
     // --- (b) debounce'u değiştir, özgün değere döndür ---
     let target = debounce_target(o.debounce_ms);
-    let mut sent = false;
-    let res_b = wired_debounce_step(io, &req211, &r211, target, settle, &mut sent, emit);
+    let mut st = StepState::default();
+    let res_b = wired_debounce_step(io, &req211, &r211, target, settle, &mut st, emit);
+    let (sent, fatal) = (st.sent, st.fatal);
+    if fatal {
+        // Orijinal sürücü ya da aygıt kopması: geri yazma/okuma yapılmaz.
+        let e = res_b.err().map_or(String::new(), |e| e.to_string());
+        return Err(ProbeError(if sent {
+            format!(
+                "(b) aygıt erişimi kesildi; debounce özgün değere ({} ms) geri yazılamadı, \
+                 yedekten geri yükleyin ({e})",
+                o.debounce_ms
+            )
+        } else {
+            format!("(b) aygıt erişimi kesildi, paket gönderilmedi ({e})")
+        }));
+    }
     if sent {
         let restored = wired_restore(io, &same0, &req211, &r211, settle, emit);
         if !restored {
@@ -1832,7 +1902,8 @@ fn wired_check(
         "geri okuma [8..64]: {}",
         diff_report(&r212, &after_c)
     ));
-    if r212[8..64] != after_c[8..64] {
+    // 212 başlığı da (yuva [1], etkin kademe [2], kademe sayısı [3]) değişmemeli.
+    if r212[1..7] != after_c[1..7] || r212[8..64] != after_c[8..64] {
         let restored = wired_restore(io, &same1, &req212, &r212, settle, emit);
         return Err(ProbeError(format!(
             "(c) DOĞRULANAMADI: 84 değişikliksiz yazımdan sonra 212 değişti; özgün değer {}",
@@ -2474,6 +2545,12 @@ mod tests {
         DebounceAlways,
         /// İlk 84 yazımı bir baytı bozar.
         Set84Once,
+        /// İlk 84 yazımı başlıktaki etkin kademe baytını (`[2]`) bozar.
+        Set84HeaderOnce,
+        /// (b) adımındaki SET (2. SET) orijinal sürücü hatası verir; paket gitmez.
+        DriverOnSet2,
+        /// (b) SET'inden sonraki her okuma orijinal sürücü hatası verir.
+        DriverAfterSet2,
     }
 
     struct WState {
@@ -2524,6 +2601,9 @@ mod tests {
     impl WiredIo for FakeWired {
         fn get(&self, p: &Packet) -> Result<[u8; 64], HidError> {
             let s = self.0.borrow();
+            if s.fault == Fault::DriverAfterSet2 && s.sets.len() >= 2 {
+                return Err(HidError::OriginalDriverRunning);
+            }
             match p.cmd() {
                 211 => {
                     let mut r = s.o0;
@@ -2549,6 +2629,9 @@ mod tests {
         fn set(&self, p: &Packet) -> Result<(), HidError> {
             check(p.cmd(), SafetyMode::Write)?;
             let mut s = self.0.borrow_mut();
+            if s.fault == Fault::DriverOnSet2 && s.sets.len() == 1 {
+                return Err(HidError::OriginalDriverRunning);
+            }
             s.sets.push(*p);
             match p.cmd() {
                 83 => {
@@ -2574,6 +2657,10 @@ mod tests {
                     if s.fault == Fault::Set84Once && !s.fired {
                         s.fired = true;
                         r[8] ^= 0x01;
+                    }
+                    if s.fault == Fault::Set84HeaderOnce && !s.fired {
+                        s.fired = true;
+                        r[2] ^= 0x01;
                     }
                     s.o1[a] = r;
                 }
@@ -2677,6 +2764,38 @@ mod tests {
         );
         assert_eq!(f.sets(), vec![83, 83, 83, 84, 84]);
         assert_eq!(f.0.borrow().o1[0][8..64], o1[8..64]);
+    }
+
+    #[test]
+    fn wired_check_set84_header_mismatch_is_detected_and_restored() {
+        let f = FakeWired::new(1000, Fault::Set84HeaderOnce);
+        let o1 = f.0.borrow().o1[0];
+        let (r, _) = run_check(&f, true);
+        let e = r.unwrap_err().0;
+        assert!(e.contains("(c) DOĞRULANAMADI"), "{e}");
+        assert_eq!(f.sets(), vec![83, 83, 83, 84, 84]);
+        assert_eq!(f.0.borrow().o1[0][1..7], o1[1..7], "başlık geri geldi");
+    }
+
+    #[test]
+    fn wired_check_driver_error_on_step_b_set_sends_and_restores_nothing() {
+        let f = FakeWired::new(1000, Fault::DriverOnSet2);
+        let (r, out) = run_check(&f, true);
+        let e = r.unwrap_err().0;
+        assert!(e.contains("paket gönderilmedi"), "{e}");
+        assert_eq!(f.sets(), vec![83], "yalnızca (a); geri yazma yok");
+        assert!(!out.contains("UYARI"), "{out}");
+        assert!(!out.contains("geri yazılıyor"), "{out}");
+    }
+
+    #[test]
+    fn wired_check_driver_error_after_step_b_set_does_not_touch_device_again() {
+        let f = FakeWired::new(1000, Fault::DriverAfterSet2);
+        let (r, out) = run_check(&f, true);
+        let e = r.unwrap_err().0;
+        assert!(e.contains("geri yazılamadı"), "{e}");
+        assert_eq!(f.sets(), vec![83, 83], "geri yazma (3. SET) yapılmadı");
+        assert!(!out.contains("geri yazılıyor"), "{out}");
     }
 
     #[test]

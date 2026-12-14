@@ -23,6 +23,13 @@ fn hex(b: &[u8]) -> String {
         .join(" ")
 }
 
+/// `208`/`208_p<N>` kaydı: `apexprobe backup` bu kayıtları `YANKISIZ:` önekiyle yazar (cevap komut
+/// yankısı taşımaz); önek soyulur. Öteki kayıtlar (yankılı 211/212...) sıkı `parse_hex` ile okunur.
+fn parse_keys_hex(s: &str) -> Option<[u8; 64]> {
+    let s = s.trim();
+    parse_hex(s.strip_prefix("YANKISIZ:").unwrap_or(s))
+}
+
 fn parse_hex(s: &str) -> Option<[u8; 64]> {
     let mut out = [0u8; 64];
     let mut n = 0;
@@ -217,7 +224,7 @@ fn valid_matrix(raw: &[u8; 64]) -> Option<[Code; MATRIX_LEN]> {
 /// `None`.
 pub fn original_keys(path: &Path, slot: u8) -> Option<[Code; USER_KEYS]> {
     let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-    let raw = parse_hex(doc.get("fare")?.get(keys_key(slot))?.as_str()?)?;
+    let raw = parse_keys_hex(doc.get("fare")?.get(keys_key(slot))?.as_str()?)?;
     let e = valid_matrix(&raw)?;
     let mut k = [[0u8; 4]; USER_KEYS];
     k.copy_from_slice(&e[..USER_KEYS]);
@@ -284,7 +291,7 @@ pub fn record_slot_208(path: &Path, slot: u8, raw: &[u8; 64]) -> Result<(), Mous
     match fare.get(&key) {
         Some(v) => {
             if v.as_str()
-                .and_then(parse_hex)
+                .and_then(parse_keys_hex)
                 .and_then(|r| valid_matrix(&r))
                 .is_none()
             {
@@ -385,7 +392,7 @@ fn load(path: &Path) -> Result<Backup, MouseError> {
         let entries = fare
             .get(&key)
             .and_then(|v| v.as_str())
-            .and_then(parse_hex)
+            .and_then(parse_keys_hex)
             .and_then(|r| valid_matrix(&r));
         match (fare.get(&key), entries) {
             // Yuva 0 ve 1 her yedekte beklenir; ötekiler yalnızca varsa geri yüklenir.
@@ -507,12 +514,24 @@ fn restore_with(
     for (_, w) in &plan {
         w.validate()?;
     }
+    // Kabloda hız üst sınırı (`apply_want` de kırpar): yedek 2.4G'den alınmışsa kullanıcı bilsin.
+    let mut warnings = b.key_warnings;
+    if let Some(max) = l.max_rate_hz() {
+        for (slot, w) in &mut plan {
+            if let Some(hz) = w.rate_hz.filter(|&hz| hz > max) {
+                warnings.push(format!(
+                    "Yuva {slot}: yedekteki tarama hızı {hz} Hz bu bağlantıda desteklenmiyor, \
+                     {max} Hz olarak geri yüklendi"
+                ));
+                w.rate_hz = Some(max);
+            }
+        }
+    }
     for (slot, w) in &plan {
         mouse::apply_want(l, *slot, w, settle, &mut |_, _| Ok(()))?;
     }
     // Tuşlar: kaydı geçerli yuvalar (80 `[1]` yuvayı seçer, etkin yuva fark etmez). Bir yuvanın tuş
     // hatası uyarıya çevrilir ve döngü sürer; cihaz kopması/sürücü/uyku hemen yukarı iletilir.
-    let mut warnings = b.key_warnings;
     let mut failed_slots = Vec::new();
     for (slot, codes) in &b.keys {
         match keys::apply_keys(
@@ -533,8 +552,11 @@ fn restore_with(
             Err(e) => return Err(e),
         }
     }
-    // Geri yükleme sonrası "ApexPanel tuş yazdı" listesi boşalır (geri yüklenemeyen yuvalar kalır).
-    if keys_written_slots(path) != failed_slots {
+    // Geri yükleme sonrası "ApexPanel tuş yazdı" listesi boşalır; yalnızca ÖNCEDEN listede olup
+    // geri yüklenemeyen yuvalar kalır (daha önce yazılmamış yuva listeye girmez).
+    let written = keys_written_slots(path);
+    failed_slots.retain(|s| written.contains(s));
+    if written != failed_slots {
         if let Err(m) = set_written_slots(path, &failed_slots) {
             warnings.push(format!("Yedekteki tuş yazım listesi güncellenemedi: {m}"));
         }
@@ -886,6 +908,91 @@ mod tests {
         restore_with(&m, &path, Duration::ZERO).unwrap();
         assert!(keys_written_slots(&path).is_empty());
         assert!(valid_backup(&path, &t.0));
+    }
+
+    #[test]
+    fn restore_on_wired_link_clamps_rate_and_warns() {
+        use apex_proto::rate_code;
+        let t = Tmp::new("wiredrate");
+        let m = FakeMouse::new();
+        m.0.borrow_mut().o0[0][9] = rate_code(4000).unwrap();
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        // Fare sonradan 500 Hz'e alındı; yedek 2.4G'den 4000 Hz ile alınmıştı.
+        m.0.borrow_mut().o0[0][9] = rate_code(500).unwrap();
+        let wired = WiredFake {
+            mouse: std::rc::Rc::new(m),
+            write: true,
+        };
+        let w = restore_with(&wired, &path, Duration::ZERO).unwrap();
+        assert!(
+            w.iter()
+                .any(|x| x.contains("4000 Hz") && x.contains("1000 Hz")),
+            "{w:?}"
+        );
+        assert_eq!(
+            wired.mouse.0.borrow().o0[0][9],
+            rate_code(1000).unwrap(),
+            "1000 Hz üstü kabloda yazılmadı"
+        );
+        // Alıcıda (sınırsız) aynı yedek 4000 Hz olarak geri yüklenir, uyarı yok.
+        let m2 = FakeMouse::new();
+        m2.0.borrow_mut().o0[0][9] = rate_code(500).unwrap();
+        let w = restore_with(&m2, &path, Duration::ZERO).unwrap();
+        assert!(w.iter().all(|x| !x.contains("Hz")), "{w:?}");
+        assert_eq!(m2.0.borrow().o0[0][9], rate_code(4000).unwrap());
+    }
+
+    #[test]
+    fn apexprobe_style_yankisiz_key_records_are_readable() {
+        let t = Tmp::new("yankisiz");
+        let m = FakeMouse::new();
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        let mut doc = doc_of(&path);
+        for k in ["208", "208_p1"] {
+            let v = doc["fare"][k].as_str().unwrap().to_string();
+            doc["fare"][k] = serde_json::Value::String(format!("YANKISIZ: {v}"));
+        }
+        std::fs::write(&path, doc.to_string()).unwrap();
+        assert!(original_keys(&path, 0).is_some() && original_keys(&path, 1).is_some());
+        // Kayıt var ve geçerli: yazılan yuva listesi güncellenir, kayıt ezilmez.
+        let mut raw = [0u8; 64];
+        for (i, e) in default_matrix().iter().enumerate() {
+            raw[4 * i..4 * i + 4].copy_from_slice(e);
+        }
+        record_slot_208(&path, 1, &raw).unwrap();
+        assert!(doc_of(&path)["fare"]["208_p1"]
+            .as_str()
+            .unwrap()
+            .starts_with("YANKISIZ:"));
+        // Geri yüklemede tuşlar atlanmaz.
+        m.0.borrow_mut().keys[0][3] = [1, 0, 0xF3, 0];
+        let w = restore_with(&m, &path, Duration::ZERO).unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(m.0.borrow().keys[0], default_matrix());
+        // Yankılı kayıtlarda (211) önek kabul EDİLMEZ.
+        let mut doc = doc_of(&path);
+        let v = doc["fare"]["211"].as_str().unwrap().to_string();
+        doc["fare"]["211"] = serde_json::Value::String(format!("YANKISIZ: {v}"));
+        std::fs::write(&path, doc.to_string()).unwrap();
+        assert!(load(&path).is_err());
+    }
+
+    #[test]
+    fn failed_restore_slot_not_previously_written_is_not_added_to_list() {
+        let t = Tmp::new("failedlist");
+        let m = FakeMouse::new();
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        let mut raw = [0u8; 64];
+        for (i, e) in default_matrix().iter().enumerate() {
+            raw[4 * i..4 * i + 4].copy_from_slice(e);
+        }
+        record_slot_208(&path, 0, &raw).unwrap();
+        assert_eq!(keys_written_slots(&path), vec![0]);
+        // Yuva 1 (hiç yazılmadı) geri yüklenemiyor; yuva 0 başarılı.
+        m.0.borrow_mut().keys[1] = [[0; 4]; 16];
+        let w = restore_with(&m, &path, Duration::ZERO).unwrap();
+        assert!(w.iter().any(|x| x.contains("Yuva 1 tuşları")), "{w:?}");
+        assert!(keys_written_slots(&path).is_empty());
     }
 
     #[test]

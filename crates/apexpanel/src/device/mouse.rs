@@ -434,11 +434,7 @@ fn apply_profile(
     // `keys` boşken yedekteki özgün matrise dönüş: bir hata profili başarısız saymaz (uyarı).
     let restoring = own.is_none() && hooks.original.is_some();
     let codes = own.or(hooks.original);
-    let mut w = Want::from_profile(want);
-    // Bağlantının desteklemediği yüksek tarama hızı (kablolu) en yüksek değere kırpılır.
-    if let (Some(max), Some(hz)) = (l.max_rate_hz(), w.rate_hz) {
-        w.rate_hz = Some(hz.min(max));
-    }
+    let w = Want::from_profile(want);
     let out = apply_want(l, slot, &w, settle, obs)?;
     let Some(codes) = codes else { return Ok(out) };
     let k = match super::keys::apply_keys(
@@ -447,7 +443,11 @@ fn apply_profile(
         &codes,
         settle,
         &mut *hooks.record,
-        super::keys::KeyMode::Apply,
+        if restoring {
+            super::keys::KeyMode::Original
+        } else {
+            super::keys::KeyMode::Apply
+        },
     ) {
         Ok(k) => k,
         Err(MouseError::Failed(m)) if restoring => {
@@ -487,6 +487,19 @@ pub fn apply_want(
         return Err(failed("yuva 0..=7 olmalı"));
     }
     want.validate()?;
+    // Bağlantının desteklemediği yüksek tarama hızı (kablolu) en yüksek değere kırpılır; profil
+    // uygulaması da yedekten geri yükleme de bu yoldan geçer.
+    let clamped;
+    let want = match (l.max_rate_hz(), want.rate_hz) {
+        (Some(max), Some(hz)) if hz > max => {
+            clamped = Want {
+                rate_hz: Some(max),
+                ..want.clone()
+            };
+            &clamped
+        }
+        _ => want,
+    };
     let mut packets = 0u8;
     let (mut raw211, mut o0) = read_211(l)?;
     if o0.profile != slot {
@@ -904,6 +917,26 @@ mod tests {
         assert!(m.0.borrow().key_writes.is_empty());
         assert!(m.0.borrow().log.iter().all(|(c, _)| *c != 208));
         assert_eq!(m.0.borrow().keys[1][3], [1, 0, 0xF3, 0]);
+    }
+
+    #[test]
+    fn keys_empty_profile_returns_to_original_matrix_with_known_non_editable_kinds() {
+        let mut orig = [[0u8; 4]; 6];
+        orig.copy_from_slice(&default_matrix()[..6]);
+        orig[2] = [9, 1, 0, 0]; // özgün makro girişi
+        let m = FakeMouse::new();
+        m.0.borrow_mut().keys[1][3] = [1, 0, 0xF3, 0];
+        m.0.borrow_mut().keys[1][2] = [0, 0, 0, 0];
+        let p = Profile {
+            name: "Oyun".into(),
+            ..profile()
+        };
+        let mut rec = |_: u8, _: &[u8; 64]| Ok(());
+        let mut h = KeyHooks::new(&mut rec, Some(orig));
+        apply_profile(&m, &p, 1, Duration::ZERO, &mut |_, _| Ok(()), &mut h).unwrap();
+        assert!(h.warnings.is_empty(), "{:?}", h.warnings);
+        assert_eq!(m.0.borrow().keys[1][2], [9, 1, 0, 0]);
+        assert_eq!(m.0.borrow().keys[1][3], [1, 0, 0xF4, 0]);
     }
 
     #[test]
