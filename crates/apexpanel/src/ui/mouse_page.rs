@@ -14,7 +14,7 @@ const LIFT_LAST: u8 = 2;
 
 /// Seçili profili `f` ile değiştirir; değişiklik varsa `dirty` işaretler. Her durumda arayüz
 /// durumdan yeniden yazılır (yuvarlanan değerler kutulara geri döner).
-fn change(sh: &Shell, f: impl FnOnce(&mut Profile)) {
+pub(super) fn change(sh: &Shell, f: impl FnOnce(&mut Profile)) {
     {
         let mut st = sh.state.borrow_mut();
         if let Some(cur) = st.profile() {

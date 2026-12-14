@@ -6,6 +6,8 @@ mod battery_page;
 mod bridge;
 mod client;
 mod filedlg;
+mod keys;
+mod keys_page;
 mod model;
 mod mouse_page;
 mod profiles_page;
@@ -109,6 +111,7 @@ impl Shell {
         win.set_dirty(st.dirty);
         let names = st.profile_names();
         mouse_page::refresh(&win, &names, &st.selected, st.profile());
+        keys_page::refresh(&win, &names, &st.selected, st.profile());
         profiles_page::refresh(&win, &st);
         battery_page::refresh(&win, &st, self.loaded.get());
         about_page::refresh(&win, &st, self.background_running.get());
@@ -251,6 +254,7 @@ pub fn run() -> i32 {
     SHELL.with(|s| *s.borrow_mut() = Some(shell.clone()));
     shell.install(&pencere);
     mouse_page::install(&shell, &pencere);
+    keys_page::install(&shell, &pencere);
     profiles_page::install(&shell, &pencere);
     battery_page::install(&shell, &pencere);
     about_page::install(&shell, &pencere);

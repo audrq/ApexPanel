@@ -1,16 +1,262 @@
-import { VerticalBox } from "std-widgets.slint";
+import { Button, ComboBox, Switch, ScrollView, Palette } from "std-widgets.slint";
 
-// "Tuşlar" sayfası (yer tutucu).
-export component KeysPage inherits VerticalBox {
-    alignment: start;
-    padding: 24px;
-    Text {
-        text: "Tuşlar";
-        font-size: 24px;
-        font-weight: 600;
+// Bir tuş satırı. `kind` tür listesi sırasıdır (0 devre dışı, 1 fare, 2 tekerlek, 3 DPI,
+// 4 klavye, 5 medya ve Windows, 6 diğer); `sub` türün alt listesindeki sıradır.
+export struct KeyRow {
+    title: string,
+    kind: int,
+    sub: int,
+    modifier: int,
+    other: bool,
+    key1: string,
+    key2: string,
+    describe: string,
+}
+
+// "Tuşlar" sayfasının durumu. Rust (`ui/keys_page.rs`) doldurur; seçenek listeleri bir kez
+// Rust'tan (`ui/keys.rs`) gelir, böylece Slint'te yinelenmez.
+export global KeysState {
+    in property <bool> ready: false;
+    in property <[string]> profile-names;
+    in-out property <int> profile-index: 0;
+    in-out property <bool> use-keys: false;
+    in property <[KeyRow]> rows;
+    in property <string> warn-text: "";
+    in property <bool> reading: false;
+    // Tuş yakalama: yakalanan satır (-1 yok) ve hedef (0 tuş, 1 ikinci tuş).
+    in-out property <int> capture-row: -1;
+    in-out property <int> capture-slot: 0;
+
+    in property <[string]> kind-items;
+    in property <[string]> kind-items-other;
+    in property <[string]> mouse-items;
+    in property <[string]> wheel-items;
+    in property <[string]> dpi-items;
+    in property <[string]> media-items;
+    in property <[string]> modifier-items;
+
+    callback profile-selected(int);
+    callback use-toggled(bool);
+    callback kind-selected(int, int);
+    callback sub-selected(int, int);
+    callback modifier-selected(int, int);
+    callback capture-started(int, int);
+    callback capture-cancelled();
+    callback key-captured(int, int, string);
+    callback second-cleared(int);
+    callback read-clicked();
+}
+
+component SectionTitle inherits Text {
+    font-size: 15px;
+    font-weight: 600;
+    color: Palette.foreground;
+}
+
+component Hint inherits Text {
+    font-size: 12px;
+    color: Palette.foreground.with-alpha(0.65);
+    wrap: word-wrap;
+}
+
+export component KeysPage inherits Rectangle {
+    // Tuş yakalama için görünmez odak kapsamı: yakalama düğmesine basılınca odağı alır.
+    capture-scope := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (KeysState.capture-row < 0) {
+                return reject;
+            }
+            if (event.text == Key.Escape) {
+                KeysState.capture-cancelled();
+            } else {
+                KeysState.key-captured(KeysState.capture-row, KeysState.capture-slot, event.text);
+            }
+            return accept;
+        }
+        changed has-focus => {
+            if (!self.has-focus && KeysState.capture-row >= 0) {
+                KeysState.capture-cancelled();
+            }
+        }
     }
-    Text {
-        text: "Hazırlanıyor";
-        opacity: 0.7;
+
+    ScrollView {
+        VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            alignment: start;
+
+            Text {
+                text: "Tuşlar";
+                font-size: 24px;
+                font-weight: 600;
+                color: Palette.foreground;
+            }
+            if !KeysState.ready: Hint {
+                text: "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir.";
+            }
+
+            // Düzenlenen profil.
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: "Düzenlenen profil";
+                    color: Palette.foreground;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    model: KeysState.profile-names;
+                    current-index <=> KeysState.profile-index;
+                    enabled: KeysState.ready;
+                    selected(v) => { KeysState.profile-selected(self.current-index); }
+                }
+            }
+
+            Switch {
+                text: "Bu profilde tuş atamalarını kullan";
+                checked <=> KeysState.use-keys;
+                enabled: KeysState.ready;
+                toggled => { KeysState.use-toggled(self.checked); }
+            }
+            if !KeysState.use-keys: Hint {
+                text: "Tuş atamalarına dokunulmaz (ApexPanel daha önce bu yuvaya tuş yazdıysa özgün atamalara dönülür).";
+            }
+
+            if KeysState.use-keys: SectionTitle { text: "Tuş atamaları"; }
+            if KeysState.use-keys: Hint {
+                text: "En az bir tuş sol tık olarak kalmalıdır. Atamalar \"Kaydet ve uygula\" ile fareye yazılır.";
+            }
+            if KeysState.warn-text != "": Text {
+                text: KeysState.warn-text;
+                color: #d9534f;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            for row[i] in KeysState.rows: Rectangle {
+                background: Palette.alternate-background;
+                border-radius: 8px;
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 14px;
+                    VerticalLayout {
+                        width: 150px;
+                        spacing: 2px;
+                        alignment: start;
+                        Text {
+                            text: row.title;
+                            font-weight: 600;
+                            color: Palette.foreground;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: row.describe;
+                            font-size: 12px;
+                            color: Palette.foreground.with-alpha(0.65);
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            ComboBox {
+                                width: 200px;
+                                model: row.other ? KeysState.kind-items-other : KeysState.kind-items;
+                                current-index <=> row.kind;
+                                selected(v) => { KeysState.kind-selected(i, self.current-index); }
+                            }
+                            if row.kind == 1: ComboBox {
+                                width: 170px;
+                                model: KeysState.mouse-items;
+                                current-index <=> row.sub;
+                                selected(v) => { KeysState.sub-selected(i, self.current-index); }
+                            }
+                            if row.kind == 2: ComboBox {
+                                width: 170px;
+                                model: KeysState.wheel-items;
+                                current-index <=> row.sub;
+                                selected(v) => { KeysState.sub-selected(i, self.current-index); }
+                            }
+                            if row.kind == 3: ComboBox {
+                                width: 170px;
+                                model: KeysState.dpi-items;
+                                current-index <=> row.sub;
+                                selected(v) => { KeysState.sub-selected(i, self.current-index); }
+                            }
+                            if row.kind == 5: ComboBox {
+                                width: 200px;
+                                model: KeysState.media-items;
+                                current-index <=> row.sub;
+                                selected(v) => { KeysState.sub-selected(i, self.current-index); }
+                            }
+                        }
+                        if row.kind == 4: HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            ComboBox {
+                                width: 100px;
+                                model: KeysState.modifier-items;
+                                current-index <=> row.modifier;
+                                selected(v) => { KeysState.modifier-selected(i, self.current-index); }
+                            }
+                            Text {
+                                text: "+";
+                                color: Palette.foreground;
+                                vertical-alignment: center;
+                            }
+                            Button {
+                                width: 130px;
+                                text: KeysState.capture-row == i && KeysState.capture-slot == 0
+                                    ? "Tuşa basın…"
+                                    : (row.key1 == "" ? "Tuş seç" : row.key1);
+                                clicked => {
+                                    KeysState.capture-started(i, 0);
+                                    capture-scope.focus();
+                                }
+                            }
+                            Text {
+                                text: "+";
+                                color: Palette.foreground;
+                                vertical-alignment: center;
+                            }
+                            Button {
+                                width: 130px;
+                                text: KeysState.capture-row == i && KeysState.capture-slot == 1
+                                    ? "Tuşa basın…"
+                                    : (row.key2 == "" ? "İkinci tuş" : row.key2);
+                                enabled: row.key1 != "";
+                                clicked => {
+                                    KeysState.capture-started(i, 1);
+                                    capture-scope.focus();
+                                }
+                            }
+                            Button {
+                                text: "Temizle";
+                                enabled: row.key2 != "";
+                                clicked => { KeysState.second-cleared(i); }
+                            }
+                        }
+                        if row.kind == 4 && KeysState.capture-row == i: Hint {
+                            text: "Atanacak tuşa basın (Esc iptal eder).";
+                        }
+                    }
+                }
+            }
+
+            // Fareden okuma.
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: KeysState.reading ? "Okunuyor…" : "Fareden oku";
+                    enabled: KeysState.ready && !KeysState.reading;
+                    clicked => { KeysState.read-clicked(); }
+                }
+            }
+        }
     }
 }
