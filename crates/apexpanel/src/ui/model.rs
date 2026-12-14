@@ -358,7 +358,31 @@ impl EditState {
         });
     }
 
-    pub fn add_widget(&mut self, kind: WidgetKind, text: String) {
+    /// Her türden en çok bir parçacık: yoksa ekler, varsa (eski kopyalarıyla) kaldırır.
+    pub fn toggle_widget(&mut self, kind: WidgetKind, text: String) {
+        if self.has_widget(kind) {
+            self.edit_design(|d| d.widgets.retain(|w| w.kind != kind));
+            self.screen_widget = None;
+        } else {
+            self.add_widget(kind, text);
+        }
+    }
+
+    pub fn has_widget(&self, kind: WidgetKind) -> bool {
+        self.design()
+            .is_some_and(|d| d.widgets.iter().any(|w| w.kind == kind))
+    }
+
+    fn add_widget(&mut self, kind: WidgetKind, text: String) {
+        // Üst üste binmesin diye her türün kendi satırı var.
+        let y = match kind {
+            WidgetKind::BatteryPercent => 4,
+            WidgetKind::BatteryBar => 26,
+            WidgetKind::Dpi => 46,
+            WidgetKind::Profile => 66,
+            WidgetKind::Date => 86,
+            _ => 106,
+        };
         let size = if kind == WidgetKind::Image { 48 } else { 20 };
         let mut added = None;
         self.picture_design();
@@ -366,7 +390,7 @@ impl EditState {
             d.widgets.push(Widget {
                 kind,
                 x: 16,
-                y: 48,
+                y,
                 size,
                 text,
                 ..Widget::default()
@@ -1283,6 +1307,18 @@ mod tests {
         assert_eq!(st.design().unwrap().widgets.len(), 3);
         st.edit_screen(|c| c.auto_min_minutes = 1);
         assert_eq!(st.cfg.screen.auto_min_minutes, 30);
+    }
+
+    #[test]
+    fn toggle_widget_keeps_one_of_each_kind() {
+        let mut st = EditState::new(Config::default());
+        st.toggle_widget(WidgetKind::Dpi, String::new());
+        st.toggle_widget(WidgetKind::Date, String::new());
+        assert!(st.has_widget(WidgetKind::Dpi) && st.has_widget(WidgetKind::Date));
+        st.toggle_widget(WidgetKind::Dpi, String::new());
+        assert!(!st.has_widget(WidgetKind::Dpi));
+        assert_eq!(st.design().unwrap().widgets.len(), 1);
+        assert_eq!(st.widget(), None);
     }
 
     #[test]

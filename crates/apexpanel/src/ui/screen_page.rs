@@ -93,7 +93,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     let s = sh.clone();
     g.on_widget_delete(move || edit(&s, EditState::delete_widget));
     let s = sh.clone();
-    g.on_widget_add(move |i| {
+    g.on_widget_toggle(move |i| {
         let Some(&kind) = usize::try_from(i).ok().and_then(|i| KINDS.get(i)) else {
             return;
         };
@@ -102,7 +102,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         } else {
             String::new()
         };
-        edit(&s, |st| st.add_widget(kind, text));
+        edit(&s, |st| st.toggle_widget(kind, text));
     });
     let s = sh.clone();
     g.on_widget_resized(move |size| {
@@ -274,6 +274,9 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
     let g = win.global::<ScreenState>();
     let cfg = &st.cfg.screen;
     g.set_ready(ready);
+
+    let on: Vec<bool> = KINDS.iter().map(|&k| st.has_widget(k)).collect();
+    g.set_widget_on(ModelRc::new(VecModel::from(on)));
 
     let widget = st.widget();
     g.set_widget_index(widget.map_or(-1, |(i, _)| i as i32));

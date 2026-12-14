@@ -55,7 +55,9 @@ export global ScreenState {
     callback canvas-dragged(float, float);
     callback canvas-released();
 
-    callback widget-add(int);
+    callback widget-toggle(int);
+    // Ekli öğeler, düğme sırasıyla.
+    in property <[bool]> widget-on;
     callback widget-delete();
     callback widget-resized(int);
     callback widget-color(int, int, int);
@@ -358,13 +360,14 @@ component Customize inherits Card {
         HorizontalLayout {
             spacing: 6px;
             alignment: start;
-            for name[i] in ["+ Pil", "+ Pil çubuğu", "+ DPI", "+ Profil", "+ Tarih", "+ Metin"]: Button {
-                text: name;
+            for name[i] in ["Pil", "Pil çubuğu", "DPI", "Profil", "Tarih", "Metin"]: Button {
+                text: (ScreenState.widget-on[i] ? "✓ " : "+ ") + name;
+                primary: ScreenState.widget-on[i];
                 enabled: ScreenState.ready;
-                clicked => { ScreenState.widget-add(i); }
+                clicked => { ScreenState.widget-toggle(i); }
             }
         }
-        Hint { text: "Eklediğin öğeyi önizlemede sürükle. Saat eklenmez: sürekli yazmak belleği yıpratır; standın kendi saat ekranı var."; }
+        Hint { text: "Düğmeye basınca eklenir, tekrar basınca kalkar; yerini önizlemede sürükle. Saat eklenmez: sürekli yazmak belleği yıpratır; standın kendi saat ekranı var."; }
 
         if ScreenState.widget-index >= 0: VerticalLayout {
             spacing: 8px;
@@ -385,7 +388,8 @@ component Customize inherits Card {
                     edited => { ScreenState.widget-resized(ScreenState.widget-size); }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                Button {
+                // Resim parçacığının (eski config) açma düğmesi yok.
+                if ScreenState.widget-kind == 6: Button {
                     text: "Kaldır";
                     clicked => { ScreenState.widget-delete(); }
                 }
