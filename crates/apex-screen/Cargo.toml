@@ -1,0 +1,12 @@
+[package]
+name = "apex-screen"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+fontdue = "0.9"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+toml = "0.8"

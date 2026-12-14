@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/apex-proto", "crates/apex-hid", "tools/apexprobe", "crates/apexpanel"]
+members = ["crates/apex-proto", "crates/apex-hid", "tools/apexprobe", "crates/apexpanel", "crates/apex-screen"]
 resolver = "2"
 
 [profile.release]
