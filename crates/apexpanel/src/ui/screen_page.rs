@@ -28,7 +28,7 @@ const KINDS: [(WidgetKind, &str); 7] = [
 ];
 const FITS: [Fit; 3] = [Fit::Contain, Fit::Cover, Fit::Stretch];
 /// Bir GIF karesinin yaklaşık yükleme süresi.
-const SECONDS_PER_FRAME: f32 = 1.5;
+const SECONDS_PER_FRAME: f32 = 7.0;
 
 /// Sayfanın config'e girmeyen durumu.
 #[derive(Default)]

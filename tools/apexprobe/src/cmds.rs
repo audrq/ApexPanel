@@ -19,7 +19,7 @@ use apex_proto::keys::{
 };
 use apex_proto::screen::{
     clock_packet, content_rect, data_packets, encode_pixels, prepare_packet, prepare_ready,
-    ClockTime, FrameHeader, Rect, SCREEN_H, SCREEN_W,
+    ClockTime, FrameHeader, Rect, CHUNK_GAP_MS, SCREEN_H, SCREEN_W,
 };
 use apex_proto::{
     apply_checksum, check, decode_dongle_status, decode_dpi, decode_input_report, decode_options0,
@@ -1957,7 +1957,7 @@ pub struct ScreenTestArgs {
     #[arg(long = "katman", default_value_t = 5, value_parser = parse_katman)]
     pub katman: u8,
     /// Veri paketleri arasındaki bekleme (ms). Alıcı hızlı gelen paketi kaçırıyorsa artırın.
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=100))]
+    #[arg(long, default_value_t = CHUNK_GAP_MS, value_parser = clap::value_parser!(u64).range(1..=100))]
     pub bekle: u64,
     #[command(flatten)]
     pub flag: WriteFlag,
@@ -3192,12 +3192,12 @@ mod tests {
             panic!()
         };
         assert_eq!((a.katman, a.flag.yaz), (1, true));
-        assert_eq!(a.bekle, 1);
-        let c = Cli::try_parse_from(["apexprobe", "screen-test", "--bekle", "10"]).unwrap();
+        assert_eq!(a.bekle, 10);
+        let c = Cli::try_parse_from(["apexprobe", "screen-test", "--bekle", "20"]).unwrap();
         let Command::ScreenTest(a) = c.command else {
             panic!()
         };
-        assert_eq!(a.bekle, 10);
+        assert_eq!(a.bekle, 20);
         assert!(Cli::try_parse_from(["apexprobe", "screen-test", "--bekle", "0"]).is_err());
         for bad in ["0", "6"] {
             assert!(

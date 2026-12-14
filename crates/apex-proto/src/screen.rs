@@ -10,6 +10,9 @@ pub const SCREEN_W: u16 = 128;
 pub const SCREEN_H: u16 = 128;
 /// Bir veri paketinin taşıdığı en çok bayt.
 pub const CHUNK: usize = 56;
+/// 37 paketleri arasındaki en az bekleme (ms). Alıcı cevap vermez; hızlı gelen paketleri
+/// sessizce kaçırır (1 ms'de görüntü parçalandı, 10 ms'de doğru; cihazda 2026-12-14).
+pub const CHUNK_GAP_MS: u64 = 10;
 /// Tek resim katmanı sayısı.
 pub const LAYERS: u8 = 5;
 pub const MAX_FRAMES: u8 = 194;

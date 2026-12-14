@@ -9,7 +9,7 @@ use super::mouse::MouseLink;
 use apex_hid::{guard, HidError, Transport};
 use apex_proto::screen::{
     clock_packet, content_rect, data_packets, encode_pixels, prepare_packet, prepare_ready,
-    ClockTime, FrameHeader, Rect, CHUNK, LAYERS, MAX_FRAMES, SCREEN_H, SCREEN_W,
+    ClockTime, FrameHeader, Rect, CHUNK, CHUNK_GAP_MS, LAYERS, MAX_FRAMES, SCREEN_H, SCREEN_W,
 };
 use apex_proto::{Packet, SafetyMode};
 use std::fmt;
@@ -20,7 +20,7 @@ const READY_TRIES: u32 = 3;
 const READY_INTERVAL: Duration = Duration::from_millis(100);
 /// 165'i gönderip cevabını okumadan önceki bekleme (orijinaldeki gibi).
 const PREPARE_DELAY: Duration = Duration::from_millis(100);
-const CHUNK_GAP: Duration = Duration::from_millis(1);
+const CHUNK_GAP: Duration = Duration::from_millis(CHUNK_GAP_MS);
 const AFTER_UPLOAD: Duration = Duration::from_millis(500);
 /// İptal ve sürücü denetiminin paket aralığı (her karenin başında da yapılır).
 const CHECK_EVERY: usize = 64;
@@ -329,8 +329,8 @@ mod tests {
         assert_eq!(&sent[0].0[1..3], &[2, 1], "index=katman, count=1");
         assert_eq!(&sent[3].0[1..7], &[2, 1, 0, 0, 0, 56]);
         // Hazır olana kadar 100 ms, hazır olunca 100 ms, paket arası 1 ms, sonda 500 ms.
-        assert_eq!(&r.pauses[..4], &[100, 100, 100, 1]);
-        assert_eq!(r.pauses.iter().filter(|&&p| p == 1).count(), 586);
+        assert_eq!(&r.pauses[..4], &[100, 100, 100, 10]);
+        assert_eq!(r.pauses.iter().filter(|&&p| p == 10).count(), 586);
         assert_eq!(r.pauses.last(), Some(&500));
         assert_eq!(r.progress.last(), Some(&100));
         assert!(r.progress.windows(2).all(|w| w[0] < w[1]));
