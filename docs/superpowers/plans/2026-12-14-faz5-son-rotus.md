@@ -12,7 +12,7 @@
 
 ## Global Constraints
 - Arka plan boşta ≤ 2 MB özel çalışma kümesi, pencere ≤ 50 MB, exe ≤ 10 MB, ağ trafiği yok.
-- Davranış değişmez: boyut küçültme uğruna özellik kaldırılmaz (resim biçimleri PNG/JPEG/GIF, koyu/açık tema, Türkçe karakterler, erişilebilir pencere).
+- Davranış değişmez: boyut küçültme uğruna özellik kaldırılmaz (resim biçimleri PNG/JPEG/GIF, koyu/açık tema, Türkçe karakterler).
 - Kullanıcıya görünen her metin Türkçe.
 - Cihaza yeni yazma yolu eklenmez.
 

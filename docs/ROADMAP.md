@@ -9,7 +9,7 @@ Her faz kendi sohbetinde yürür (`Faz N: <ad>`). Her fazın planı `docs/superp
 | 2 | Arka plan parçası | Ayar yazma, tepsi simgesi, pil uyarısı, DPI göstergesi, oyuna göre profil, Windows açılışı, orijinal program algılama | Tamamlandı (2026-12-13) |
 | 3 | Ayar penceresi | Slint arayüzü (`--ui`), boru ile arka plana bağlantı, DPI/tarama hızı/tuş/debounce/uyku/kaldırma mesafesi, profil ve oyun bağlama ekranları | Tamamlandı (2026-12-14) |
 | 4 | Stand ekranı | Ortak çizim crate'i, resim/GIF yükleme, canlı pano ve sürükle-bırak düzenleyici, önizleme, saat eşitleme | Tamamlandı (2026-12-14); cihazda elle denendi |
-| 5 | Son rötuş ve ölçüm | RAM/CPU/boyut ölçümleri, tüm dal incelemesi, sürüm paketi | Sürüyor |
+| 5 | Son rötuş ve ölçüm | RAM/CPU/boyut ölçümleri, tüm dal incelemesi, sürüm paketi | Tamamlandı (2026-12-14) |
 
 **Faz 1 sonucu:** Röle akışı çözüldü (orijinal programın trafiği Frida ile kaydedildi). Pil F7 durumunun `[2]` baytından okunuyor, DPI bildirimi MI_01 COL04'te var. Ayrıntılar [protocol.md](protocol.md). Faz 2 planı bu bulgulara göre yazılır.
 
@@ -26,5 +26,9 @@ Her faz kendi sohbetinde yürür (`Faz N: <ad>`). Her fazın planı `docs/superp
 - Elle denemede bulunan: ekran paketleri 1 ms arayla kayboluyor (görüntü parçalanıyor); paket arası 3 ms'ye çekildi (en küçük düzgün 2 ms). GIF yüklemesi 10 ms'de 315 sn sürüyordu; 3 ms ile süre kullanıcıca doğrulanacak.
 - 2026-12-14 elle deneme: saat, tek resim, fiş, kopma, otomatik pano ve dosyalar geçti; ekran paketleri arası 3 ms (screen-tune: en küçük düzgün 2 ms); GIF 315 sn'den ~2 dk'ya indi ve düzgün oynuyor. Faz 4'ün elle denemeleri tamam.
 - Açık: katman 1-5'in standda ne yaptığı bilinmiyor (tuş sırasında tek resim ekranı var).
+
+**Faz 5 sonucu:** Sürüm paketi `tools/paket/paketle.ps1` ile üretilir (`dist/ApexPanel-0.1.0.zip`, ~5,3 MB): zip açılır, `kur.cmd` çalıştırılır; program `%LOCALAPPDATA%\Programs\ApexPanel` içine kurulur ve ilk kurulumda açılışta başlatma açılır, güncellemede kullanıcının seçimi korunur; `kaldir.cmd` ayarları ve yedeği bırakır. Açılışta başlatma ayar penceresinden ve tepsi menüsünden kapatılır (kapatınca eski yola ait Run kaydı da silinir; başka yerden çalıştırılan kopya çalışır durumdaki kaydı değiştirmez). Ölçüm (release, 2026-12-14): arka plan boşta 1,26 MB özel çalışma kümesi (13 MB çalışma kümesi), 60 sn'de 109 ms CPU; pencere 5,3 MB özel (22,5 MB çalışma kümesi), Ekran sayfasında 25,4 MB özel (42,9 MB çalışma kümesi); exe 9.841.664 bayt (~9,84 MB, sınır 10 MB). Plan: [2026-12-14-faz5-son-rotus.md](superpowers/plans/2026-12-14-faz5-son-rotus.md).
+- Exe boyutu: `toml` 1'e geçiş 46 KB kazandırdı; `opt-level` "s"/2 büyütüyor. Büyük kalan parça Slint'in zorunlu açtığı Çince/Japonca/Tayca sözlükleri (~3 MB). Yalnızca `i-slint-core` yamalanarak kapatılabilir (ölçülen: ~6,8 MB); her Slint güncellemesinde bakım istediği için uygulanmadı.
+- Pencerede erişilebilirlik (accesskit) derlemede yok (Faz 3'ten beri); açmak exe'yi büyütür.
 
 Faz 2'den 4'e kadar olan fazların ayrıntılı planları, Faz 1'de doğrulanan protokole göre yazılır.
