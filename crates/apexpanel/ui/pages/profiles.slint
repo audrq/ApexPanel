@@ -1,34 +1,33 @@
-import { ListView } from "std-widgets.slint";
-import { Button, ComboBox, Divider, ErrorText, Hint, Label, Page, PageHeader, SectionTitle, SettingRow, SpinBox, TextField } from "../widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Button, Divider, ErrorText, Hint, Label, SpinBox, TextField, Toggle } from "../widgets.slint";
 import { Theme } from "../theme.slint";
 
 export struct ProfileRow {
     name: string,
-    is-default: bool,
-    is-pinned: bool,
-    games: int,
+    // Muted alt satır: "Varsayılan · Sabit · 2 oyun" gibi (Rust kurar).
+    subline: string,
+    is-active: bool,
 }
 
 export struct GameRow {
     exe: string,
-    profile-index: int,
 }
 
 // "Profiller" sayfasının durumu. Rust (`ui/profiles_page.rs`) doldurur; düzenlemeler geri
-// çağrılarla Rust'a gider, `EditState` değişir ve değerler geri yazılır.
+// çağrılarla Rust'a gider, durum değişir ve değerler geri yazılır.
 export global ProfilesState {
     in property <bool> ready: false;
     in property <[ProfileRow]> profiles;
-    in property <[string]> profile-names;
     // Listede seçili profil (Fare sayfasındaki "düzenlenen profil" ile aynıdır).
     in property <int> selected-index: -1;
     in property <string> selected-name;
-    in property <bool> selected-is-default: false;
-    in property <bool> selected-is-pinned: false;
-    in property <bool> any-pinned: false;
-    in-out property <[GameRow]> games;
+    // Toggle'lar iki yönlü bağlıdır; Rust reddederse gerçek durumu geri yazar.
+    in-out property <bool> selected-is-default: false;
+    in-out property <bool> selected-is-pinned: false;
+    in property <string> default-name;
+    // Yalnızca seçili profile bağlı oyunlar.
+    in property <[GameRow]> games;
     in-out property <int> switch-delay: 1000;
-    in-out property <string> new-game-text;
 
     // Küçük iletişim satırı: 0 kapalı, 1 yeni, 2 kopya, 3 yeniden adlandır, 4 silme onayı.
     in-out property <int> dialog-mode: 0;
@@ -43,253 +42,478 @@ export global ProfilesState {
     callback pin-clicked();
     callback unpin-clicked();
     callback apply-clicked();
-    callback game-profile-selected(int, int);
-    callback game-removed(int);
-    callback game-browse-clicked();
-    callback game-add-clicked(string);
+    callback game-removed(string);
+    callback game-pick-clicked();
     callback switch-delay-changed(int);
 }
 
-component Badge inherits Rectangle {
-    in property <string> text;
-    in property <color> tint: Theme.accent;
-    height: 20px;
-    border-radius: 10px;
-    background: root.tint.with-alpha(0.25);
+// Ekran sayfasındaki desenin yerel kopyası.
+component Card inherits Rectangle {
+    in property <length> gap: 4px;
+    in property <length> inner: 10px;
+    background: Theme.surface;
     border-width: 1px;
-    border-color: root.tint.with-alpha(0.6);
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        Text {
-            text: root.text;
-            font-size: 11px;
-            color: Theme.fg;
-            vertical-alignment: center;
-        }
+    border-color: Theme.line;
+    border-radius: 10px;
+    VerticalLayout {
+        padding: root.inner;
+        spacing: root.gap;
+        alignment: start;
+        @children
     }
 }
 
+component CardTitle inherits Text {
+    color: Theme.fg;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+// Kesik çizgili ekleme düğmesi; tıklayınca eylemi çalıştırır.
+component DashedAdd inherits Rectangle {
+    in property <string> text;
+    in property <string> suffix;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    property <color> ink: root.enabled ? Theme.accent : Theme.muted.with-alpha(0.5);
+    height: 36px;
+    border-radius: 8px;
+    background: touch.has-hover && root.enabled ? Theme.hover : transparent;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.suffix == "" ? root.text : root.text + " " + root.suffix;
+    accessible-action-default => { touch.clicked(); }
+
+    for i in floor(root.width / 13px): Rectangle {
+        x: i * 13px;
+        y: 0;
+        width: 8px;
+        height: 2px;
+        background: Theme.muted.with-alpha(0.5);
+    }
+    for i in floor(root.width / 13px): Rectangle {
+        x: i * 13px;
+        y: root.height - 2px;
+        width: 8px;
+        height: 2px;
+        background: Theme.muted.with-alpha(0.5);
+    }
+    for i in floor(root.height / 13px): Rectangle {
+        x: 0;
+        y: i * 13px + 4px;
+        width: 2px;
+        height: 8px;
+        background: Theme.muted.with-alpha(0.5);
+    }
+    for i in floor(root.height / 13px): Rectangle {
+        x: root.width - 2px;
+        y: i * 13px + 4px;
+        width: 2px;
+        height: 8px;
+        background: Theme.muted.with-alpha(0.5);
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: root.text;
+                color: root.ink;
+                font-size: 13px;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            if root.suffix != "": Text {
+                text: root.suffix;
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus && root.enabled: Rectangle { border-width: 2px; border-color: Theme.fg; border-radius: 8px; }
+}
+
+// Oyun satırındaki "✕" düğmesi.
+component CloseButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+
+    width: 28px;
+    min-height: 28px;
+    max-height: 28px;
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { touch.clicked(); }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: "✕";
+        color: Theme.muted;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus: Rectangle { border-width: 2px; border-color: Theme.fg; border-radius: 6px; }
+}
+
+// Sol listedeki profil satırı: ad, muted alt satır ve canlı göstergesi.
+component ProfileItem inherits Rectangle {
+    in property <string> name;
+    in property <string> subline;
+    in property <bool> active;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback picked();
+
+    height: 44px;
+    border-radius: 8px;
+    border-width: root.on ? 1px : 0px;
+    border-color: Theme.accent;
+    background: root.on ? Theme.selected : touch.has-hover && root.enabled ? Theme.hover : transparent;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.name;
+    accessible-action-default => { root.picked(); }
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.name;
+            color: Theme.fg;
+            font-size: 13px;
+            font-weight: root.on ? 700 : 400;
+            overflow: elide;
+            accessible-role: none;
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                text: root.subline;
+                color: Theme.muted;
+                font-size: 12px;
+                overflow: elide;
+                accessible-role: none;
+            }
+            if root.active: Text {
+                text: "·";
+                color: Theme.muted;
+                font-size: 12px;
+                accessible-role: none;
+            }
+            if root.active: Text {
+                text: "● şu an farede";
+                color: Theme.ok;
+                font-size: 11px;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.picked(); }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.picked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus && root.enabled: Rectangle { border-width: 2px; border-color: Theme.fg; border-radius: 8px; }
+}
+
 export component ProfilesPage inherits Rectangle {
-    Page {
-        PageHeader { title: "Profiller"; }
-        VerticalLayout {
-            padding-top: 12px;
-            spacing: 10px;
-            if !ProfilesState.ready: Hint {
-                text: "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir.";
+    // Sol sütun (profil listesi) sabit; sağ sütun gerekirse kayar.
+    HorizontalLayout {
+        alignment: center;
+        HorizontalLayout {
+            width: min(root.width, 920px);
+            padding-left: 32px;
+            spacing: 16px;
+
+            VerticalLayout {
+                width: 260px;
+                padding-top: 10px;
+                alignment: start;
+                Card {
+                    gap: 8px;
+                    CardTitle { text: "1 · Profil seç"; }
+                    ListView {
+                        // Küçük pencerede "Yeni profil" düğmesi görünür kalsın.
+                        height: min(max(48px, ProfilesState.profiles.length * 44px), max(48px, root.height - 130px));
+                        for row[i] in ProfilesState.profiles: ProfileItem {
+                            name: row.name;
+                            subline: row.subline;
+                            active: row.is-active;
+                            on: ProfilesState.selected-index == i;
+                            enabled: ProfilesState.ready;
+                            picked => { ProfilesState.profile-selected(i); }
+                        }
+                    }
+                    DashedAdd {
+                        text: "+ Yeni profil";
+                        enabled: ProfilesState.ready;
+                        clicked => { ProfilesState.dialog-opened(1); }
+                    }
+                }
             }
 
-            // Profil listesi.
-            SectionTitle { text: "Profil listesi"; }
-            Rectangle {
-                height: 168px;
-                border-width: 1px;
-                border-color: Theme.line;
-                border-radius: Theme.radius;
-                background: Theme.surface;
-                ListView {
-                    x: 1px;
-                    y: 1px;
-                    width: parent.width - 2px;
-                    height: parent.height - 2px;
-                    for row[i] in ProfilesState.profiles: Rectangle {
-                        height: 36px;
-                        background: ProfilesState.selected-index == i ? Theme.selected
-                            : touch.has-hover ? Theme.hover : transparent;
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
+            ScrollView {
+                VerticalLayout {
+                    padding-right: 32px;
+                    padding-top: 10px;
+                    padding-bottom: 16px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    if !ProfilesState.ready: Hint {
+                        text: "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir.";
+                    }
+
+                    // Yeni / kopya / yeniden adlandırma / silme onayı: kart A'nın üstünde.
+                    if ProfilesState.dialog-mode != 0: Rectangle {
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                        border-radius: Theme.radius;
+                        VerticalLayout {
+                            padding: 12px;
                             spacing: 8px;
                             Label {
-                                text: row.name;
+                                text: ProfilesState.dialog-title;
+                                wrap: word-wrap;
+                            }
+                            if ProfilesState.dialog-mode != 4: name-edit := TextField {
+                                text <=> ProfilesState.dialog-text;
+                                placeholder-text: "Profil adı (en fazla 32 karakter)";
+                                accepted(t) => { ProfilesState.dialog-confirmed(t); }
+                                init => { self.focus(); }
+                            }
+                            if ProfilesState.dialog-error != "": ErrorText { text: ProfilesState.dialog-error; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+                                Button {
+                                    text: "Vazgeç";
+                                    clicked => { ProfilesState.dialog-mode = 0; }
+                                }
+                                Button {
+                                    text: ProfilesState.dialog-mode == 4 ? "Sil" : "Tamam";
+                                    primary: true;
+                                    clicked => { ProfilesState.dialog-confirmed(ProfilesState.dialog-text); }
+                                }
+                            }
+                        }
+                    }
+
+                    Card {
+                        gap: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: ProfilesState.selected-name;
+                                color: Theme.fg;
+                                font-size: 18px;
+                                font-weight: 700;
                                 overflow: elide;
+                                vertical-alignment: center;
                                 horizontal-stretch: 1;
                             }
-                            if row.is-default: Badge {
-                                y: (parent.height - self.height) / 2;
-                                text: "Varsayılan";
+                            Button {
+                                text: "Adını değiştir";
+                                flat: true;
+                                enabled: ProfilesState.ready && ProfilesState.selected-index >= 0;
+                                clicked => { ProfilesState.dialog-opened(3); }
                             }
-                            if row.is-pinned: Badge {
-                                y: (parent.height - self.height) / 2;
-                                text: "Sabit";
-                                tint: #d9a12b;
+                            Button {
+                                text: "Kopyala";
+                                flat: true;
+                                enabled: ProfilesState.ready && ProfilesState.selected-index >= 0;
+                                clicked => { ProfilesState.dialog-opened(2); }
                             }
-                            if row.games > 0: Text {
-                                text: row.games == 1 ? "1 oyun" : "\{row.games} oyun";
-                                font-size: 12px;
-                                color: Theme.muted;
-                                vertical-alignment: center;
+                            Button {
+                                text: "Sil";
+                                flat: true;
+                                enabled: ProfilesState.ready && ProfilesState.selected-index >= 0 && !ProfilesState.selected-is-default;
+                                clicked => { ProfilesState.dialog-opened(4); }
                             }
                         }
-                        touch := TouchArea {
-                            clicked => { ProfilesState.profile-selected(i); }
+                        Hint { text: "DPI ve tuşlarını Fare ve Tuşlar sekmelerinden ayarlarsın."; }
+                    }
+
+                    Card {
+                        gap: 8px;
+                        CardTitle { text: "2 · Ne zaman kullanılsın?"; }
+                        Label {
+                            text: "Bu oyunlar açılınca";
+                            font-weight: 700;
+                        }
+                        for game in ProfilesState.games: Rectangle {
+                            height: 36px;
+                            border-radius: 8px;
+                            background: Theme.field;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 8px;
+                                spacing: 8px;
+                                Label {
+                                    text: game.exe;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    CloseButton {
+                                        label: game.exe + " kaldır";
+                                        clicked => { ProfilesState.game-removed(game.exe); }
+                                    }
+                                }
+                            }
+                        }
+                        DashedAdd {
+                            text: "+ Oyun ekle…";
+                            suffix: "(programı seç)";
+                            enabled: ProfilesState.ready && ProfilesState.selected-index >= 0;
+                            clicked => { ProfilesState.game-pick-clicked(); }
+                        }
+                        Divider { }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Label { text: "Hiçbir oyun açık değilken (varsayılan)"; }
+                                Hint { text: "Şu an varsayılan: " + ProfilesState.default-name; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle {
+                                    label: "Hiçbir oyun açık değilken (varsayılan)";
+                                    checked <=> ProfilesState.selected-is-default;
+                                    enabled: ProfilesState.ready && ProfilesState.selected-index >= 0 && !ProfilesState.selected-is-default;
+                                    toggled => { if (self.checked) { ProfilesState.default-clicked(); } }
+                                }
+                            }
+                        }
+                        Divider { }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Label { text: "Her zaman bu profil (sabitle)"; }
+                                Hint { text: "Açıkken oyunlara bakılmaz, hemen uygulanır."; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle {
+                                    label: "Her zaman bu profil (sabitle)";
+                                    checked <=> ProfilesState.selected-is-pinned;
+                                    enabled: ProfilesState.ready && ProfilesState.selected-index >= 0;
+                                    toggled => {
+                                        if (self.checked) {
+                                            ProfilesState.pin-clicked();
+                                        } else {
+                                            ProfilesState.unpin-clicked();
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                Button {
-                    text: "Yeni";
-                    enabled: ProfilesState.ready;
-                    clicked => { ProfilesState.dialog-opened(1); }
-                }
-                Button {
-                    text: "Kopyala";
-                    enabled: ProfilesState.selected-index >= 0;
-                    clicked => { ProfilesState.dialog-opened(2); }
-                }
-                Button {
-                    text: "Yeniden adlandır";
-                    enabled: ProfilesState.selected-index >= 0;
-                    clicked => { ProfilesState.dialog-opened(3); }
-                }
-                Button {
-                    text: "Sil";
-                    enabled: ProfilesState.selected-index >= 0 && !ProfilesState.selected-is-default;
-                    clicked => { ProfilesState.dialog-opened(4); }
-                }
-            }
-
-            // Yeni / kopya / yeniden adlandırma / silme onayı.
-            if ProfilesState.dialog-mode != 0: Rectangle {
-                background: Theme.surface;
-                border-width: 1px;
-                border-color: Theme.accent;
-                border-radius: Theme.radius;
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-                    Label {
-                        text: ProfilesState.dialog-title;
-                        wrap: word-wrap;
-                    }
-                    if ProfilesState.dialog-mode != 4: name-edit := TextField {
-                        text <=> ProfilesState.dialog-text;
-                        placeholder-text: "Profil adı (en fazla 32 karakter)";
-                        accepted(t) => { ProfilesState.dialog-confirmed(t); }
-                        init => { self.focus(); }
-                    }
-                    if ProfilesState.dialog-error != "": ErrorText { text: ProfilesState.dialog-error; }
                     HorizontalLayout {
                         spacing: 8px;
-                        alignment: end;
+                        cross-axis-alignment: center;
                         Button {
-                            text: "Vazgeç";
-                            clicked => { ProfilesState.dialog-mode = 0; }
+                            text: "Şimdi fareye uygula";
+                            flat: true;
+                            enabled: ProfilesState.ready && ProfilesState.selected-index >= 0;
+                            clicked => { ProfilesState.apply-clicked(); }
                         }
-                        Button {
-                            text: ProfilesState.dialog-mode == 4 ? "Sil" : "Tamam";
-                            primary: true;
-                            clicked => { ProfilesState.dialog-confirmed(ProfilesState.dialog-text); }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: "Oyun değişince profil";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        SpinBox {
+                            width: 96px;
+                            horizontal-stretch: 0;
+                            label: "Profil geçiş gecikmesi (ms)";
+                            minimum: 300;
+                            maximum: 10000;
+                            step-size: 100;
+                            enabled: ProfilesState.ready;
+                            value <=> ProfilesState.switch-delay;
+                            edited(v) => { ProfilesState.switch-delay-changed(v); }
+                        }
+                        Text {
+                            text: "ms sonra değişir";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
                         }
                     }
                 }
             }
-
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                Button {
-                    text: "Varsayılan yap";
-                    enabled: ProfilesState.selected-index >= 0 && !ProfilesState.selected-is-default;
-                    clicked => { ProfilesState.default-clicked(); }
-                }
-                Button {
-                    text: "Sabitle";
-                    enabled: ProfilesState.selected-index >= 0 && !ProfilesState.selected-is-pinned;
-                    clicked => { ProfilesState.pin-clicked(); }
-                }
-                Button {
-                    text: "Sabitlemeyi kaldır";
-                    enabled: ProfilesState.any-pinned;
-                    clicked => { ProfilesState.unpin-clicked(); }
-                }
-                Button {
-                    text: "Şimdi uygula";
-                    enabled: ProfilesState.selected-index >= 0;
-                    clicked => { ProfilesState.apply-clicked(); }
-                }
-            }
-            Hint {
-                text: "Sabitlenen profil, oyun bağlarından önce gelir. Sabitleme ve \"Şimdi uygula\" hemen çalışır; önce değişiklikleri kaydetmek gerekir.";
-            }
-            Divider { }
-
-            // Oyun bağları.
-            SectionTitle { text: "Oyun bağları"; }
-            Hint {
-                text: "Bağlı program öndeki pencere olunca ilgili profil kendiliğinden uygulanır (dosya adına göre, büyük/küçük harf fark etmez).";
-            }
-            if ProfilesState.games.length == 0: Hint {
-                text: "Henüz oyun bağı yok.";
-            }
-            for game[i] in ProfilesState.games: HorizontalLayout {
-                spacing: 10px;
-                height: 32px;
-                Label {
-                    text: game.exe;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                ComboBox {
-                    width: 190px;
-                    label: "\{game.exe}: profil";
-                    model: ProfilesState.profile-names;
-                    current-index <=> game.profile-index;
-                    selected(v) => { ProfilesState.game-profile-selected(i, v); }
-                }
-                Button {
-                    text: "Kaldır";
-                    clicked => { ProfilesState.game-removed(i); }
-                }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                TextField {
-                    text <=> ProfilesState.new-game-text;
-                    placeholder-text: "Program adı (ör. cs2.exe)";
-                    enabled: ProfilesState.ready;
-                    horizontal-stretch: 1;
-                    accepted(t) => { ProfilesState.game-add-clicked(t); }
-                }
-                Button {
-                    text: "Gözat…";
-                    enabled: ProfilesState.ready;
-                    clicked => { ProfilesState.game-browse-clicked(); }
-                }
-                Button {
-                    text: "Ekle";
-                    primary: true;
-                    enabled: ProfilesState.selected-index >= 0 && ProfilesState.new-game-text != "";
-                    clicked => { ProfilesState.game-add-clicked(ProfilesState.new-game-text); }
-                }
-            }
-            if ProfilesState.selected-index >= 0: Hint {
-                text: "Eklenen program \"\{ProfilesState.selected-name}\" profiline bağlanır.";
-            }
-            Divider { }
-        }
-
-        // Geçiş gecikmesi.
-        SettingRow {
-            title: "Geçiş gecikmesi";
-            description: "Öndeki pencere değiştikten sonra profilin değişmesi için beklenen süre (300–10000 ms).";
-            divider: false;
-            SpinBox {
-                width: 120px;
-                label: "Geçiş gecikmesi (ms)";
-                minimum: 300;
-                maximum: 10000;
-                step-size: 100;
-                enabled: ProfilesState.ready;
-                value <=> ProfilesState.switch-delay;
-                edited(v) => { ProfilesState.switch-delay-changed(v); }
-            }
-            Label { text: "ms"; }
         }
     }
 }

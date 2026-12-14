@@ -4,7 +4,7 @@
 
 use super::{filedlg, keys_page, model, AppWindow, GameRow, ProfileRow, ProfilesState, Shell};
 use crate::ipc::PipeRequest;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -140,21 +140,29 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         if let Some(sel) = selected_name(&s) {
             s.state.borrow_mut().set_default(&sel);
             s.refresh_all();
+        } else {
+            // Seçim yoksa toggle'ın gösterdiği durum gerçek duruma döner.
+            s.refresh_all();
         }
     });
 
     let s = sh.clone();
     g.on_pin_clicked(move || {
         if unsaved_blocks(&s) {
+            // Toggle gerçek durumu göstermeye döner.
+            s.refresh_all();
             return;
         }
         if let Some(sel) = selected_name(&s) {
             send_pin(&s, Some(sel));
+        } else {
+            s.refresh_all();
         }
     });
     let s = sh.clone();
     g.on_unpin_clicked(move || {
         if unsaved_blocks(&s) {
+            s.refresh_all();
             return;
         }
         send_pin(&s, None);
@@ -177,48 +185,31 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
 
     let s = sh.clone();
-    g.on_game_profile_selected(move |i, idx| {
+    // Sayfada yalnızca seçili profilin oyunları görünür; oyun exe adına göre bulunur.
+    g.on_game_removed(move |exe| {
         {
             let mut st = s.state.borrow_mut();
-            let name = st
+            if st
                 .cfg
-                .profiles
-                .get(idx.max(0) as usize)
-                .map(|p| p.name.clone());
-            if let (Some(name), Some(game)) = (name, st.cfg.games.get_mut(i.max(0) as usize)) {
-                if game.profile != name {
-                    game.profile = name;
-                    st.dirty = true;
-                }
-            }
-        }
-        s.refresh_all();
-    });
-    let s = sh.clone();
-    g.on_game_removed(move |i| {
-        {
-            let mut st = s.state.borrow_mut();
-            if let Some(exe) = st.cfg.games.get(i.max(0) as usize).map(|g| g.exe.clone()) {
-                model::unbind_game(&mut st.cfg, &exe);
+                .games
+                .iter()
+                .any(|g| g.exe.eq_ignore_ascii_case(exe.as_str()))
+            {
+                model::unbind_game(&mut st.cfg, exe.as_str());
                 st.dirty = true;
             }
         }
         s.refresh_all();
     });
     let s = sh.clone();
-    g.on_game_browse_clicked(move || {
-        if let Some(path) = filedlg::pick_exe(filedlg::active_window()) {
-            if let Some(win) = s.win.upgrade() {
-                win.global::<ProfilesState>().set_new_game_text(path.into());
-            }
-        }
-    });
-    let s = sh.clone();
-    g.on_game_add_clicked(move |text| {
+    g.on_game_pick_clicked(move || {
         let Some(sel) = selected_name(&s) else { return };
+        let Some(path) = filedlg::pick_exe(filedlg::active_window()) else {
+            return;
+        };
         let res = {
             let mut st = s.state.borrow_mut();
-            let r = model::bind_game(&mut st.cfg, text.as_str(), &sel);
+            let r = model::bind_game(&mut st.cfg, &path, &sel);
             if r.is_ok() {
                 st.dirty = true;
             }
@@ -226,9 +217,6 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         };
         match res {
             Ok(()) => {
-                if let Some(win) = s.win.upgrade() {
-                    win.global::<ProfilesState>().set_new_game_text("".into());
-                }
                 s.info("", false);
                 s.refresh_all();
             }
@@ -244,7 +232,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 }
 
 /// `pin` isteğini gönderir; başarıda yerel ve kaydedilmiş config'in sabit profili güncellenir
-/// (hub zaten kaydetti, `dirty` değişmez).
+/// (hub zaten kaydetti, `dirty` değişmez). Başarısızlıkta toggle gerçek duruma döner.
 fn send_pin(sh: &Rc<Shell>, name: Option<String>) {
     let sent = name.clone();
     sh.request(
@@ -258,7 +246,10 @@ fn send_pin(sh: &Rc<Shell>, name: Option<String>) {
                     None => sh.info("Sabitleme kaldırıldı.", false),
                 }
             }
-            Err(e) => sh.info(format!("Sabitlenemedi: {e}"), true),
+            Err(e) => {
+                sh.refresh_all();
+                sh.info(format!("Sabitlenemedi: {e}"), true);
+            }
         },
     );
 }
@@ -280,27 +271,39 @@ fn sync_rows<T: Clone + PartialEq + 'static>(model: ModelRc<T>, rows: Vec<T>) {
     }
 }
 
-/// Durumu arayüze yazar.
-pub fn refresh(win: &AppWindow, st: &model::EditState) {
+/// Profilin muted alt satırı: "Varsayılan", "Sabit", "N oyun"; hiçbiri yoksa oyun uyarısı.
+fn subline(cfg: &crate::config::Config, name: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if cfg.default_profile == name {
+        parts.push("Varsayılan".into());
+    }
+    if cfg.pinned_profile.as_deref() == Some(name) {
+        parts.push("Sabit".into());
+    }
+    let n = cfg.games.iter().filter(|g| g.profile == name).count();
+    if n > 0 {
+        parts.push(format!("{n} oyun"));
+    }
+    if parts.is_empty() {
+        parts.push("Oyun eklenmemiş".into());
+    }
+    parts.join(" · ")
+}
+
+/// Durumu arayüze yazar. `active_profile` farede şu an etkin olan profil (yoksa boş).
+pub fn refresh(win: &AppWindow, st: &model::EditState, active_profile: &str) {
     let g = win.global::<ProfilesState>();
     let cfg = &st.cfg;
     let names = st.profile_names();
     g.set_ready(!names.is_empty());
-
-    let shared: Vec<SharedString> = names.iter().map(|n| n.as_str().into()).collect();
-    let current: Vec<SharedString> = g.get_profile_names().iter().collect();
-    if current != shared {
-        g.set_profile_names(ModelRc::new(VecModel::from(shared)));
-    }
 
     let rows: Vec<ProfileRow> = cfg
         .profiles
         .iter()
         .map(|p| ProfileRow {
             name: p.name.as_str().into(),
-            is_default: cfg.default_profile == p.name,
-            is_pinned: cfg.pinned_profile.as_deref() == Some(p.name.as_str()),
-            games: cfg.games.iter().filter(|g| g.profile == p.name).count() as i32,
+            subline: subline(cfg, &p.name).into(),
+            is_active: active_profile == p.name,
         })
         .collect();
     sync_rows(g.get_profiles(), rows);
@@ -312,21 +315,14 @@ pub fn refresh(win: &AppWindow, st: &model::EditState) {
     g.set_selected_is_pinned(
         sel.is_some() && cfg.pinned_profile.as_deref() == Some(st.selected.as_str()),
     );
-    g.set_any_pinned(
-        cfg.pinned_profile
-            .as_deref()
-            .is_some_and(|p| cfg.profile(p).is_some()),
-    );
+    g.set_default_name(cfg.default_profile.as_str().into());
 
     let games: Vec<GameRow> = cfg
         .games
         .iter()
+        .filter(|b| sel.is_some() && b.profile == st.selected)
         .map(|b| GameRow {
             exe: b.exe.as_str().into(),
-            profile_index: names
-                .iter()
-                .position(|n| *n == b.profile)
-                .map_or(-1, |i| i as i32),
         })
         .collect();
     sync_rows(g.get_games(), games);

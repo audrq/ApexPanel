@@ -42,4 +42,6 @@ Her faz kendi sohbetinde yürür (`Faz N: <ad>`). Her fazın planı `docs/superp
 **v0.2.3 (2026-12-14):** Ekran sayfası tek akış: resim/GIF seç, önizle, yuva (1-5, ilk boş seçili), gönder. Pil/DPI/tarih/metin öğeleri aynı sayfadaki "Özelleştir" bölümünden eklenir; ayrı pano sekmesi ve düzenleyici kalktı.
 - Açık: standın tuşunun birden çok resim yuvasını gezip gezmediği cihazda doğrulanmadı (orijinal yazılımda gösterilecek yuvayı seçen komut yok).
 
+**v0.2.4 (2026-12-14):** Ekran sayfasında her öğe en fazla bir kez eklenir; düğmeler aç-kapa. Profiller sayfası sadeleşti: solda profil seçimi (farede etkin olan işaretli), sağda "Ne zaman kullanılsın?" (oyunlar, varsayılan ve sabitle anahtarları). Oyun yalnızca program seçilerek eklenir.
+
 Faz 2'den 4'e kadar olan fazların ayrıntılı planları, Faz 1'de doğrulanan protokole göre yazılır.

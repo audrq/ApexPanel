@@ -97,6 +97,8 @@ pub struct Shell {
     save_gen: Cell<u64>,
     /// Arka plan parçasının çalışıp çalışmadığı (son durum cevabına göre).
     background_running: Cell<bool>,
+    /// Farede şu an etkin profil (son durum cevabına göre; arka plan yokken boş).
+    active_profile: RefCell<String>,
     pending: RefCell<HashMap<u64, Done>>,
     next_id: Cell<u64>,
     /// Art arda gelen düzenlemeleri tek kayda indirir.
@@ -187,7 +189,7 @@ impl Shell {
         let names = st.profile_names();
         mouse_page::refresh(&win, &names, &st.selected, st.profile());
         keys_page::refresh(&win, &names, &st.selected, st.profile());
-        profiles_page::refresh(&win, &st);
+        profiles_page::refresh(&win, &st, &self.active_profile.borrow());
         // Profil yokken (fare henüz bağlanmadı) config boştur; kaydetmek yeni profilleri silerdi.
         let ready = self.loaded.get() && !st.cfg.profiles.is_empty();
         screen_page::refresh(self, &win, &st, ready);
@@ -305,6 +307,22 @@ impl Shell {
             about_page::refresh(&w, &self.state.borrow(), running);
         }
         self.background_running.set(running);
+        // Etkin profil değişince Profiller sayfasındaki "şu an farede" işareti güncellenir.
+        // Fare bağlı değilken arka plan yine son profil adını bildirir; o zaman işaret gösterilmez.
+        let active = r
+            .as_ref()
+            .ok()
+            .filter(|s| s.connected && !s.driver_conflict)
+            .map(|s| s.active_profile.clone())
+            .unwrap_or_default();
+        let changed = self.active_profile.borrow().as_str() != active.as_str();
+        if changed {
+            *self.active_profile.borrow_mut() = active;
+            if let Some(w) = self.win.upgrade() {
+                let st = self.state.borrow();
+                profiles_page::refresh(&w, &st, &self.active_profile.borrow());
+            }
+        }
         if let Ok(status) = &r {
             screen_page::on_status(self, status);
         }
@@ -529,6 +547,7 @@ pub fn run() -> i32 {
         saving: Cell::new(false),
         save_gen: Cell::new(0),
         background_running: Cell::new(false),
+        active_profile: RefCell::new(String::new()),
         pending: RefCell::new(HashMap::new()),
         next_id: Cell::new(0),
         debounce: Default::default(),
