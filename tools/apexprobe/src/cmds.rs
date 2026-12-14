@@ -2152,7 +2152,7 @@ pub struct ScreenTuneArgs {
 
 /// 1 ms'de görüntü bozuk, 10 ms'de düzgün (cihazda görüldü): arama bu aralıkta.
 const TUNE_BAD_MS: u64 = 1;
-const TUNE_GOOD_MS: u64 = CHUNK_GAP_MS;
+const TUNE_GOOD_MS: u64 = 10;
 
 /// İkiye bölme: bilinen bozuk ve bilinen düzgün arasındaki sıradaki deneme.
 fn next_gap(bozuk: u64, duzgun: u64) -> Option<u64> {
@@ -3328,7 +3328,7 @@ mod tests {
             panic!()
         };
         assert_eq!((a.katman, a.flag.yaz), (1, true));
-        assert_eq!(a.bekle, 10);
+        assert_eq!(a.bekle, 3);
         let c = Cli::try_parse_from(["apexprobe", "screen-test", "--bekle", "20"]).unwrap();
         let Command::ScreenTest(a) = c.command else {
             panic!()

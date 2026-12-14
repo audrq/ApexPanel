@@ -329,8 +329,8 @@ mod tests {
         assert_eq!(&sent[0].0[1..3], &[2, 1], "index=katman, count=1");
         assert_eq!(&sent[3].0[1..7], &[2, 1, 0, 0, 0, 56]);
         // Hazır olana kadar 100 ms, hazır olunca 100 ms, paket arası 1 ms, sonda 500 ms.
-        assert_eq!(&r.pauses[..4], &[100, 100, 100, 10]);
-        assert_eq!(r.pauses.iter().filter(|&&p| p == 10).count(), 586);
+        assert_eq!(&r.pauses[..4], &[100, 100, 100, 3]);
+        assert_eq!(r.pauses.iter().filter(|&&p| p == 3).count(), 586);
         assert_eq!(r.pauses.last(), Some(&500));
         assert_eq!(r.progress.last(), Some(&100));
         assert!(r.progress.windows(2).all(|w| w[0] < w[1]));
