@@ -2,6 +2,7 @@
 //! satır UTF-8 JSON + `\n`; alan adları `config.toml` gibi kebab-case, komutlar snake_case.
 
 use crate::config::Config;
+use apex_screen::Fit;
 use serde::{Deserialize, Serialize};
 
 /// Boru adı; tek örnek, sırayla bir istemci.
@@ -12,12 +13,56 @@ pub const PIPE_NAME: &str = r"\\.\pipe\ApexPanel";
 pub enum PipeRequest {
     Status,
     GetConfig,
-    SetConfig { config: Box<Config> },
-    ApplyProfile { name: String },
-    Pin { name: Option<String> },
+    SetConfig {
+        config: Box<Config>,
+    },
+    ApplyProfile {
+        name: String,
+    },
+    Pin {
+        name: Option<String>,
+    },
     ReadMouse,
     ReadKeys,
     RestoreBackup,
+    /// Kayıtlı tasarımı katmana (0..=4) gönderir. `confirmed`: günlük 50 sınırı onaylandı ya da
+    /// aynı içerik yine de gönderilsin.
+    ScreenSend {
+        design: String,
+        layer: u8,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    ScreenSendGif {
+        path: String,
+        #[serde(default)]
+        fit: Fit,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    ScreenStatus,
+    ClockSync,
+}
+
+/// `screen_status` cevabı.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct ScreenStatus {
+    pub busy: bool,
+    /// Yükleme yüzdesi.
+    pub progress: u8,
+    pub error: Option<String>,
+    /// Bugünkü elle + otomatik yazma.
+    pub writes_today: u32,
+    /// Bugünkü otomatik yazma.
+    pub auto_today: u32,
+    /// Otomatik yazmanın günlük sınırı.
+    pub daily_cap: u32,
+    pub writes_total: u32,
+    /// Otomatik güncelleme açıkken sonraki yazmaya en erken kalan saniye.
+    pub next_auto_s: Option<u64>,
+    /// Katman başına son gönderilen PNG yolu.
+    pub layers: Vec<Option<String>>,
+    pub gif: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -112,6 +157,34 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<PipeRequest>(r#"{"cmd":"restore_backup"}"#).unwrap(),
             PipeRequest::RestoreBackup
+        );
+        assert_eq!(
+            serde_json::from_str::<PipeRequest>(
+                r#"{"cmd":"screen_send","design":"Pano","layer":2}"#
+            )
+            .unwrap(),
+            PipeRequest::ScreenSend {
+                design: "Pano".into(),
+                layer: 2,
+                confirmed: false
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&PipeRequest::ScreenSendGif {
+                path: "a.gif".into(),
+                fit: Fit::Cover,
+                confirmed: true
+            })
+            .unwrap(),
+            r#"{"cmd":"screen_send_gif","path":"a.gif","fit":"cover","confirmed":true}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<PipeRequest>(r#"{"cmd":"screen_status"}"#).unwrap(),
+            PipeRequest::ScreenStatus
+        );
+        assert_eq!(
+            serde_json::from_str::<PipeRequest>(r#"{"cmd":"clock_sync"}"#).unwrap(),
+            PipeRequest::ClockSync
         );
         let set = serde_json::to_string(&PipeRequest::SetConfig {
             config: Box::default(),

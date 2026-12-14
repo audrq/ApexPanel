@@ -4,6 +4,7 @@
 
 use crate::config::Profile;
 use crate::ipc::{PipeRequest, PipeResponse};
+use apex_screen::Fit;
 use std::sync::mpsc;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -17,6 +18,27 @@ pub struct DeviceStatus {
     pub mouse_awake: bool,
     pub dpi_stages: Vec<u32>,
     pub active_stage: u8,
+    /// Bağlantı alıcı üzerinden: stand ekranı var.
+    pub screen: bool,
+}
+
+/// İşçiye verilen ekran yüklemesi.
+pub enum ScreenJob {
+    /// Çizilmiş 128×128 RGB görüntü, katman 0..=4.
+    Layer { layer: u8, rgb: Vec<u8> },
+    /// GIF dosyasını işçi okur.
+    Gif { path: String, fit: Fit },
+}
+
+pub enum ScreenEvent {
+    Progress(u8),
+    /// Yükleme bitti; `preview` gönderilen görüntü (GIF'te ilk kare).
+    Done {
+        result: Result<(), String>,
+        preview: Option<Vec<u8>>,
+    },
+    /// Kendiliğinden yapılan saat eşitlemesi başarısız.
+    ClockFailed(String),
 }
 
 pub enum AppEvent {
@@ -31,6 +53,7 @@ pub enum AppEvent {
     /// (adı hub koyar).
     FirstProfile(Profile),
     Error(String),
+    Screen(ScreenEvent),
     Pipe(PipeRequest, mpsc::Sender<PipeResponse>),
 }
 
@@ -46,6 +69,10 @@ pub enum DeviceCmd {
     ReadKeys(mpsc::Sender<PipeResponse>),
     /// Yedeği geri yükler; cevap doğrudan boru iş parçacığına gider.
     RestoreBackup(mpsc::Sender<PipeResponse>),
+    /// Ekran yüklemesi; işçiyi bitene dek meşgul eder, sonuç `AppEvent::Screen` ile döner.
+    Screen(ScreenJob),
+    /// Standın saatini sistem saatinden ayarlar; kanal varsa cevap oraya gider.
+    ClockSync(Option<mpsc::Sender<PipeResponse>>),
     Rescan,
     /// İşçi tutamaçları bırakıp bitince verilen kanala haber yollar (bkz. `device::shutdown`).
     Shutdown(mpsc::Sender<()>),

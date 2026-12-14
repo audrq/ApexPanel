@@ -177,6 +177,8 @@ version = "0.1.0"
 dependencies = [
  "apex-hid",
  "apex-proto",
+ "apex-screen",
+ "image",
  "serde",
  "serde_json",
  "slint",

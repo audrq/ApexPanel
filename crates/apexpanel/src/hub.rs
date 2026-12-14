@@ -9,12 +9,17 @@
 use crate::autostart;
 use crate::config::{Config, LoadOutcome};
 use crate::device;
-use crate::events::{AppEvent, DeviceCmd, DeviceStatus, EventSink, WM_APP_EVENT};
+use crate::device::screen::UploadError;
+use crate::events::{
+    AppEvent, DeviceCmd, DeviceStatus, EventSink, ScreenEvent, ScreenJob, WM_APP_EVENT,
+};
 use crate::icon::battery_icon;
 use crate::ipc::{PipeRequest, PipeResponse, StatusData, PIPE_NAME};
 use crate::logic::battery::BatteryAlerter;
 use crate::logic::profile_select::select;
+use crate::logic::screen_policy::ClockCtl;
 use crate::pipe;
+use crate::screen_store::{self, Now, Outcome, ScreenCtl};
 use crate::{foreground, osd, tray};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -36,6 +41,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const ID_RESCAN: usize = 2;
 const ID_TRAY_RETRY: usize = 3;
+/// Otomatik pano ve saat eşitleme turu.
+const ID_SCREEN: usize = 4;
+const SCREEN_TICK_MS: u32 = 10_000;
 /// Aygıt değişikliği ileti sağanağını tek `Rescan`'a indirger.
 const RESCAN_DELAY_MS: u32 = 300;
 const TRAY_RETRY_MS: u32 = 2000;
@@ -69,7 +77,9 @@ fn timeout_message(req: &PipeRequest) -> &'static str {
 fn pipe_timeout(req: &PipeRequest) -> std::time::Duration {
     match req {
         PipeRequest::RestoreBackup => PIPE_TIMEOUT_RESTORE,
-        PipeRequest::ReadMouse | PipeRequest::ReadKeys => PIPE_TIMEOUT_DEVICE,
+        PipeRequest::ReadMouse | PipeRequest::ReadKeys | PipeRequest::ClockSync => {
+            PIPE_TIMEOUT_DEVICE
+        }
         _ => PIPE_TIMEOUT,
     }
 }
@@ -151,6 +161,8 @@ struct Hub {
     last_error: Option<String>,
     /// Başlatılmış ayar penceresi süreci.
     settings_child: Option<std::process::Child>,
+    screen: ScreenCtl,
+    clock: ClockCtl,
 }
 
 impl Hub {
@@ -287,6 +299,72 @@ impl Hub {
         }
     }
 
+    /// Stand ekranına şu an yazılabilir mi (değilse nedeni).
+    fn screen_ready(&self) -> Result<(), String> {
+        if self.device_tx.is_none() {
+            return Err("Aygıt işçisi çalışmıyor".into());
+        }
+        if self.driver_conflict {
+            return Err(UploadError::DriverRunning.to_string());
+        }
+        match &self.device {
+            Some(d) if d.screen => Ok(()),
+            Some(d) if d.connected => Err(UploadError::NotDongle.to_string()),
+            _ => Err("Stand bağlı değil".into()),
+        }
+    }
+
+    fn send_job(&mut self, job: ScreenJob) {
+        self.send_cmd(DeviceCmd::Screen(job));
+        if self.device_tx.is_none() {
+            self.screen
+                .finish(Err("Aygıt işçisi çalışmıyor".into()), None);
+        }
+    }
+
+    /// Elle gönderim sonucunu boru cevabına çevirir ve yüklemeyi başlatır.
+    fn dispatch(&mut self, r: Result<Outcome, String>) -> PipeResponse {
+        match r {
+            Ok(Outcome::Upload(job, warnings)) => {
+                self.send_job(job);
+                if warnings.is_empty() {
+                    PipeResponse::ok_empty()
+                } else {
+                    PipeResponse::ok(serde_json::json!({ "warnings": warnings }))
+                }
+            }
+            Ok(Outcome::Unchanged) => PipeResponse::ok(serde_json::json!({ "unchanged": true })),
+            Err(e) => PipeResponse::err(e),
+        }
+    }
+
+    /// Bağlanma ve sistem saati atlamasında, yoksa günde bir eşitleme.
+    fn clock_tick(&mut self) {
+        let mono = std::time::Instant::now();
+        self.clock.watch(mono, screen_store::local_now().1);
+        if self.cfg.screen.clock_sync
+            && !self.screen.busy()
+            && self.screen_ready().is_ok()
+            && self.clock.take_due(mono)
+        {
+            self.send_cmd(DeviceCmd::ClockSync(None));
+        }
+    }
+
+    fn screen_tick(&mut self) {
+        self.clock_tick();
+        if self.screen_ready().is_err() {
+            return;
+        }
+        let profile = self.profile_label();
+        if let Some(job) = self
+            .screen
+            .auto_tick(&self.cfg.screen, &profile, Now::read())
+        {
+            self.send_job(job);
+        }
+    }
+
     fn on_event(&mut self, ev: AppEvent) {
         track_error(&mut self.last_error, &ev);
         match ev {
@@ -294,11 +372,24 @@ impl Hub {
                 if !st.connected {
                     self.battery = None;
                 }
+                if let Some(&dpi) = st
+                    .dpi_stages
+                    .get(usize::from(st.active_stage))
+                    .filter(|_| st.mouse_awake)
+                {
+                    self.screen.note_dpi(dpi, std::time::Instant::now());
+                }
+                let connected_now = st.screen && !self.device.as_ref().is_some_and(|d| d.screen);
                 self.device = Some(st);
+                if connected_now {
+                    self.clock.request();
+                    self.clock_tick();
+                }
                 self.refresh_tray();
             }
             AppEvent::Battery(pct) => {
                 self.battery = pct;
+                self.screen.note_battery(pct);
                 if let (Some(p), true) = (pct, self.cfg.battery.notify) {
                     if self.alerter.update(p).is_some() {
                         tray::notify(
@@ -317,6 +408,7 @@ impl Hub {
                         .map(|&v| (v, d.dpi_stages.len()))
                 });
                 if let Some((dpi, n)) = dpi {
+                    self.screen.note_dpi(dpi, std::time::Instant::now());
                     osd::show(&format!("{dpi} DPI"), Some((i, n as u8)), &self.cfg.osd);
                 }
             }
@@ -353,6 +445,11 @@ impl Hub {
                 }
             }
             AppEvent::Error(msg) => tray::notify(self.hwnd, "ApexPanel", &msg),
+            AppEvent::Screen(ev) => match ev {
+                ScreenEvent::Progress(p) => self.screen.progress(p),
+                ScreenEvent::Done { result, preview } => self.screen.finish(result, preview),
+                ScreenEvent::ClockFailed(m) => self.screen.fail(m),
+            },
             AppEvent::Pipe(req, reply) => self.on_pipe(req, reply),
         }
     }
@@ -405,6 +502,58 @@ impl Hub {
                     PipeResponse::ok_empty()
                 }
             },
+            PipeRequest::ScreenStatus => {
+                PipeResponse::from_data(Ok(self.screen.status(&self.cfg.screen, Now::read())))
+            }
+            PipeRequest::ScreenSend {
+                design,
+                layer,
+                confirmed,
+            } => {
+                let profile = self.profile_label();
+                let r = self.screen_ready().and_then(|()| {
+                    self.screen.send_design(
+                        &self.cfg.screen,
+                        &design,
+                        layer,
+                        confirmed,
+                        &profile,
+                        Now::read(),
+                    )
+                });
+                self.dispatch(r)
+            }
+            PipeRequest::ScreenSendGif {
+                path,
+                fit,
+                confirmed,
+            } => {
+                let r = self.screen_ready().and_then(|()| {
+                    self.screen
+                        .send_gif(&self.cfg.screen, &path, fit, confirmed, Now::read())
+                });
+                self.dispatch(r)
+            }
+            PipeRequest::ClockSync => {
+                let r = self.screen_ready().and_then(|()| {
+                    if self.screen.busy() {
+                        return Err("Yükleme sürüyor".into());
+                    }
+                    self.clock
+                        .manual(std::time::Instant::now())
+                        .map_err(|s| format!("Saat az önce eşitlendi; {s} sn bekleyin"))
+                });
+                match r {
+                    Err(e) => PipeResponse::err(e),
+                    Ok(()) => {
+                        self.send_cmd(DeviceCmd::ClockSync(Some(reply.clone())));
+                        if self.device_tx.is_some() {
+                            return;
+                        }
+                        PipeResponse::err("Aygıt işçisi çalışmıyor")
+                    }
+                }
+            }
             PipeRequest::ReadMouse | PipeRequest::ReadKeys | PipeRequest::RestoreBackup => {
                 let cmd = match req {
                     PipeRequest::ReadMouse => DeviceCmd::ReadSettings(reply.clone()),
@@ -438,6 +587,10 @@ impl Hub {
             }
             warnings.push(format!("Bozuk dosya {} olarak saklandı", bad.display()));
         }
+        warnings.extend(screen_store::import_images(
+            &self.cfg_path.with_file_name("screen"),
+            &mut new.screen.designs,
+        ));
         if let Err(e) = new.save(&self.cfg_path) {
             return PipeResponse::err(format!("Ayarlar kaydedilemedi: {e}"));
         }
@@ -629,6 +782,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         h.try_add_tray();
                     });
                 }
+                ID_SCREEN => {
+                    with_hub(hwnd, |h| h.screen_tick());
+                }
                 _ => {}
             }
             0
@@ -754,7 +910,10 @@ pub fn run(
         }
     };
 
+    let screen = ScreenCtl::new(cfg_path.with_file_name("screen"), Now::read());
     let mut state = Hub {
+        screen,
+        clock: ClockCtl::default(),
         hwnd,
         alerter: BatteryAlerter::new(&cfg.battery.thresholds),
         cfg,
@@ -788,6 +947,7 @@ pub fn run(
     // bırakılmaz.
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw as isize);
+        SetTimer(hwnd, ID_SCREEN, SCREEN_TICK_MS, None);
     }
 
     let hook = foreground::install(hwnd, delay);

@@ -1,6 +1,9 @@
 //! `%APPDATA%\ApexPanel\config.toml` okuma, doğrulama ve yazma.
 
+use crate::logic::screen_policy::MIN_AUTO_MINUTES;
 use apex_proto::keys::{code_to_hex, is_supported, parse_code_hex, LEFT_CLICK};
+use apex_proto::screen::LAYERS;
+use apex_screen::Design;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,6 +27,70 @@ pub struct Config {
     pub wired_write: bool,
     pub profiles: Vec<Profile>,
     pub games: Vec<GameBinding>,
+    pub screen: ScreenCfg,
+}
+
+/// Stand ekranı ayarları.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct ScreenCfg {
+    pub designs: Vec<Design>,
+    /// Otomatik güncellenen panonun adı; `None` = kapalı (varsayılan).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_design: Option<String>,
+    /// Otomatik panonun katmanı (0..=4).
+    pub auto_layer: u8,
+    /// İki otomatik yazma arası (dakika, en az 30).
+    pub auto_min_minutes: u32,
+    /// Standın saatini kendiliğinden eşitle.
+    pub clock_sync: bool,
+    /// Deneysel GIF gönderimi.
+    pub gif_enabled: bool,
+}
+
+impl Default for ScreenCfg {
+    fn default() -> Self {
+        Self {
+            designs: Vec::new(),
+            auto_design: None,
+            auto_layer: 0,
+            auto_min_minutes: MIN_AUTO_MINUTES,
+            clock_sync: true,
+            gif_enabled: false,
+        }
+    }
+}
+
+impl ScreenCfg {
+    pub fn design(&self, name: &str) -> Option<&Design> {
+        self.designs.iter().find(|d| d.name == name)
+    }
+
+    fn sanitize(&mut self, w: &mut Vec<String>) {
+        if self.auto_layer >= LAYERS {
+            w.push(format!(
+                "Ekran katmanı {} yerine 5 yapıldı",
+                self.auto_layer
+            ));
+            self.auto_layer = LAYERS - 1;
+        }
+        let m = self.auto_min_minutes.clamp(MIN_AUTO_MINUTES, 24 * 60);
+        if m != self.auto_min_minutes {
+            w.push(format!(
+                "Otomatik ekran aralığı {} dk değeri {m} dk yapıldı",
+                self.auto_min_minutes
+            ));
+            self.auto_min_minutes = m;
+        }
+        if let Some(name) = self.auto_design.clone() {
+            if self.design(&name).is_none() {
+                w.push(format!(
+                    "Ekran tasarımı '{name}' yok; otomatik güncelleme kapatıldı"
+                ));
+                self.auto_design = None;
+            }
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -88,6 +155,7 @@ impl Default for Config {
             wired_write: false,
             profiles: Vec::new(),
             games: Vec::new(),
+            screen: ScreenCfg::default(),
         }
     }
 }
@@ -325,6 +393,7 @@ impl Config {
                 ));
             }
         }
+        self.screen.sanitize(&mut w);
         w
     }
 
@@ -351,6 +420,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn old_config_without_screen_loads_with_auto_off() {
+        let cfg: Config = toml::from_str("autostart = true\n").unwrap();
+        assert_eq!(cfg.screen, ScreenCfg::default());
+        assert_eq!(cfg.screen.auto_design, None);
+        assert_eq!(cfg.screen.auto_min_minutes, 30);
+        assert!(cfg.screen.clock_sync && !cfg.screen.gif_enabled);
+    }
+
+    #[test]
+    fn sanitize_clamps_screen_and_roundtrips() {
+        let mut cfg = Config::default();
+        cfg.screen.designs.push(Design {
+            name: "Pano".into(),
+            ..Design::default()
+        });
+        cfg.screen.auto_design = Some("Pano".into());
+        cfg.screen.auto_layer = 9;
+        cfg.screen.auto_min_minutes = 5;
+        assert_eq!(cfg.sanitize().len(), 2);
+        assert_eq!(cfg.screen.auto_layer, 4);
+        assert_eq!(cfg.screen.auto_min_minutes, 30);
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert!(text.contains("auto-min-minutes"), "{text}");
+        assert_eq!(toml::from_str::<Config>(&text).unwrap(), cfg);
+        cfg.screen.auto_design = Some("Yok".into());
+        assert_eq!(cfg.sanitize().len(), 1);
+        assert_eq!(cfg.screen.auto_design, None);
     }
 
     #[test]

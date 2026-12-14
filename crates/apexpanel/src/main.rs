@@ -11,6 +11,7 @@ mod ipc;
 mod logic;
 mod osd;
 mod pipe;
+mod screen_store;
 mod tray;
 mod ui;
 mod winfront;

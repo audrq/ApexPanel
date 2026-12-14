@@ -12,16 +12,17 @@ pub mod backup;
 pub mod dpi_listener;
 pub mod keys;
 pub mod mouse;
-// İşçiye henüz bağlı değil (Faz 4, Task 4).
-#[allow(dead_code)]
 pub mod screen;
 
 use crate::config::{self, Profile};
-use crate::events::{AppEvent, DeviceCmd, DeviceStatus, EventSink};
+use crate::events::{AppEvent, DeviceCmd, DeviceStatus, EventSink, ScreenEvent, ScreenJob};
+use crate::ipc::PipeResponse;
+use crate::screen_store;
 use apex_hid::{guard, DeviceInfo, DeviceKind, HidError, Transport};
 use apex_proto::decode_relay_status;
 use dpi_listener::Flags;
 use mouse::{ApplyOutcome, DongleLink, GuardedLink, MouseError, MouseLink, WiredLink};
+use screen::{DongleScreen, Frame, UploadError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -199,6 +200,34 @@ pub fn run_pending(
     }
 }
 
+/// İşi kare listesine çevirir: (katman, kareler). GIF burada okunur.
+fn job_frames(job: ScreenJob) -> Result<(u8, Vec<Frame>), UploadError> {
+    match job {
+        ScreenJob::Layer { layer, rgb } => Ok((layer, vec![Frame { rgb, delay_ms: 0 }])),
+        ScreenJob::Gif { path, fit } => {
+            let frames = apex_screen::load_gif(Path::new(&path), fit)
+                .map_err(UploadError::Invalid)?
+                .into_iter()
+                .map(|(rgb, delay_ms)| Frame { rgb, delay_ms })
+                .collect();
+            Ok((0, frames))
+        }
+    }
+}
+
+/// Yükleme sürerken durdurma nedeni. `removed`: dinleyici alıcının koptuğunu bildirdi.
+fn abort_reason(shutting_down: bool, removed: bool) -> Option<UploadError> {
+    if shutting_down {
+        Some(UploadError::Aborted)
+    } else if removed {
+        Some(UploadError::Device(
+            "Stand bağlantısı koptu; yükleme durduruldu".into(),
+        ))
+    } else {
+        None
+    }
+}
+
 /// İlk çalıştırma profili: yedekten sonra farenin o anki ayarları, YALNIZCA etkin yuva 0 ise
 /// (öteki yuvada "Varsayılan" yanlış yuvadan okunurdu); değilse `None` (ertelenir).
 pub fn first_profile(
@@ -341,6 +370,26 @@ impl Worker {
                 });
                 let _ = reply.send(r.unwrap_or_else(crate::ipc::PipeResponse::err));
             }
+            DeviceCmd::Screen(job) => self.screen_job(job),
+            DeviceCmd::ClockSync(reply) => {
+                let r = self.clock_sync();
+                match (reply, r) {
+                    (Some(reply), Ok(())) => {
+                        let _ = reply.send(PipeResponse::ok_empty());
+                    }
+                    (Some(reply), Err(e)) => {
+                        let _ = reply.send(PipeResponse::err(e.to_string()));
+                    }
+                    // Kablolu farede ekran yok: kendiliğinden eşitlemede hata sayılmaz.
+                    (None, Ok(()) | Err(UploadError::NotDongle)) => {}
+                    (None, Err(e)) => {
+                        self.sink
+                            .send(AppEvent::Screen(ScreenEvent::ClockFailed(format!(
+                                "Saat eşitlenemedi: {e}"
+                            ))))
+                    }
+                }
+            }
             DeviceCmd::Rescan => {
                 self.check_driver();
                 if !self.gate.conflict {
@@ -408,6 +457,7 @@ impl Worker {
     // ---- bağlantı ----
 
     fn emit_status(&mut self) {
+        self.status.screen = self.info.as_ref().map(|i| i.kind) == Some(DeviceKind::Dongle);
         self.status.connected = self.gate.connected;
         self.status.mouse_awake = self.gate.awake;
         self.sink.send(AppEvent::Device(self.status.clone()));
@@ -740,6 +790,78 @@ impl Worker {
         self.sink.send(AppEvent::Battery(pct));
     }
 
+    // ---- stand ekranı ----
+
+    /// Yükleme: işçiyi bitene dek meşgul eder; iptal (çıkış, alıcı kopması) her 64 pakette,
+    /// orijinal sürücü de aynı aralıkla denetlenir.
+    fn screen_job(&mut self, job: ScreenJob) {
+        let mut preview = None;
+        let result = self.upload_job(job, &mut preview);
+        self.sink.send(AppEvent::Screen(ScreenEvent::Done {
+            result: result.as_ref().map(|_| ()).map_err(|e| e.to_string()),
+            preview,
+        }));
+        match result {
+            Err(UploadError::Device(_)) => self.lost(),
+            Err(UploadError::DriverRunning) => self.check_driver(),
+            _ => {}
+        }
+    }
+
+    fn upload_job(
+        &mut self,
+        job: ScreenJob,
+        preview: &mut Option<Vec<u8>>,
+    ) -> Result<(), UploadError> {
+        let (layer, frames) = job_frames(job)?;
+        *preview = frames.first().map(|f| f.rgb.clone());
+        // GIF okuma saniyeler sürebilir: yazma kapısı ondan sonra.
+        if !self.write_allowed() {
+            return Err(self.screen_refusal());
+        }
+        let link = self.link.as_deref().ok_or_else(|| self.screen_refusal())?;
+        let dongle = DongleScreen::new(link)?;
+        let flags = &self.flags;
+        let sink = &self.sink;
+        screen::upload(
+            &dongle,
+            layer,
+            &frames,
+            &|| {
+                abort_reason(
+                    SHUTTING_DOWN.load(Ordering::SeqCst),
+                    flags.rescan.load(Ordering::SeqCst),
+                )
+            },
+            &std::thread::sleep,
+            &mut |p| sink.send(AppEvent::Screen(ScreenEvent::Progress(p))),
+        )
+    }
+
+    fn clock_sync(&mut self) -> Result<(), UploadError> {
+        if !self.write_allowed() {
+            return Err(self.screen_refusal());
+        }
+        let link = self.link.as_deref().ok_or_else(|| self.screen_refusal())?;
+        let r = DongleScreen::new(link)
+            .and_then(|d| screen::set_clock(&d, &screen_store::local_now().0));
+        if matches!(r, Err(UploadError::Device(_))) {
+            self.lost();
+        }
+        r
+    }
+
+    /// Ekrana yazılamama nedeni.
+    fn screen_refusal(&self) -> UploadError {
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            UploadError::Aborted
+        } else if self.gate.conflict {
+            UploadError::DriverRunning
+        } else {
+            UploadError::Invalid("Stand bağlı değil".into())
+        }
+    }
+
     // ---- hub komutları ----
 
     fn usable(&self) -> Result<&dyn MouseLink, String> {
@@ -818,6 +940,32 @@ impl Worker {
 mod tests {
     use super::mouse::fake::*;
     use super::*;
+
+    #[test]
+    fn upload_stops_on_exit_or_unplug() {
+        assert_eq!(abort_reason(false, false), None);
+        assert_eq!(abort_reason(true, true), Some(UploadError::Aborted));
+        // Kopma aygıt hatasıdır: işçi bağlantıyı bırakır.
+        assert!(matches!(
+            abort_reason(false, true),
+            Some(UploadError::Device(_))
+        ));
+    }
+
+    #[test]
+    fn job_frames_keeps_layer_and_reports_broken_gif() {
+        let (layer, frames) = job_frames(ScreenJob::Layer {
+            layer: 3,
+            rgb: vec![1; 9],
+        })
+        .unwrap();
+        assert_eq!((layer, frames.len(), frames[0].rgb.len()), (3, 1, 9));
+        let missing = job_frames(ScreenJob::Gif {
+            path: "yok-boyle-bir-dosya.gif".into(),
+            fit: apex_screen::Fit::Contain,
+        });
+        assert!(matches!(missing, Err(UploadError::Invalid(_))));
+    }
 
     fn profile(name: &str, rate: u32) -> Profile {
         Profile {
