@@ -12,7 +12,7 @@ use crate::config;
 use apex_proto::cmd::{
     GET_INFOR, GET_REV, MOUSE_GET_FNMATRIX, MOUSE_GET_KEYMATRIX, MOUSE_GET_OPTIONPARAM0,
 };
-use apex_proto::keys::{matrix_entries, matrix_plausible, LEFT_CLICK, USER_KEYS};
+use apex_proto::keys::{matrix_entries, matrix_plausible, LEFT_CLICK, MATRIX_LEN, USER_KEYS};
 use apex_proto::{decode_dpi, decode_options0, DpiStages, MouseOptions};
 use std::path::{Path, PathBuf};
 
@@ -151,14 +151,16 @@ pub fn ensure_in(
     // geçersiz cevap yedekte "HATA" olarak kalır. Yalnızca 208/209 yankısız cevap verir (ham
     // cevap olduğu gibi yazılır); 128/143'te yankısız cevap bayat/yanlış sayılır.
     // 208 yuva başınadır (`[1]` yuvayı seçer; cihazda doğrulandı): yuva 0 `208`, yuva 1 `208_p1`.
-    put(
-        "208",
-        hex(&mouse::get_raw(l, MOUSE_GET_KEYMATRIX, Some(0))?),
-    );
-    put(
-        "208_p1",
-        hex(&mouse::get_raw(l, MOUSE_GET_KEYMATRIX, Some(1))?),
-    );
+    // Zorunlu okuma: bayat/boş tampon ya da sol tıksız matris yedeğe girmez (yedek alınmaz).
+    for slot in [0u8, 1] {
+        let r = mouse::get_raw(l, MOUSE_GET_KEYMATRIX, Some(slot))?;
+        if valid_matrix(&r).is_none() {
+            return Err(MouseError::Failed(format!(
+                "208 cevabı (yuva {slot}) geçersiz ya da sol tıksız, yedek alınamadı"
+            )));
+        }
+        put(&keys_key(slot), hex(&r));
+    }
     put(
         &MOUSE_GET_FNMATRIX.to_string(),
         hex(&mouse::get_raw(l, MOUSE_GET_FNMATRIX, None)?),
@@ -192,6 +194,60 @@ pub fn ensure_in(
         })?;
     }
     Ok(Some(path))
+}
+
+/// Yedekteki tuş matrisi kaydının anahtarı: yuva 0 `208`, ötekiler `208_p<yuva>`.
+fn keys_key(slot: u8) -> String {
+    if slot == 0 {
+        "208".to_string()
+    } else {
+        format!("208_p{slot}")
+    }
+}
+
+/// Geçerli matris: matrise benzeyen (bayat tampon değil) ve ilk 6 girişte sol tık var.
+fn valid_matrix(raw: &[u8; 64]) -> Option<[Code; MATRIX_LEN]> {
+    matrix_plausible(raw)
+        .then(|| matrix_entries(raw))
+        .filter(|e| e[..USER_KEYS].contains(&LEFT_CLICK))
+}
+
+/// Yedek dosyasındaki `slot` yuvasının özgün tuş girişleri (0..=5); kayıt yok ya da geçersizse
+/// `None`.
+pub fn original_keys(path: &Path, slot: u8) -> Option<[Code; USER_KEYS]> {
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let raw = parse_hex(doc.get("fare")?.get(keys_key(slot))?.as_str()?)?;
+    let e = valid_matrix(&raw)?;
+    let mut k = [[0u8; 4]; USER_KEYS];
+    k.copy_from_slice(&e[..USER_KEYS]);
+    Some(k)
+}
+
+/// Yuvanın tuş matrisini yazmadan önce (doğrulanmış 208 okumasıyla) yedeğe `208`/`208_p<yuva>`
+/// olarak ekler; yuvanın yedekte zaten geçerli kaydı varsa dokunmaz. Geçersiz okuma ya da yazılamama
+/// hatadır (çağıran tuşlara dokunmaz).
+pub fn record_slot_208(path: &Path, slot: u8, raw: &[u8; 64]) -> Result<(), MouseError> {
+    let io = |m: String| MouseError::Failed(format!("Tuş matrisi yedeği yazılamadı: {m}"));
+    if valid_matrix(raw).is_none() {
+        return Err(io("208 okuması geçersiz ya da sol tıksız".into()));
+    }
+    if original_keys(path, slot).is_some() {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| io(e.to_string()))?;
+    let mut doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| io(e.to_string()))?;
+    let fare = doc
+        .get_mut("fare")
+        .and_then(|f| f.as_object_mut())
+        .ok_or_else(|| io("\"fare\" bölümü yok".into()))?;
+    fare.insert(keys_key(slot), serde_json::Value::String(hex(raw)));
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| io(e.to_string()))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| io(e.to_string()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        io(e.to_string())
+    })
 }
 
 /// Yedek dosyasından çözülmüş değerler.
@@ -251,23 +307,25 @@ fn load(path: &Path) -> Result<Backup, MouseError> {
     // Tuş matrisi (isteğe bağlı; eski yedeklerde yok): yuva 0 `208`, yuva 1 `208_p1`.
     let mut keys = Vec::new();
     let mut key_warnings = Vec::new();
-    for (key, slot) in [("208", 0u8), ("208_p1", 1)] {
+    for slot in 0..=MAX_SLOT {
+        let key = keys_key(slot);
         let entries = fare
-            .get(key)
+            .get(&key)
             .and_then(|v| v.as_str())
             .and_then(parse_hex)
-            .filter(matrix_plausible)
-            .map(|r| matrix_entries(&r));
-        match (fare.get(key), entries) {
+            .and_then(|r| valid_matrix(&r));
+        match (fare.get(&key), entries) {
+            // Yuva 0 ve 1 her yedekte beklenir; ötekiler yalnızca varsa geri yüklenir.
+            (None, _) if slot > 1 => {}
             (None, _) => key_warnings.push(format!(
                 "Yedekte yuva {slot} için tuş matrisi kaydı yok; bu yuvanın tuşları geri yüklenmedi"
             )),
-            (Some(_), Some(e)) if e[..USER_KEYS].contains(&LEFT_CLICK) => {
+            (Some(_), Some(e)) => {
                 let mut k = [[0u8; 4]; USER_KEYS];
                 k.copy_from_slice(&e[..USER_KEYS]);
                 keys.push((slot, k));
             }
-            (Some(_), _) => key_warnings.push(format!(
+            (Some(_), None) => key_warnings.push(format!(
                 "Yedekteki yuva {slot} tuş matrisi kaydı geçersiz ya da sol tıksız; bu yuvanın tuşları geri yüklenmedi"
             )),
         }
@@ -381,7 +439,7 @@ fn restore_with(
     }
     // Tuşlar: kaydı geçerli yuvalar (80 `[1]` yuvayı seçer, etkin yuva fark etmez).
     for (slot, codes) in &b.keys {
-        keys::apply_keys(l, *slot, codes, settle)?;
+        keys::apply_keys(l, *slot, codes, settle, &mut |_, _| Ok(()))?;
     }
     Ok(b.key_warnings)
 }
@@ -655,6 +713,60 @@ mod tests {
             s.key_writes,
             vec![(0, 3, [1, 0, 0xF4, 0]), (1, 1, [1, 0, 0xF1, 0])]
         );
+    }
+
+    #[test]
+    fn ensure_rejects_invalid_keymatrix_and_takes_no_backup() {
+        for bad in [[[0u8; 4]; 16], {
+            // Sol tıksız ama matrise benzeyen.
+            let mut k = default_matrix();
+            k[0] = [1, 0, 0xF1, 0];
+            k
+        }] {
+            for slot in [0usize, 1] {
+                let t = Tmp::new("badmatrix");
+                let m = FakeMouse::new();
+                m.0.borrow_mut().keys[slot] = bad;
+                let e = ensure_in(&m, &None, &t.0).unwrap_err();
+                assert!(
+                    matches!(&e, MouseError::Failed(s) if s.contains("208") && s.contains("yedek alınamadı")),
+                    "{e:?}"
+                );
+                assert!(oldest_valid(&t.0).is_none());
+                assert!(
+                    std::fs::read_dir(&t.0).unwrap().next().is_none(),
+                    "dosya yazılmadı"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn record_slot_208_adds_missing_record_and_never_overwrites_valid_one() {
+        let t = Tmp::new("rec208");
+        let m = FakeMouse::new();
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        let mut doc = doc_of(&path);
+        doc["fare"].as_object_mut().unwrap().remove("208_p1");
+        std::fs::write(&path, doc.to_string()).unwrap();
+        assert!(original_keys(&path, 1).is_none());
+        let mut raw = [0u8; 64];
+        for (i, e) in default_matrix().iter().enumerate() {
+            raw[4 * i..4 * i + 4].copy_from_slice(e);
+        }
+        // Geçersiz okuma yazılmaz.
+        assert!(record_slot_208(&path, 1, &[0u8; 64]).is_err());
+        assert!(original_keys(&path, 1).is_none());
+        record_slot_208(&path, 1, &raw).unwrap();
+        let orig = original_keys(&path, 1).unwrap();
+        assert_eq!(orig[3], [1, 0, 0xF4, 0]);
+        // Geçerli kayıt varken sonraki (değişmiş) okuma onu ezmez.
+        let mut changed = raw;
+        changed[12..16].copy_from_slice(&[1, 0, 0xF3, 0]);
+        record_slot_208(&path, 1, &changed).unwrap();
+        assert_eq!(original_keys(&path, 1).unwrap(), orig);
+        // Eski kayıt biçimi sürüyor: dosya hâlâ geçerli yedek.
+        assert!(valid_backup(&path, &t.0));
     }
 
     #[test]

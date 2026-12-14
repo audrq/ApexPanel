@@ -42,8 +42,19 @@ const TRAY_RETRY_MS: u32 = 2000;
 const TRAY_RETRY_MAX: u32 = 30;
 /// Boru iş parçacığının hub/işçi cevabını bekleme süresi.
 const PIPE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-/// Aygıt işi gerektiren istekler (fare okuma, yedek geri yükleme) için.
+/// Aygıt işi gerektiren istekler (fare ve tuş matrisi okuma) için.
 const PIPE_TIMEOUT_DEVICE: std::time::Duration = std::time::Duration::from_secs(30);
+/// Yedek geri yükleme: 3 yuvaya kadar ayar + iki yuvada 6'şar tuş (her ack'siz SET ~1,1 sn) ve
+/// geri alma payı 30 sn'yi aşabilir; istemci cevabı beklerken işçi yazmayı sürdürür.
+const PIPE_TIMEOUT_RESTORE: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn pipe_timeout(req: &PipeRequest) -> std::time::Duration {
+    match req {
+        PipeRequest::RestoreBackup => PIPE_TIMEOUT_RESTORE,
+        PipeRequest::ReadMouse | PipeRequest::ReadKeys => PIPE_TIMEOUT_DEVICE,
+        _ => PIPE_TIMEOUT,
+    }
+}
 /// TaskbarCreated geldi: simgeyi yeniden ekle (duruma yalnızca ileti döngüsünde dokunulur).
 const WM_APP_READD: u32 = WM_APP + 3;
 
@@ -706,16 +717,8 @@ pub fn run(
     let pipe_sink = sink.clone();
     let mut pipe_server = match pipe::spawn(PIPE_NAME, move |req| {
         let (rtx, rrx) = mpsc::channel();
-        let slow = req.clone();
+        let limit = pipe_timeout(&req);
         pipe_sink.send(AppEvent::Pipe(req, rtx));
-        let limit = if matches!(
-            slow,
-            PipeRequest::ReadMouse | PipeRequest::ReadKeys | PipeRequest::RestoreBackup
-        ) {
-            PIPE_TIMEOUT_DEVICE
-        } else {
-            PIPE_TIMEOUT
-        };
         rrx.recv_timeout(limit)
             .unwrap_or_else(|_| PipeResponse::err("zaman aşımı"))
     }) {
@@ -835,6 +838,23 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restore_backup_pipe_timeout_is_60s() {
+        use super::*;
+        assert_eq!(
+            pipe_timeout(&PipeRequest::RestoreBackup),
+            std::time::Duration::from_secs(60)
+        );
+        assert_eq!(
+            pipe_timeout(&PipeRequest::ReadKeys),
+            std::time::Duration::from_secs(30)
+        );
+        assert_eq!(
+            pipe_timeout(&PipeRequest::Status),
+            std::time::Duration::from_secs(5)
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -166,7 +166,19 @@ pub fn run_pending(
         Some(p) => backup::record_slot_211(p, s, raw),
         None => Ok(()),
     };
-    match mouse::apply_observed(l, &profile, slot, &mut record) {
+    // Tuş matrisi: yuvanın özgün matrisi yedekte yoksa ilk tuş yazımından önce eklenir (eklenemezse
+    // tuşlara dokunulmaz); profilin `keys` alanı boşsa yedekteki özgün matris geri getirilir.
+    let mut record_keys = |s: u8, raw: &[u8; 64]| match &path {
+        Some(p) => backup::record_slot_208(p, s, raw),
+        None => Err(MouseError::Failed(
+            "Yedek yolu yok; tuşlara dokunulmadı".into(),
+        )),
+    };
+    let hooks = keys::KeyHooks {
+        record: &mut record_keys,
+        original: path.as_deref().and_then(|p| backup::original_keys(p, slot)),
+    };
+    match mouse::apply_observed(l, &profile, slot, &mut record, hooks) {
         Ok(outcome) => Step::Applied { profile, outcome },
         Err(MouseError::Failed(m)) => Step::Failed(m),
         // Uyku, kopma, sürücü: profil korunur (yeniden uygulama farkı yeniden çıkarır).
@@ -923,11 +935,52 @@ mod tests {
         let mut gate = ready_gate();
         gate.set_pending(profile("Oyun", 500), 1);
         run_pending(&mut gate, &m, &mut backup, &t.0);
-        // Yedek için 208/209/128/143 gibi okumalar tekrarlanmadı.
+        // Yedek için 209/128/143 okumaları tekrarlanmadı. (208 okunur: `keys` boş profilde yuvanın
+        // tuşları yedekteki özgün matrisle karşılaştırılır; fark yoksa hiçbir 80 gitmez.)
         let log = m.0.borrow().log.clone();
         assert!(log[reads..]
             .iter()
-            .all(|(c, _)| ![208, 209, 128, 143].contains(c)));
+            .all(|(c, _)| ![209, 128, 143].contains(c)));
+        assert!(m.0.borrow().key_writes.is_empty());
+    }
+
+    fn keys_profile(name: &str, codes: [[u8; 4]; 6]) -> Profile {
+        Profile {
+            keys: codes
+                .iter()
+                .map(|c| apex_proto::keys::code_to_hex(*c))
+                .collect(),
+            ..profile(name, 1000)
+        }
+    }
+
+    #[test]
+    fn run_pending_records_missing_slot_matrix_before_first_key_write() {
+        let t = Tmp::new("rec208");
+        let m = FakeMouse::new();
+        let path = backup::ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        // Eski yedek: yuva 1 için 208 kaydı yok.
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        doc["fare"].as_object_mut().unwrap().remove("208_p1");
+        std::fs::write(&path, doc.to_string()).unwrap();
+        let mut backup = Some(path.to_string_lossy().into_owned());
+        let mut codes = [[0u8; 4]; 6];
+        codes.copy_from_slice(&default_matrix()[..6]);
+        codes[3] = [1, 0, 0xF3, 0];
+        let mut gate = ready_gate();
+        gate.set_pending(keys_profile("Oyun", codes), 1);
+        let step = run_pending(&mut gate, &m, &mut backup, &t.0);
+        assert!(matches!(step, Step::Applied { .. }), "{step:?}");
+        assert_eq!(m.0.borrow().keys[1][3], [1, 0, 0xF3, 0]);
+        // Yedeğe yazıldı ve ÖZGÜN (yazmadan önceki) matris.
+        let orig = backup::original_keys(&path, 1).unwrap();
+        assert_eq!(orig[3], [1, 0, 0xF4, 0]);
+        // Tuşsuz sonraki profil, yuvayı yedekteki özgün matrise döndürür.
+        gate.set_pending(profile("Başka", 1000), 1);
+        let step = run_pending(&mut gate, &m, &mut backup, &t.0);
+        assert!(matches!(step, Step::Applied { .. }), "{step:?}");
+        assert_eq!(m.0.borrow().keys[1], default_matrix());
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 use crate::checksum::{apply_checksum, ChecksumAlgo, ChecksumPos};
 use crate::cmd::{MOUSE_GET_KEYMATRIX, MOUSE_SET_KEYMATRIX};
+use crate::decode::PROFILE_MAX;
 use crate::encode::EncodeError;
 use crate::packet::Packet;
 
@@ -124,6 +125,9 @@ pub fn build_set_key(slot: u8, index: u8, code: [u8; 4]) -> Result<Packet, Proto
     if usize::from(index) >= MATRIX_LEN {
         return Err(EncodeError::OutOfRange("tuş indeksi"));
     }
+    if slot > PROFILE_MAX {
+        return Err(EncodeError::OutOfRange("profil"));
+    }
     let mut p = Packet::new(MOUSE_SET_KEYMATRIX);
     p.0[1] = slot;
     p.0[2] = index;
@@ -142,10 +146,18 @@ pub fn matrix_entries(reply: &[u8; 64]) -> [[u8; 4]; MATRIX_LEN] {
 }
 
 /// 208 cevabı bir matrise benziyor mu? Yankısız cevapta geçerlilik röle hazır olmasına dayanır;
-/// buna ek olarak tümü sıfır tampon ya da başka bir komutun yankısıyla (211/212, 128, 143)
-/// başlayan bayat cevap reddedilir.
+/// buna ek olarak bayat/yabancı tamponlar reddedilir: tümü sıfır; ilk baytı 0x80 ve üstü olan
+/// (GET yankıları 128/133/143/209/210/211/212/224 ve `AA 55` / `FF FF` tamponları); 0. girişi
+/// tanınmayan türde olan (ör. röle durumu `01 00 <pil> 01`: fare tuşu kodları 0xF0..=0xF9).
 pub fn matrix_plausible(reply: &[u8; 64]) -> bool {
-    reply.iter().any(|&b| b != 0) && !matches!(reply[0], 0xD3 | 0xD4 | 0x80 | 0x8F)
+    if reply[0] & 0x80 != 0 || reply.iter().all(|&b| b == 0) {
+        return false;
+    }
+    match reply[0] {
+        0 | 3 | 20 => true,
+        1 => reply[1] == 0 && (0xF0..=0xF9).contains(&reply[2]),
+        _ => false,
+    }
 }
 
 /// `"01 00 F0 00"` biçiminde (büyük harf, boşlukla ayrılmış) hex.
@@ -335,6 +347,14 @@ mod tests {
     }
 
     #[test]
+    fn set_key_slot_out_of_range() {
+        assert!(build_set_key(7, 3, [0; 4]).is_ok());
+        for slot in [8u8, 9, 255] {
+            assert!(build_set_key(slot, 3, [0; 4]).is_err(), "{slot}");
+        }
+    }
+
+    #[test]
     fn keymatrix_write_allowed_and_blocklist_untouched() {
         use crate::safety::{BLOCKED, WRITE_ALLOWED};
         assert!(WRITE_ALLOWED.contains(&80));
@@ -374,10 +394,31 @@ mod tests {
         assert!(!matrix_plausible(&r), "tümü sıfır geçersiz");
         r[..4].copy_from_slice(&[1, 0, 0xF0, 0]);
         assert!(matrix_plausible(&r));
-        for echo in [0xD3u8, 0xD4, 0x80, 0x8F] {
+        for echo in [0xD3u8, 0xD4, 0x80, 0x8F, 0xD0, 0x85, 0xD2, 0xE0, 0xAA, 0xFF] {
             let mut e = r;
             e[0] = echo;
             assert!(!matrix_plausible(&e), "{echo:02X}");
+        }
+        // Röle durumu (F7) `01 00 <pil> 01 ..`: 0. girişi fare tuşu kodu değil.
+        let mut f7 = [0u8; 64];
+        f7[..8].copy_from_slice(&[1, 0, 0x5B, 1, 0, 1, 2, 0]);
+        assert!(!matrix_plausible(&f7));
+        // 209 (`FF FF ..`) ve 253 (`AA 55 ..`) tamponları.
+        assert!(!matrix_plausible(&[0xFF; 64]));
+        let mut aa = [0u8; 64];
+        aa[..4].copy_from_slice(&[0xAA, 0x55, 1, 0]);
+        assert!(!matrix_plausible(&aa));
+        // Devre dışı / tüketici / DPI ile başlayan gerçek matrisler geçer.
+        for first in [
+            [0u8, 0, 0, 0],
+            [3, 205, 0, 0],
+            [0x14, 0, 0, 0],
+            [1, 0, 0xF1, 0],
+        ] {
+            let mut m = r;
+            m[..4].copy_from_slice(&first);
+            m[4..8].copy_from_slice(&[1, 0, 0xF1, 0]);
+            assert!(matrix_plausible(&m), "{first:?}");
         }
     }
 

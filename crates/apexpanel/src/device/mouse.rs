@@ -6,6 +6,7 @@
 //! yuvayı değiştirir ve her yuvanın kendi ayarları vardır. SET'lere fare ack vermez (röle
 //! `NotReady` döner); bu hata sayılmaz, geri okuma doğrular.
 
+use super::keys::KeyHooks;
 use crate::config::{Profile, SLEEP_MAX_S};
 use apex_hid::{HidError, Transport};
 use apex_proto::cmd::{MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1, RELAY_STATUS};
@@ -357,7 +358,16 @@ pub type SlotObserver<'a> = &'a mut dyn FnMut(u8, &[u8; 64]) -> Result<(), Mouse
 
 #[allow(dead_code)] // brif arayüzü; işçi `apply_observed` kullanır
 pub fn apply(l: &dyn MouseLink, want: &Profile, slot: u8) -> Result<ApplyOutcome, MouseError> {
-    apply_observed(l, want, slot, &mut |_, _| Ok(()))
+    apply_observed(
+        l,
+        want,
+        slot,
+        &mut |_, _| Ok(()),
+        KeyHooks {
+            record: &mut |_, _| Ok(()),
+            original: None,
+        },
+    )
 }
 
 pub fn apply_observed(
@@ -365,23 +375,27 @@ pub fn apply_observed(
     want: &Profile,
     slot: u8,
     obs: SlotObserver,
+    hooks: KeyHooks,
 ) -> Result<ApplyOutcome, MouseError> {
-    apply_profile(l, want, slot, SETTLE, obs)
+    apply_profile(l, want, slot, SETTLE, obs, hooks)
 }
 
-/// Profilin fare ayarlarını (`apply_want`), ardından doluysa tuş atamalarını (`keys::apply_keys`)
-/// uygular. Tuş listesi geçersizse aygıta hiç dokunulmadan reddedilir.
+/// Profilin fare ayarlarını (`apply_want`), ardından tuş atamalarını (`keys::apply_keys`) uygular.
+/// Profilin `keys` alanı boşsa ve yedekte bu yuvanın özgün matrisi varsa ilk 6 giriş o özgün
+/// matrise döndürülür (öteki profillerin bıraktığı atamalar yuvada kalmasın); yedekte yoksa
+/// tuşlara dokunulmaz. Tuş listesi geçersizse aygıta hiç dokunulmadan reddedilir.
 fn apply_profile(
     l: &dyn MouseLink,
     want: &Profile,
     slot: u8,
     settle: Duration,
     obs: SlotObserver,
+    hooks: KeyHooks,
 ) -> Result<ApplyOutcome, MouseError> {
-    let codes = super::keys::profile_codes(want)?;
+    let codes = super::keys::profile_codes(want)?.or(hooks.original);
     let out = apply_want(l, slot, &Want::from_profile(want), settle, obs)?;
     let Some(codes) = codes else { return Ok(out) };
-    let k = super::keys::apply_keys(l, slot, &codes, settle)?;
+    let k = super::keys::apply_keys(l, slot, &codes, settle, hooks.record)?;
     Ok(match (out, k) {
         (ApplyOutcome::Unchanged, ApplyOutcome::Unchanged) => ApplyOutcome::Unchanged,
         (a, b) => ApplyOutcome::Written {
@@ -507,6 +521,10 @@ pub mod fake {
         pub key_writes: Vec<(u8, u8, [u8; 4])>,
         /// Her tuş yazımı ayrıca 7. girişi de bozsun (kenar etki).
         pub key_collateral: bool,
+        /// Bu indeksteki tuş yazımları sessizce düşer (RF kaybı).
+        pub key_drop: Option<u8>,
+        /// `key_collateral` yalnızca bu kadar yazımdan SONRAKİ yazımlarda devreye girer.
+        pub key_collateral_after: usize,
     }
 
     /// Fabrika matrisi (docs/protocol.md): sol, sağ, orta, ileri, geri, DPI döngüsü, 6 boş,
@@ -578,6 +596,8 @@ pub mod fake {
                 keys: [default_matrix(); 8],
                 key_writes: Vec::new(),
                 key_collateral: false,
+                key_drop: None,
+                key_collateral_after: 0,
             }))
         }
 
@@ -663,9 +683,9 @@ pub mod fake {
                     let mut code = [0u8; 4];
                     code.copy_from_slice(&p.0[8..12]);
                     s.key_writes.push((slot, p.0[2], code));
-                    if !s.ignore_writes {
+                    if !s.ignore_writes && s.key_drop != Some(p.0[2]) {
                         s.keys[usize::from(slot) % 8][idx] = code;
-                        if s.key_collateral {
+                        if s.key_collateral && s.key_writes.len() > s.key_collateral_after {
                             s.keys[usize::from(slot) % 8][7] = [9, 9, 9, 9];
                         }
                     }
@@ -751,11 +771,57 @@ mod tests {
     }
 
     #[test]
+    fn apply_profile_with_empty_keys_restores_original_matrix_only_when_known() {
+        let orig = {
+            let mut o = [[0u8; 4]; 6];
+            o.copy_from_slice(&default_matrix()[..6]);
+            o
+        };
+        let dirty = |m: &FakeMouse| m.0.borrow_mut().keys[1][3] = [1, 0, 0xF3, 0];
+        let p = Profile {
+            name: "Oyun".into(),
+            ..profile()
+        };
+        // Yedekte yuvanın özgün matrisi var: yalnızca farklı giriş yazılır.
+        let m = FakeMouse::new();
+        dirty(&m);
+        let h = KeyHooks {
+            record: &mut |_, _| Ok(()),
+            original: Some(orig),
+        };
+        apply_profile(&m, &p, 1, Duration::ZERO, &mut |_, _| Ok(()), h).unwrap();
+        assert_eq!(m.0.borrow().key_writes, vec![(1, 3, [1, 0, 0xF4, 0])]);
+        assert_eq!(m.0.borrow().keys[1], default_matrix());
+        // Yedekte yok: tuşlara hiç dokunulmaz (208 bile okunmaz).
+        let m = FakeMouse::new();
+        dirty(&m);
+        let h = KeyHooks {
+            record: &mut |_, _| Ok(()),
+            original: None,
+        };
+        apply_profile(&m, &p, 1, Duration::ZERO, &mut |_, _| Ok(()), h).unwrap();
+        assert!(m.0.borrow().key_writes.is_empty());
+        assert!(m.0.borrow().log.iter().all(|(c, _)| *c != 208));
+        assert_eq!(m.0.borrow().keys[1][3], [1, 0, 0xF3, 0]);
+    }
+
+    #[test]
     fn apply_profile_writes_keys_after_options_and_skips_when_empty() {
         let m = FakeMouse::new();
         let mut p = profile();
         // Tuşsuz profil: 208/80 hiç gönderilmez.
-        apply_profile(&m, &p, 0, Duration::ZERO, &mut |_, _| Ok(())).unwrap();
+        apply_profile(
+            &m,
+            &p,
+            0,
+            Duration::ZERO,
+            &mut |_, _| Ok(()),
+            KeyHooks {
+                record: &mut |_, _| Ok(()),
+                original: None,
+            },
+        )
+        .unwrap();
         assert!(m.0.borrow().log.iter().all(|(c, _)| *c != 80 && *c != 208));
         // Tuşlu profil: ayar farkı + tek tuş yazımı, ikisi de sayılır.
         p.angle_snap = true;
@@ -770,20 +836,51 @@ mod tests {
         .map(String::from)
         .to_vec();
         assert_eq!(
-            apply_profile(&m, &p, 0, Duration::ZERO, &mut |_, _| Ok(())),
+            apply_profile(
+                &m,
+                &p,
+                0,
+                Duration::ZERO,
+                &mut |_, _| Ok(()),
+                KeyHooks {
+                    record: &mut |_, _| Ok(()),
+                    original: None,
+                }
+            ),
             Ok(ApplyOutcome::Written { packets: 2 })
         );
         assert_eq!(m.sets(), vec![83, 80]);
         assert_eq!(m.0.borrow().keys[0][3], [1, 0, 0xF3, 0]);
         // Aynı profil yeniden: hiçbir şey yazılmaz.
         assert_eq!(
-            apply_profile(&m, &p, 0, Duration::ZERO, &mut |_, _| Ok(())),
+            apply_profile(
+                &m,
+                &p,
+                0,
+                Duration::ZERO,
+                &mut |_, _| Ok(()),
+                KeyHooks {
+                    record: &mut |_, _| Ok(()),
+                    original: None,
+                }
+            ),
             Ok(ApplyOutcome::Unchanged)
         );
         // Geçersiz tuş listesi aygıta dokunmadan reddedilir.
         let m2 = FakeMouse::new();
         p.keys.pop();
-        assert!(apply_profile(&m2, &p, 0, Duration::ZERO, &mut |_, _| Ok(())).is_err());
+        assert!(apply_profile(
+            &m2,
+            &p,
+            0,
+            Duration::ZERO,
+            &mut |_, _| Ok(()),
+            KeyHooks {
+                record: &mut |_, _| Ok(()),
+                original: None,
+            }
+        )
+        .is_err());
         assert_eq!(m2.calls(), 0);
     }
 
