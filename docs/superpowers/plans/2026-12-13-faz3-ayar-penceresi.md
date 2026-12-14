@@ -1,6 +1,6 @@
 # Faz 3: Ayar penceresi — Uygulama planı
 
-> **Ajan çalışanlar için:** GEREKLİ ALT BECERİ: superpowers:subagent-driven-development. Adımlar `- [ ]` ile izlenir.
+> **Ajan çalışanlar için:** GEREKLİ ALT BECERİ: superpowers:subagent-driven-development. Adımlar `- [x]` ile izlenir.
 
 **Amaç:** `apexpanel.exe --ui` ile açılan, arka plan parçasına `\\.\pipe\ApexPanel` borusundan bağlanan Slint ayar penceresi; fare ayarları, tuş atamaları, profiller ve oyun bağları, pil/OSD ayarları ve yedekten geri yükleme.
 
@@ -72,19 +72,19 @@
 **Arayüzler:**
 - Üretir: `ui::run() -> i32`; Slint `AppWindow` (`in property <string> status-text`, `in property <bool> connected`); gezinme: Fare, Tuşlar, Profiller, Pil ve gösterge, Yedek ve hakkında.
 
-- [ ] Slint 1.19 `default-features = false`, `std`, `compat-1-2`, `backend-winit`, `renderer-software`; `slint-build` fluent stili.
-- [ ] `main.rs`: DPI farkındalığından sonra, arka plan mutex'inden önce `--ui` → `std::process::exit(ui::run())`.
-- [ ] Tek örnek: mutex `Local\ApexPanel-Ayar`; varsa açık pencereyi öne getir.
-- [ ] Ölçüm: release, pencere açık özel çalışma kümesi ≤ 50 MB, kapanınca süreç biter, exe ≤ 10 MB.
-- [ ] `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`. Commit: `feat(ui): Slint ayar penceresi iskeleti`.
+- [x] Slint 1.19 `default-features = false`, `std`, `compat-1-2`, `backend-winit`, `renderer-software`; `slint-build` fluent stili.
+- [x] `main.rs`: DPI farkındalığından sonra, arka plan mutex'inden önce `--ui` → `std::process::exit(ui::run())`.
+- [x] Tek örnek: mutex `Local\ApexPanel-Ayar`; varsa açık pencereyi öne getir.
+- [x] Ölçüm: release, pencere açık özel çalışma kümesi ≤ 50 MB, kapanınca süreç biter, exe ≤ 10 MB.
+- [x] `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`. Commit: `feat(ui): Slint ayar penceresi iskeleti`.
 
 ### Görev 2: Keşif aracında yedek denetimi (K3)
 
 **Dosyalar:** `tools/apexprobe/src/cmds.rs` (`is_valid_backup`, `require_backup`).
 
-- [ ] Testler: `{}`, 211'i eksik, 212'si hatalı işaretli, kısa hex reddedilir; apexprobe ve apexpanel biçimli gerçek örnekler kabul edilir.
-- [ ] `is_valid_backup`: kök nesne, 211 ve 212 kayıtları 64 bayt hex ve doğru yankıyla.
-- [ ] `cargo test -p apexprobe`, clippy. Commit: `fix(probe): yazmadan önce yedek içeriği de denetlenir`.
+- [x] Testler: `{}`, 211'i eksik, 212'si hatalı işaretli, kısa hex reddedilir; apexprobe ve apexpanel biçimli gerçek örnekler kabul edilir.
+- [x] `is_valid_backup`: kök nesne, 211 ve 212 kayıtları 64 bayt hex ve doğru yankıyla.
+- [x] `cargo test -p apexprobe`, clippy. Commit: `fix(probe): yazmadan önce yedek içeriği de denetlenir`.
 
 ### Görev 3: Boru istemcisi ve köprü (K3)
 
@@ -97,9 +97,9 @@
   - `pub enum ClientError { NoServer, Busy, Io(String), Protocol(String) }` (`Display` Türkçe: "Arka plan çalışmıyor", "Boru meşgul", …).
   - `pub struct Bridge` — `pub fn start(name: String, on_status: impl Fn(Result<StatusData, ClientError>) + Send + 'static) -> Bridge`; `pub fn send(&self, req: PipeRequest, done: impl FnOnce(Result<PipeResponse, ClientError>) + Send + 'static)`. Tek G/Ç iş parçacığı, işler sırayla; boşta her 1 sn `status`; hata olursa bir sonraki işte/yoklamada yeniden bağlanır. Geri çağrıları olay döngüsüne taşımak çağıranın işidir (`slint::invoke_from_event_loop`), böylece köprü Slint'siz test edilir. `Drop` iş parçacığını durdurur ve bekler.
 
-- [ ] Testler (benzersiz boru adlarıyla, `pipe::spawn` sunucusuna karşı): `client_roundtrip_status`, `client_reports_missing_server` (`NoServer`), `bridge_runs_jobs_in_order`, `bridge_polls_status`, `bridge_reconnects_after_server_restart`.
-- [ ] Uygulama: `OpenOptions::new().read(true).write(true).open(name)`; `ERROR_PIPE_BUSY` → `WaitNamedPipeW` 2 sn; satır okuma `pipe::read_line` ile.
-- [ ] Testler, clippy. Commit: `feat(ui): boru istemcisi ve köprü`.
+- [x] Testler (benzersiz boru adlarıyla, `pipe::spawn` sunucusuna karşı): `client_roundtrip_status`, `client_reports_missing_server` (`NoServer`), `bridge_runs_jobs_in_order`, `bridge_polls_status`, `bridge_reconnects_after_server_restart`.
+- [x] Uygulama: `OpenOptions::new().read(true).write(true).open(name)`; `ERROR_PIPE_BUSY` → `WaitNamedPipeW` 2 sn; satır okuma `pipe::read_line` ile.
+- [x] Testler, clippy. Commit: `feat(ui): boru istemcisi ve köprü`.
 
 ### Görev 4: Tepsiden açma ve son hata (K3)
 
@@ -109,9 +109,9 @@
 - Üretir: `StatusData.last_error: Option<String>` (son aygıt/yazma hatası, başarılı bir uygulamadan sonra `None`); `tray::MenuChoice::Settings` ("Ayarlar…", menünün en üstünde).
 - Hub, `current_exe` ile `--ui` sürecini başlatır (`std::process::Command`, pencere yok bayrağı gerekmez); çocuk süreç hâlâ çalışıyorsa yenisini başlatmaz (ikinci kopyayı UI'nin tek örnek denetimi de durdurur).
 
-- [ ] Testler: `decode_cmd` için `Settings`; `status_carries_last_error` (hub'ın `AppEvent::Error` sonrası `status_data().last_error` dolu, başarılı uygulamadan sonra boş).
-- [ ] Tepsi: `WM_LBUTTONUP` (sol tık) ve menüdeki "Ayarlar…" pencereyi açar; sağ tık menüsü değişmeden kalır.
-- [ ] Testler, clippy. Commit: `feat(app): tepsiden ayar penceresini açma, durumda son hata`.
+- [x] Testler: `decode_cmd` için `Settings`; `status_carries_last_error` (hub'ın `AppEvent::Error` sonrası `status_data().last_error` dolu, başarılı uygulamadan sonra boş).
+- [x] Tepsi: `WM_LBUTTONUP` (sol tık) ve menüdeki "Ayarlar…" pencereyi açar; sağ tık menüsü değişmeden kalır.
+- [x] Testler, clippy. Commit: `feat(app): tepsiden ayar penceresini açma, durumda son hata`.
 
 ### Fare ayar seçenekleri bulguları (orijinal JS, 2026-12-13)
 
@@ -142,12 +142,12 @@
 - Düzeltme turu: `keys` alanı boş bir profil uygulanırken hedef yuvanın yedekte geçerli bir özgün matrisi (`208` / `208_p1`) varsa ilk 6 giriş o matrise döndürülür (yalnızca farklılar yazılır, aynı doğrulamalarla; yuva 1'i paylaşan profillerin atamaları birbirine sızmasın); yedekte o yuvanın kaydı yoksa tuşlara dokunulmaz. Yedekte kaydı olmayan yuvanın özgün matrisi, ilk tuş yazımından önce doğrulanmış 208 okumasıyla yedeğe eklenir; eklenemezse yazılmaz.
 - İkinci düzeltme turu (Y6): tuşsuz profil yuvayı yedekteki özgün matrise YALNIZCA ApexPanel o yuvaya daha önce tuş yazdıysa döndürür; yazılan yuvalar yedeğin kökündeki `"tus_yazilan_yuvalar": [..]` listesinde tutulur (ilk tuş yazımında eklenir, özgün kayıtlar değişmez, yedekten geri yüklemede boşaltılır); böylece kullanıcının ApexPanel kapalıyken AJAZZ yazılımıyla yaptığı değişiklikler sessizce geri alınmaz.
 
-- [ ] **Keşif (önce, yalnızca okuma):** `apexprobe keys [--yuva N]` → 208'i yuva 0 ve 1 için oku, 16 girişi çözülmüş adlarla bas. Gerçek cihazda çalıştır, `docs/captures/keymatrix.txt`'ye kaydet. Orijinal sürücü kapalı olmalı.
-- [ ] **Keşif (yazma, `--yaz` ve geçerli yedek şart):** `apexprobe set-key --yuva 0 --indeks 3 --kod "01 00 F4 00"` (değişikliksiz geri yazma) → geri oku; sonra indeks 3'e `01 00 F3 00` yaz, geri oku, eski değere geri yaz, geri oku. Sonuç `docs/captures/keymatrix.txt`'ye. 80 `[1]`'in yok sayılıp etkin yuvaya mı yazıldığı (84 gibi) da denenir. Beklenmeyen bir sonuçta dur ve raporla.
-- [ ] Testler (`apex-proto`): `keyaction_roundtrip_all_variants`, `default_matrix_decodes_to_expected_names`, `unknown_code_is_raw`, `set_key_packet_layout` (`[0]=0x50`, `[1]` yuva, `[2]` indeks, `[7]` BIT7, `[8..12]` kod), `set_key_index_out_of_range`, `keymatrix_write_allowed_and_blocklist_untouched`.
-- [ ] Testler (`apexpanel`): `keys_sanitize_rejects_bad_hex_and_length`, `left_click_must_remain`, `apply_keys_writes_only_changed_entries`, `apply_keys_verifies_by_readback` (sahte fare yazmayı yok sayınca hata), `restore_backup_restores_keys`, `read_keys_pipe_shape`.
-- [ ] `docs/protocol.md`: tuş matrisi bölümü (doğrulanan/doğrulanmayan etiketleriyle).
-- [ ] Testler, clippy. Commit: `feat(proto,app): tuş matrisi okuma ve doğrulamalı yazma`.
+- [x] **Keşif (önce, yalnızca okuma):** `apexprobe keys [--yuva N]` → 208'i yuva 0 ve 1 için oku, 16 girişi çözülmüş adlarla bas. Gerçek cihazda çalıştır, `docs/captures/keymatrix.txt`'ye kaydet. Orijinal sürücü kapalı olmalı.
+- [x] **Keşif (yazma, `--yaz` ve geçerli yedek şart):** `apexprobe set-key --yuva 0 --indeks 3 --kod "01 00 F4 00"` (değişikliksiz geri yazma) → geri oku; sonra indeks 3'e `01 00 F3 00` yaz, geri oku, eski değere geri yaz, geri oku. Sonuç `docs/captures/keymatrix.txt`'ye. 80 `[1]`'in yok sayılıp etkin yuvaya mı yazıldığı (84 gibi) da denenir. Beklenmeyen bir sonuçta dur ve raporla.
+- [x] Testler (`apex-proto`): `keyaction_roundtrip_all_variants`, `default_matrix_decodes_to_expected_names`, `unknown_code_is_raw`, `set_key_packet_layout` (`[0]=0x50`, `[1]` yuva, `[2]` indeks, `[7]` BIT7, `[8..12]` kod), `set_key_index_out_of_range`, `keymatrix_write_allowed_and_blocklist_untouched`.
+- [x] Testler (`apexpanel`): `keys_sanitize_rejects_bad_hex_and_length`, `left_click_must_remain`, `apply_keys_writes_only_changed_entries`, `apply_keys_verifies_by_readback` (sahte fare yazmayı yok sayınca hata), `restore_backup_restores_keys`, `read_keys_pipe_shape`.
+- [x] `docs/protocol.md`: tuş matrisi bölümü (doğrulanan/doğrulanmayan etiketleriyle).
+- [x] Testler, clippy. Commit: `feat(proto,app): tuş matrisi okuma ve doğrulamalı yazma`.
 
 ### Görev 6: Fare sayfası (K2)
 
@@ -157,10 +157,10 @@
 - Tüketir: `Bridge` (Görev 3), `Config`/`Profile` (`config.rs`).
 - Üretir (`model.rs`): `pub struct EditState { pub cfg: Config, pub selected: String, pub dirty: bool }`; `pub fn add_stage(p: &mut Profile) -> Result<(), String>` (en fazla 8, yeni değer son kademe + 400 kırpılmış), `pub fn remove_stage(p: &mut Profile, i: usize) -> Result<(), String>` (en az 1; `active_stage` geçerli kalır), `pub fn set_stage(p: &mut Profile, i: usize, dpi: u32)` (50'ye yuvarla, 50..=42000).
 
-- [ ] Sayfa: düzenlenen profil seçici; DPI kademeleri (her kademe kaydırıcı + sayı kutusu, ekle/sil, etkin kademe seçimi); tarama hızı (açılır liste, Hz); debounce (2–10 ms); kaldırma mesafesi (Düşük/Orta/Yüksek = 0/1/2); açı yakalama (anahtar); uyku süresi (2.4G, saniye, 0 = uyumaz). Değer aralıkları "Fare ayar seçenekleri bulguları" bölümündeki gibi. Alt çubuk: "Kaydet ve uygula", "Geri al", "Fareden oku" (`read_mouse` → seçili profile doldurur, `dirty`).
-- [ ] Açılışta `get_config`; kaydetmede `set_config` ve dönen `warnings` gösterilir; dönen `config` yerel kopyanın yerini alır.
-- [ ] Testler (`model.rs`): `sleep_written_and_verified` (mouse.rs, sahte fare), `add_stage_caps_at_eight`, `remove_stage_keeps_active_valid`, `set_stage_rounds_and_clamps`. Elle: release pencerede değer değiştir → kaydet → `apexprobe` ile değil tepsi/OSD ile ya da `read_mouse` ile doğrula.
-- [ ] Testler, clippy, pencere açık bellek yeniden ölçülür. Commit: `feat(ui): fare ayarları sayfası`.
+- [x] Sayfa: düzenlenen profil seçici; DPI kademeleri (her kademe kaydırıcı + sayı kutusu, ekle/sil, etkin kademe seçimi); tarama hızı (açılır liste, Hz); debounce (2–10 ms); kaldırma mesafesi (Düşük/Orta/Yüksek = 0/1/2); açı yakalama (anahtar); uyku süresi (2.4G, saniye, 0 = uyumaz). Değer aralıkları "Fare ayar seçenekleri bulguları" bölümündeki gibi. Alt çubuk: "Kaydet ve uygula", "Geri al", "Fareden oku" (`read_mouse` → seçili profile doldurur, `dirty`).
+- [x] Açılışta `get_config`; kaydetmede `set_config` ve dönen `warnings` gösterilir; dönen `config` yerel kopyanın yerini alır.
+- [x] Testler (`model.rs`): `sleep_written_and_verified` (mouse.rs, sahte fare), `add_stage_caps_at_eight`, `remove_stage_keeps_active_valid`, `set_stage_rounds_and_clamps`. Elle: release pencerede değer değiştir → kaydet → `apexprobe` ile değil tepsi/OSD ile ya da `read_mouse` ile doğrula.
+- [x] Testler, clippy, pencere açık bellek yeniden ölçülür. Commit: `feat(ui): fare ayarları sayfası`.
 
 ### Görev 7: Profiller ve oyun bağları (K2)
 
@@ -170,18 +170,18 @@
 - Üretir (`model.rs`): `pub fn create_profile(cfg: &mut Config, name: &str, from: Option<&str>) -> Result<(), String>` (ad boş/yinelenen olamaz, 1–32 karakter; `from` verilirse kopya, yoksa `Profile::default()`), `pub fn rename_profile(cfg: &mut Config, old: &str, new: &str) -> Result<(), String>` (oyun bağları, `default_profile`, `pinned_profile` güncellenir), `pub fn delete_profile(cfg: &mut Config, name: &str) -> Result<usize, String>` (varsayılan silinemez; bağlı oyunlar silinir, sayısı döner; sabitlenmişse sabitleme kalkar), `pub fn bind_game(cfg: &mut Config, exe_path: &str, profile: &str) -> Result<(), String>` (yalnızca dosya adı saklanır, küçük/büyük harf duyarsız yinelenen bağ güncellenir), `pub fn unbind_game(cfg: &mut Config, exe: &str)`.
 - `filedlg::pick_exe(owner: Option<HWND>) -> Option<String>` (`GetOpenFileNameW`, süzgeç "Programlar (*.exe)").
 
-- [ ] Sayfa: profil listesi (oluştur, kopyala, yeniden adlandır, sil — silmede onay; varsayılan yap; sabitle/sabitlemeyi kaldır `pin`; "Şimdi uygula" `apply_profile`); oyun bağları tablosu (exe → profil açılır listesi, "Gözat…", elle ad yazma, kaldır); geçiş gecikmesi (`switch-delay-ms`, 300–10000).
-- [ ] Testler: `rename_updates_games_default_and_pin`, `delete_default_refused`, `delete_removes_bound_games_and_pin`, `create_rejects_duplicate_and_empty`, `bind_game_stores_file_name_case_insensitive`.
-- [ ] Testler, clippy. Commit: `feat(ui): profiller ve oyun bağları`.
+- [x] Sayfa: profil listesi (oluştur, kopyala, yeniden adlandır, sil — silmede onay; varsayılan yap; sabitle/sabitlemeyi kaldır `pin`; "Şimdi uygula" `apply_profile`); oyun bağları tablosu (exe → profil açılır listesi, "Gözat…", elle ad yazma, kaldır); geçiş gecikmesi (`switch-delay-ms`, 300–10000).
+- [x] Testler: `rename_updates_games_default_and_pin`, `delete_default_refused`, `delete_removes_bound_games_and_pin`, `create_rejects_duplicate_and_empty`, `bind_game_stores_file_name_case_insensitive`.
+- [x] Testler, clippy. Commit: `feat(ui): profiller ve oyun bağları`.
 
 ### Görev 8: Pil, gösterge, yedek ve hakkında (K3)
 
 **Dosyalar:** `ui/pages/battery.slint`, `ui/pages/about.slint`, `src/ui/mod.rs`.
 
-- [ ] Pil: bildirim açık/kapalı, eşik listesi (1–100, ekle/sil, en fazla 4). Gösterge: açık/kapalı, süre (500–5000 ms), konum (alt orta, üst orta, orta). Açılışta başlat anahtarı (`autostart`).
-- [ ] Yedek ve hakkında: yedek dosyasının yolu ve tarihi (`backup-path`), "Yedekten geri yükle" (onay penceresi: "Farenin ayarları yedekteki hâline döner"; `restore_backup`, sonucu göster); sürüm; arka plan durumu; arka plan çalışmıyorsa "Arka planı başlat" (`current_exe` argümansız).
-- [ ] Durum şeridi: bağlı/uyuyor/bağlı değil, pil %, etkin profil, sürücü çakışması uyarısı, `last_error`.
-- [ ] Testler, clippy. Commit: `feat(ui): pil, gösterge ve yedek sayfaları`.
+- [x] Pil: bildirim açık/kapalı, eşik listesi (1–100, ekle/sil, en fazla 4). Gösterge: açık/kapalı, süre (500–5000 ms), konum (alt orta, üst orta, orta). Açılışta başlat anahtarı (`autostart`).
+- [x] Yedek ve hakkında: yedek dosyasının yolu ve tarihi (`backup-path`), "Yedekten geri yükle" (onay penceresi: "Farenin ayarları yedekteki hâline döner"; `restore_backup`, sonucu göster); sürüm; arka plan durumu; arka plan çalışmıyorsa "Arka planı başlat" (`current_exe` argümansız).
+- [x] Durum şeridi: bağlı/uyuyor/bağlı değil, pil %, etkin profil, sürücü çakışması uyarısı, `last_error`.
+- [x] Testler, clippy. Commit: `feat(ui): pil, gösterge ve yedek sayfaları`.
 
 ### Görev 9: Tuşlar sayfası (K2)
 
@@ -191,14 +191,14 @@
 
 **Dosyalar:** `crates/apexpanel/src/device/mouse.rs` (`WiredLink`), `src/device/mod.rs`, `tools/apexprobe/src/cmds.rs`.
 
-- [ ] Keşif: `apexprobe --kablolu` ile 211/212/208 okuma; `--yaz` ile değişikliksiz geri yazma, sonra debounce değişimi ve geri okuma; sonuç `docs/captures/wired-probe.txt`.
-- [ ] Sonuç olumluysa `WiredLink::writable` → `true`, yazma yolu kablosuzla aynı kapılardan geçer (yedek, sürücü denetimi, geri okuma); kablolu tarama hızı 8000'e kadar mı doğrulanır, değilse kırpma.
-- [ ] Testler: `wired_write_goes_through_same_gates` (sahte bağlantıyla).
-- [ ] Testler, clippy. Commit: `feat(app): kablolu farede yazma`.
+- [x] Keşif: `apexprobe --kablolu` ile 211/212/208 okuma; `--yaz` ile değişikliksiz geri yazma, sonra debounce değişimi ve geri okuma; sonuç `docs/captures/wired-probe.txt`.
+- [x] Sonuç olumluysa `WiredLink::writable` → `true`, yazma yolu kablosuzla aynı kapılardan geçer (yedek, sürücü denetimi, geri okuma); kablolu tarama hızı 8000'e kadar mı doğrulanır, değilse kırpma.
+- [x] Testler: `wired_write_goes_through_same_gates` (sahte bağlantıyla).
+- [x] Testler, clippy. Commit: `feat(app): kablolu farede yazma`.
 
 ### Görev 11: Ölçüm, belgeler, inceleme
 
-- [ ] Release ölçümü: arka plan boşta özel çalışma kümesi ve CPU; pencere açık (her sayfa gezildikten sonra) özel çalışma kümesi; kapanınca sürecin bittiği; exe boyutu.
-- [ ] `docs/ROADMAP.md` (Faz 3 sonucu), `docs/protocol.md` (tuş matrisi, kablolu), bu plan.
-- [ ] Tüm dal incelemesi; bulgular düzeltilir.
-- [ ] Elle test listesi ana oturuma; `master`'a birleştirme.
+- [x] Release ölçümü: arka plan boşta özel çalışma kümesi ve CPU; pencere açık (her sayfa gezildikten sonra) özel çalışma kümesi; kapanınca sürecin bittiği; exe boyutu.
+- [x] `docs/ROADMAP.md` (Faz 3 sonucu), `docs/protocol.md` (tuş matrisi, kablolu), bu plan.
+- [x] Tüm dal incelemesi; bulgular düzeltilir.
+- [x] Elle test listesi ana oturuma; `master`'a birleştirme.
