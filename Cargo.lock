@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "apexpanel"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "apex-hid",
  "apex-proto",

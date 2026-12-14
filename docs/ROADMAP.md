@@ -44,4 +44,6 @@ Her faz kendi sohbetinde yürür (`Faz N: <ad>`). Her fazın planı `docs/superp
 
 **v0.2.4 (2026-12-14):** Ekran sayfasında her öğe en fazla bir kez eklenir; düğmeler aç-kapa. Profiller sayfası sadeleşti: solda profil seçimi (farede etkin olan işaretli), sağda "Ne zaman kullanılsın?" (oyunlar, varsayılan ve sabitle anahtarları). Oyun yalnızca program seçilerek eklenir.
 
+**v0.2.5 (2026-12-14):** Fare, Tuşlar, Pil ve gösterge, Yedek ve hakkında sayfaları da aynı kart düzenine geçti (ortak bileşenler `ui/widgets.slint` içinde). "✕" düğmesi simge fontuna alındı (görünmüyordu); en küçük pencere genişliği 800 px.
+
 Faz 2'den 4'e kadar olan fazların ayrıntılı planları, Faz 1'de doğrulanan protokole göre yazılır.

@@ -1,4 +1,4 @@
-import { Button, Hint, Label, Page, PageHeader, Section, SectionTitle } from "../widgets.slint";
+import { Button, Card, CardTitle, Hint, Label, Page } from "../widgets.slint";
 import { Theme } from "../theme.slint";
 
 // "Yedek ve hakkında" sayfasının durumu. Rust (`ui/about_page.rs`) doldurur.
@@ -16,83 +16,106 @@ export global AboutState {
 
 export component AboutPage inherits Rectangle {
     Page {
-        PageHeader { title: "Yedek ve hakkında"; }
+        HorizontalLayout {
+            spacing: 16px;
 
-        // Yedek ve geri yükleme.
-        Section {
-            title: "Yedek";
-            Label {
-                text: AboutState.backup-label;
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
+            // Sol sütun: yedek.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 8px;
                 alignment: start;
-                Button {
-                    text: AboutState.restoring ? "Geri yükleniyor… (bir dakika kadar sürebilir)" : "Yedekten geri yükle";
-                    enabled: !AboutState.restoring;
-                    clicked => { AboutState.restore-confirm = true; }
-                }
-            }
-            if AboutState.restore-confirm: Rectangle {
-                background: Theme.surface;
-                border-width: 1px;
-                border-color: Theme.accent;
-                border-radius: Theme.radius;
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
+
+                Card {
+                    gap: 8px;
+                    CardTitle { text: "Yedek"; }
                     Label {
-                        text: "Farenin ayarları ve tuşları yedekteki hâline döner. Devam edilsin mi?";
+                        text: AboutState.backup-label == "Henüz yedek alınmadı" ? AboutState.backup-label : "Son yedek: " + AboutState.backup-label;
                         wrap: word-wrap;
                     }
                     HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
+                        alignment: start;
                         Button {
-                            text: "Vazgeç";
+                            text: AboutState.restoring ? "Geri yükleniyor… (bir dakika kadar sürebilir)" : "Yedekten geri yükle";
                             enabled: !AboutState.restoring;
-                            clicked => { AboutState.restore-confirm = false; }
+                            clicked => { AboutState.restore-confirm = true; }
                         }
-                        Button {
-                            text: "Geri yükle";
-                            primary: true;
-                            enabled: !AboutState.restoring;
-                            clicked => {
-                                AboutState.restore-confirm = false;
-                                AboutState.restore-confirmed();
+                    }
+                    if AboutState.restore-confirm: Rectangle {
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                        border-radius: Theme.radius;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            Label {
+                                text: "Farenin ayarları ve tuşları yedekteki hâline döner. Devam edilsin mi?";
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+                                Button {
+                                    text: "Vazgeç";
+                                    enabled: !AboutState.restoring;
+                                    clicked => { AboutState.restore-confirm = false; }
+                                }
+                                Button {
+                                    text: "Geri yükle";
+                                    primary: true;
+                                    enabled: !AboutState.restoring;
+                                    clicked => {
+                                        AboutState.restore-confirm = false;
+                                        AboutState.restore-confirmed();
+                                    }
+                                }
                             }
                         }
                     }
+                    Hint { text: "Yedek ilk okumada alınır. Geri yükleme bir dakika kadar sürebilir."; }
                 }
             }
-            Hint {
-                text: "Yedek, farenin ayarları ilk kez okunduğunda arka plan tarafından alınır. Geri yükleme bir dakika kadar sürebilir.";
-            }
-        }
 
-        // Sürüm bilgisi.
-        Section {
-            title: "Hakkında";
-            SectionTitle { text: "ApexPanel"; }
-            Label { text: "Sürüm \{AboutState.version}"; }
-            Hint { text: "AJ159 APEX için hafif ayar programı"; }
-        }
-
-        // Arka plan parçası.
-        Section {
-            title: "Arka plan";
-            Label {
-                text: AboutState.background-running ? "Arka plan çalışıyor." : "Arka plan çalışmıyor.";
-            }
-            if !AboutState.background-running: HorizontalLayout {
+            // Sağ sütun: arka plan ve sürüm.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 8px;
                 alignment: start;
-                Button {
-                    text: "Arka planı başlat";
-                    clicked => { AboutState.start-background-clicked(); }
+
+                Card {
+                    gap: 8px;
+                    CardTitle { text: "Arka plan"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            background: AboutState.background-running ? Theme.ok : Theme.danger;
+                            accessible-role: none;
+                        }
+                        Label {
+                            text: AboutState.background-running ? "Arka plan çalışıyor." : "Arka plan çalışmıyor.";
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    if !AboutState.background-running: HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: "Arka planı başlat";
+                            clicked => { AboutState.start-background-clicked(); }
+                        }
+                    }
+                    Hint { text: "Ayarları fareye uygular; pil ve DPI göstergesi de onunla çalışır."; }
                 }
-            }
-            Hint {
-                text: "Arka plan, ayarları fareye uygular; pil bildirimi ve DPI göstergesi de onunla çalışır.";
+
+                Card {
+                    gap: 8px;
+                    CardTitle { text: "ApexPanel"; }
+                    Label { text: "Sürüm \{AboutState.version}"; }
+                    Hint { text: "AJ159 APEX için hafif ayar programı"; }
+                }
             }
         }
     }
