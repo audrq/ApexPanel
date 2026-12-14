@@ -12,6 +12,7 @@ use apex_hid::{HidError, Transport};
 use apex_proto::cmd::{
     MOUSE_GET_OPTIONPARAM0, MOUSE_GET_OPTIONPARAM1, MOUSE_SET_KEYMATRIX, RELAY_STATUS,
 };
+use apex_proto::screen::{CLOCK_CMD, DATA_CMD, PREPARE_CMD};
 use apex_proto::{
     apply_checksum, decode_dpi, decode_options0, rate_code, set_options0, set_options1,
     set_profile, ChecksumAlgo, ChecksumPos, DpiStages, MouseOptions, Options0Change,
@@ -54,6 +55,12 @@ pub trait MouseLink {
     fn max_rate_hz(&self) -> Option<u32> {
         None
     }
+
+    /// Stand ekranı için alıcının taşıyıcısı (bkz. `device::screen`); alıcı olmayan bağlantıda
+    /// `None`.
+    fn screen_transport(&self) -> Option<&Transport> {
+        None
+    }
 }
 
 /// Kablolu bağlantıda yazma kapalıyken kullanıcıya gösterilen ileti.
@@ -77,6 +84,10 @@ impl MouseLink for DongleLink {
             SafetyMode::ReadOnly,
             Duration::from_millis(10),
         ))
+    }
+
+    fn screen_transport(&self) -> Option<&Transport> {
+        Some(&self.0)
     }
 }
 
@@ -112,6 +123,10 @@ impl MouseLink for WiredLink {
     fn query(&self, p: &Packet, mode: SafetyMode) -> Result<[u8; 64], HidError> {
         // Savunma katmanı: üst katmanlar `writable()`/`keys_writable()` ile zaten durdurur. Tuş
         // matrisi (80) kabloluda bayrak açık olsa da gönderilmez.
+        // Ekran/saat komutları kablolu farede yoktur (ekran standdadır).
+        if matches!(p.cmd(), PREPARE_CMD | DATA_CMD | CLOCK_CMD) {
+            return Err(HidError::Blocked(SafetyError::NotAllowedWrite(p.cmd())));
+        }
         if mode == SafetyMode::Write && (!self.write || p.cmd() == MOUSE_SET_KEYMATRIX) {
             return Err(HidError::Blocked(SafetyError::NotAllowedWrite(p.cmd())));
         }
@@ -170,6 +185,10 @@ impl MouseLink for GuardedLink {
 
     fn max_rate_hz(&self) -> Option<u32> {
         self.inner.max_rate_hz()
+    }
+
+    fn screen_transport(&self) -> Option<&Transport> {
+        self.inner.screen_transport()
     }
 }
 

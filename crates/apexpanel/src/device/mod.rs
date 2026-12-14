@@ -12,6 +12,9 @@ pub mod backup;
 pub mod dpi_listener;
 pub mod keys;
 pub mod mouse;
+// İşçiye henüz bağlı değil (Faz 4, Task 4).
+#[allow(dead_code)]
+pub mod screen;
 
 use crate::config::{self, Profile};
 use crate::events::{AppEvent, DeviceCmd, DeviceStatus, EventSink};

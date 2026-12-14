@@ -1,0 +1,461 @@
+//! Stand ekranına yükleme ve saat eşitleme. Ekran paketleri alıcının KENDİSİNE gider (röle yok);
+//! kablolu farede ekran yoktur. 37 ve 165 yalnızca `upload`dan, 40 yalnızca `set_clock`tan çıkar.
+//!
+//! İşçi alıcıya bağlıyken: `DongleScreen::new(link)` ile ekranı alır. `upload` uzun sürer
+//! (tam ekran ~600 paket) ve çağıranın iş parçacığında koşar; `abort` alıcının çıkarılmasını ve
+//! programdan çıkışı bildirmelidir (orijinal sürücü ayrıca her 64 pakette denetlenir).
+
+use super::mouse::MouseLink;
+use apex_hid::{guard, HidError, Transport};
+use apex_proto::screen::{
+    clock_packet, content_rect, data_packets, encode_pixels, prepare_packet, prepare_ready,
+    ClockTime, FrameHeader, Rect, CHUNK, LAYERS, MAX_FRAMES, SCREEN_H, SCREEN_W,
+};
+use apex_proto::{Packet, SafetyMode};
+use std::fmt;
+use std::time::Duration;
+
+const RGB_LEN: usize = SCREEN_W as usize * SCREEN_H as usize * 3;
+const READY_TRIES: u32 = 10;
+const READY_INTERVAL: Duration = Duration::from_millis(100);
+/// 165'i gönderip cevabını okumadan önceki bekleme (orijinaldeki gibi).
+const PREPARE_DELAY: Duration = Duration::from_millis(100);
+const CHUNK_GAP: Duration = Duration::from_millis(1);
+const AFTER_UPLOAD: Duration = Duration::from_millis(500);
+/// İptal ve sürücü denetiminin paket aralığı (her karenin başında da yapılır).
+const CHECK_EVERY: usize = 64;
+
+pub trait ScreenLink {
+    /// 165 gönderir ve cevabını okur.
+    fn prepare(&self, p: &Packet) -> Result<[u8; 64], HidError>;
+    /// 37 ya da 40 gönderir; cevap okunmaz.
+    fn data(&self, p: &Packet) -> Result<(), HidError>;
+    /// Orijinal sürücünün TAZE denetimi.
+    fn driver_running(&self) -> bool;
+}
+
+/// Gerçek bağlantı: alıcının taşıyıcısı.
+pub struct DongleScreen<'a> {
+    transport: &'a Transport,
+}
+
+impl<'a> DongleScreen<'a> {
+    /// Alıcı olmayan bağlantıda `NotDongle`.
+    pub fn new(link: &'a dyn MouseLink) -> Result<Self, UploadError> {
+        link.screen_transport()
+            .map(|transport| DongleScreen { transport })
+            .ok_or(UploadError::NotDongle)
+    }
+}
+
+impl ScreenLink for DongleScreen<'_> {
+    fn prepare(&self, p: &Packet) -> Result<[u8; 64], HidError> {
+        self.transport.exchange(p, SafetyMode::Write, PREPARE_DELAY)
+    }
+
+    fn data(&self, p: &Packet) -> Result<(), HidError> {
+        self.transport.send_only(p, SafetyMode::Write)
+    }
+
+    fn driver_running(&self) -> bool {
+        guard::original_driver_running()
+    }
+}
+
+/// Bir kare: 128*128*3 RGB.
+pub struct Frame {
+    pub rgb: Vec<u8>,
+    pub delay_ms: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadError {
+    NotDongle,
+    NotReady,
+    DriverRunning,
+    Aborted,
+    Device(String),
+    Invalid(String),
+}
+
+impl fmt::Display for UploadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            UploadError::NotDongle => {
+                "Stand ekranına yalnızca alıcı (stand) üzerinden gönderilebilir"
+            }
+            UploadError::NotReady => "Stand ekranı hazır olmadı; biraz sonra yeniden deneyin",
+            UploadError::DriverRunning => "Orijinal AJAZZ sürücüsü açık",
+            UploadError::Aborted => "Yükleme durduruldu",
+            UploadError::Device(m) | UploadError::Invalid(m) => m,
+        })
+    }
+}
+
+impl std::error::Error for UploadError {}
+
+impl From<HidError> for UploadError {
+    fn from(e: HidError) -> Self {
+        match e {
+            HidError::OriginalDriverRunning => UploadError::DriverRunning,
+            e => UploadError::Device(e.to_string()),
+        }
+    }
+}
+
+fn invalid(e: impl fmt::Display) -> UploadError {
+    UploadError::Invalid(e.to_string())
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    Rect {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    }
+}
+
+/// Tek karede `layer` katmanına (0..=4), çok karede GIF olarak yükler (`layer` kullanılmaz).
+/// `abort` 165'ten önce, her karede, her 64 pakette ve bitişte sorulur; `progress` yüzde alır,
+/// 100 yalnızca başarıda. Hata halinde kalan paketler gönderilmez, yükleme sürdürülmez.
+pub fn upload(
+    link: &dyn ScreenLink,
+    layer: u8,
+    frames: &[Frame],
+    abort: &dyn Fn() -> Option<UploadError>,
+    pause: &dyn Fn(Duration),
+    progress: &mut dyn FnMut(u8),
+) -> Result<(), UploadError> {
+    let count = match u8::try_from(frames.len()) {
+        Ok(n) if (1..=MAX_FRAMES).contains(&n) => n,
+        _ => return Err(invalid(format!("Kare sayısı 1-{MAX_FRAMES} olmalı"))),
+    };
+    if count == 1 && layer >= LAYERS {
+        return Err(invalid("Geçersiz ekran katmanı"));
+    }
+    if frames.iter().any(|f| f.rgb.len() != RGB_LEN) {
+        return Err(invalid("Görüntü 128×128 olmalı"));
+    }
+    let rect = frames
+        .iter()
+        .map(|f| content_rect(&f.rgb))
+        .reduce(union)
+        .unwrap_or(Rect::FULL);
+    let header = |i: u8| FrameHeader {
+        index: if count == 1 { layer } else { i },
+        count,
+        delay_ms: frames[usize::from(i)].delay_ms,
+        rect,
+    };
+    let check = || match abort() {
+        Some(e) => Err(e),
+        None if link.driver_running() => Err(UploadError::DriverRunning),
+        None => Ok(()),
+    };
+
+    let prepare = prepare_packet(&header(0)).map_err(invalid)?;
+    let mut tries = 0;
+    loop {
+        check()?;
+        if prepare_ready(&link.prepare(&prepare)?) {
+            break;
+        }
+        tries += 1;
+        if tries == READY_TRIES {
+            return Err(UploadError::NotReady);
+        }
+        pause(READY_INTERVAL);
+    }
+    pause(READY_INTERVAL);
+
+    let (mut sent, mut shown) = (0, 0);
+    for (i, frame) in (0..count).zip(frames) {
+        let data = encode_pixels(&frame.rgb, rect);
+        let total = usize::from(count) * data.len().div_ceil(CHUNK);
+        let packets = data_packets(&header(i), &data).map_err(invalid)?;
+        for (n, p) in packets.iter().enumerate() {
+            if n % CHECK_EVERY == 0 {
+                check()?;
+            }
+            pause(CHUNK_GAP);
+            link.data(p)?;
+            sent += 1;
+            let percent = (sent * 100 / total).min(99) as u8;
+            if percent > shown {
+                shown = percent;
+                progress(percent);
+            }
+        }
+    }
+    pause(AFTER_UPLOAD);
+    check()?;
+    progress(100);
+    Ok(())
+}
+
+/// Standın saatini ayarlar; `t` sistem saatinden gelmelidir.
+pub fn set_clock(link: &dyn ScreenLink, t: &ClockTime) -> Result<(), UploadError> {
+    let p = clock_packet(t).map_err(invalid)?;
+    if link.driver_running() {
+        return Err(UploadError::DriverRunning);
+    }
+    link.data(&p)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::mouse::fake::FakeMouse;
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Fake {
+        /// Gönderilen her paket, sırayla.
+        sent: RefCell<Vec<Packet>>,
+        /// Kaçıncı 165'te hazır (1 tabanlı); 0 = hiç.
+        ready_at: usize,
+        /// Bu kadar paket gittikten sonra orijinal sürücü "açılır".
+        driver_after: Cell<Option<usize>>,
+        /// Bu kadar paketten sonra gönderim hata verir (alıcı çıkarıldı).
+        fail_after: Cell<Option<usize>>,
+    }
+
+    impl Fake {
+        fn ready() -> Fake {
+            Fake {
+                ready_at: 1,
+                ..Default::default()
+            }
+        }
+        fn count(&self, cmd: u8) -> usize {
+            self.sent.borrow().iter().filter(|p| p.cmd() == cmd).count()
+        }
+    }
+
+    impl ScreenLink for Fake {
+        fn prepare(&self, p: &Packet) -> Result<[u8; 64], HidError> {
+            self.sent.borrow_mut().push(*p);
+            let mut r = [0u8; 64];
+            r[0] = p.cmd();
+            r[1] = u8::from(self.ready_at != 0 && self.count(165) >= self.ready_at);
+            Ok(r)
+        }
+        fn data(&self, p: &Packet) -> Result<(), HidError> {
+            if self
+                .fail_after
+                .get()
+                .is_some_and(|n| self.sent.borrow().len() >= n)
+            {
+                return Err(HidError::NotFound);
+            }
+            self.sent.borrow_mut().push(*p);
+            Ok(())
+        }
+        fn driver_running(&self) -> bool {
+            self.driver_after
+                .get()
+                .is_some_and(|n| self.sent.borrow().len() >= n)
+        }
+    }
+
+    /// `pixels`: (x, y) noktaları beyaz, gerisi siyah.
+    fn frame(pixels: &[(usize, usize)], delay_ms: u8) -> Frame {
+        let mut rgb = vec![0u8; 128 * 128 * 3];
+        for &(x, y) in pixels {
+            rgb[(y * 128 + x) * 3..][..3].fill(255);
+        }
+        Frame { rgb, delay_ms }
+    }
+
+    fn full_frame() -> Frame {
+        Frame {
+            rgb: vec![0x80; 128 * 128 * 3],
+            delay_ms: 0,
+        }
+    }
+
+    struct Run {
+        result: Result<(), UploadError>,
+        pauses: Vec<u64>,
+        progress: Vec<u8>,
+    }
+
+    fn run_with(
+        link: &Fake,
+        layer: u8,
+        frames: &[Frame],
+        abort: &dyn Fn() -> Option<UploadError>,
+    ) -> Run {
+        let pauses = RefCell::new(Vec::new());
+        let mut progress = Vec::new();
+        let result = upload(
+            link,
+            layer,
+            frames,
+            abort,
+            &|d| pauses.borrow_mut().push(d.as_millis() as u64),
+            &mut |p| progress.push(p),
+        );
+        Run {
+            result,
+            pauses: pauses.into_inner(),
+            progress,
+        }
+    }
+
+    fn run(link: &Fake, layer: u8, frames: &[Frame]) -> Run {
+        run_with(link, layer, frames, &|| None)
+    }
+
+    #[test]
+    fn uploads_prepare_once_then_chunks() {
+        let link = Fake {
+            ready_at: 3,
+            ..Default::default()
+        };
+        let r = run(&link, 2, &[full_frame()]);
+        assert_eq!(r.result, Ok(()));
+        let sent = link.sent.borrow();
+        assert_eq!(link.count(165), 3);
+        assert_eq!(link.count(37), 586);
+        assert!(sent[..3].iter().all(|p| p.cmd() == 165));
+        assert_eq!(&sent[0].0[1..3], &[2, 1], "index=katman, count=1");
+        assert_eq!(&sent[3].0[1..7], &[2, 1, 0, 0, 0, 56]);
+        // Hazır olana kadar 100 ms, hazır olunca 100 ms, paket arası 1 ms, sonda 500 ms.
+        assert_eq!(&r.pauses[..4], &[100, 100, 100, 1]);
+        assert_eq!(r.pauses.iter().filter(|&&p| p == 1).count(), 586);
+        assert_eq!(r.pauses.last(), Some(&500));
+        assert_eq!(r.progress.last(), Some(&100));
+        assert!(r.progress.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn gives_up_after_10_not_ready() {
+        let link = Fake::default();
+        let r = run(&link, 0, &[full_frame()]);
+        assert_eq!(r.result, Err(UploadError::NotReady));
+        assert_eq!(link.count(165), 10);
+        assert_eq!(link.count(37), 0);
+        assert!(r.progress.is_empty());
+    }
+
+    #[test]
+    fn abort_stops_midway() {
+        let link = Fake::ready();
+        let abort = || (link.count(37) >= 10).then_some(UploadError::Aborted);
+        let r = run_with(&link, 0, &[full_frame()], &abort);
+        assert_eq!(r.result, Err(UploadError::Aborted));
+        // Denetim her 64 pakette: 64'ten sonrası gitmez.
+        assert_eq!(link.count(37), 64);
+        assert!(!r.pauses.contains(&500));
+        assert!(!r.progress.contains(&100));
+    }
+
+    #[test]
+    fn abort_at_end_is_not_success() {
+        let link = Fake::ready();
+        let abort = || (link.count(37) == 586).then_some(UploadError::Aborted);
+        let r = run_with(&link, 0, &[full_frame()], &abort);
+        assert_eq!(r.result, Err(UploadError::Aborted));
+        assert!(!r.progress.contains(&100));
+    }
+
+    #[test]
+    fn gif_uses_union_rect_and_frame_index() {
+        let link = Fake::ready();
+        let frames = [frame(&[(10, 20)], 40), frame(&[(13, 22)], 50)];
+        assert_eq!(run(&link, 3, &frames).result, Ok(()));
+        let sent = link.sent.borrow();
+        assert_eq!(link.count(165), 1);
+        assert_eq!(&sent[0].0[1..4], &[0, 2, 40]);
+        assert_eq!(&sent[0].0[8..12], &[10, 20, 14, 23]);
+        // 4*3*2 = 24 bayt: kare başına tek paket, index = kare sırası.
+        assert_eq!(sent.len(), 3);
+        assert_eq!(&sent[1].0[1..7], &[0, 2, 40, 0, 0, 24]);
+        assert_eq!(&sent[2].0[1..7], &[1, 2, 50, 0, 0, 24]);
+    }
+
+    #[test]
+    fn driver_guard_blocks_before_first_packet() {
+        let link = Fake::ready();
+        link.driver_after.set(Some(0));
+        let r = run(&link, 0, &[full_frame()]);
+        assert_eq!(r.result, Err(UploadError::DriverRunning));
+        assert!(link.sent.borrow().is_empty());
+        assert_eq!(set_clock(&link, &time()), Err(UploadError::DriverRunning));
+        assert!(link.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn driver_appearing_mid_upload_stops_it() {
+        let link = Fake::ready();
+        link.driver_after.set(Some(100));
+        let r = run(&link, 0, &[full_frame()]);
+        assert_eq!(r.result, Err(UploadError::DriverRunning));
+        assert_eq!(link.count(37), 128);
+    }
+
+    #[test]
+    fn unplugged_dongle_is_device_error() {
+        let link = Fake::ready();
+        link.fail_after.set(Some(20));
+        let r = run(&link, 0, &[full_frame()]);
+        assert!(matches!(r.result, Err(UploadError::Device(_))));
+        assert_eq!(link.sent.borrow().len(), 20);
+    }
+
+    #[test]
+    fn invalid_input_sends_nothing() {
+        let link = Fake::ready();
+        let short = Frame {
+            rgb: vec![0; 9],
+            delay_ms: 0,
+        };
+        let many: Vec<Frame> = (0..195).map(|_| frame(&[], 0)).collect();
+        for (layer, frames) in [
+            (0, &[][..]),
+            (0, std::slice::from_ref(&short)),
+            (5, &[full_frame()][..]),
+            (0, &many[..]),
+        ] {
+            let r = run(&link, layer, frames);
+            assert!(matches!(r.result, Err(UploadError::Invalid(_))));
+        }
+        assert!(link.sent.borrow().is_empty());
+    }
+
+    fn time() -> ClockTime {
+        ClockTime {
+            year: 2026,
+            month: 12,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 0,
+        }
+    }
+
+    #[test]
+    fn set_clock_sends_one_packet() {
+        let link = Fake::default();
+        assert_eq!(set_clock(&link, &time()), Ok(()));
+        assert_eq!(*link.sent.borrow(), vec![clock_packet(&time()).unwrap()]);
+        let bad = ClockTime { month: 0, ..time() };
+        assert!(matches!(
+            set_clock(&link, &bad),
+            Err(UploadError::Invalid(_))
+        ));
+        assert_eq!(link.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn mouse_link_without_dongle_has_no_screen() {
+        let mouse = FakeMouse::new();
+        assert!(matches!(
+            DongleScreen::new(&mouse),
+            Err(UploadError::NotDongle)
+        ));
+    }
+}

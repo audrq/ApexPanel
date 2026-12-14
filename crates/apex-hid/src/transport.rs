@@ -1,7 +1,8 @@
 //! Güvenli feature report alışverişi.
 
 use apex_proto::cmd::{RELAY_READ, RELAY_STATUS};
-use apex_proto::{check, relay_ready, Packet, SafetyError, SafetyMode};
+use apex_proto::screen::{CLOCK_CMD, DATA_CMD, PREPARE_CMD};
+use apex_proto::{check_packet, relay_ready, Packet, SafetyError, SafetyMode};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -159,10 +160,19 @@ impl Transport {
         mode: SafetyMode,
         delay: Duration,
     ) -> Result<[u8; 64], HidError> {
-        check(p.cmd(), mode)?;
+        check_packet(p, mode)?;
         // Kilit, başka bir çağıranın zaman aşımı bayrağını görebilmemiz için bayraktan önce alınır.
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         self.exchange_locked(p, delay)
+    }
+
+    /// `exchange` gibi süzgeç, kilit ve zaman aşımıyla gönderir; cevap OKUMAZ (ekran verisi ve
+    /// saat paketleri). Zaman aşımında taşıyıcı bozulmuş sayılır.
+    pub fn send_only(&self, p: &Packet, mode: SafetyMode) -> Result<(), HidError> {
+        check_packet(p, mode)?;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let report = p.to_report();
+        self.on_worker(EXCHANGE_TIMEOUT, move |io, _| io.send(&report))
     }
 
     /// Fareyle alıcı üzerinden (röle) konuşur; bütün akış tek kilit altında koşar.
@@ -187,7 +197,11 @@ impl Transport {
         poll: Duration,
         budget: Duration,
     ) -> Result<[u8; 64], HidError> {
-        check(p.cmd(), mode)?;
+        // Ekran/saat komutları alıcının kendisine gider; fareye röleyle asla gönderilmez.
+        if matches!(p.cmd(), PREPARE_CMD | DATA_CMD | CLOCK_CMD) {
+            return Err(HidError::Blocked(SafetyError::NotAllowedWrite(p.cmd())));
+        }
+        check_packet(p, mode)?;
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let start = Instant::now();
         let status = Packet::new(RELAY_STATUS);
@@ -220,39 +234,47 @@ impl Transport {
 
     /// Kilit çağıranda tutulur; güvenlik denetimi çağıranın işidir.
     fn exchange_locked(&self, p: &Packet, delay: Duration) -> Result<[u8; 64], HidError> {
+        let report = p.to_report();
+        self.on_worker(delay + EXCHANGE_TIMEOUT, move |io, poisoned| {
+            io.send(&report)?;
+            // Çağıran vazgeçtiyse aygıttan cevap okumaya kalkma.
+            if poisoned.load(Ordering::SeqCst) {
+                return Err(HidError::Timeout);
+            }
+            std::thread::sleep(delay);
+            if poisoned.load(Ordering::SeqCst) {
+                return Err(HidError::Timeout);
+            }
+            let mut buf = [0u8; 65];
+            let n = io.recv(&mut buf)?;
+            if n < 65 {
+                return Err(HidError::Hid(format!("kısa cevap: {n} bayt")));
+            }
+            let mut out = [0u8; 64];
+            out.copy_from_slice(&buf[1..]);
+            Ok(out)
+        })
+    }
+
+    /// G/Ç'yi işçi iş parçacığında koşturur ve en çok `budget` bekler; aşılırsa taşıyıcı bozulur.
+    fn on_worker<T: Send + 'static>(
+        &self,
+        budget: Duration,
+        job: impl FnOnce(&dyn FeatureIo, &AtomicBool) -> Result<T, HidError> + Send + 'static,
+    ) -> Result<T, HidError> {
         if self.poisoned.load(Ordering::SeqCst) {
             return Err(HidError::Timeout);
         }
-        let report = p.to_report();
         let io = Arc::clone(&self.io);
         let poisoned = Arc::clone(&self.poisoned);
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("apex-hid-exchange".into())
             .spawn(move || {
-                let r = (|| {
-                    io.send(&report)?;
-                    // Çağıran vazgeçtiyse aygıttan cevap okumaya kalkma.
-                    if poisoned.load(Ordering::SeqCst) {
-                        return Err(HidError::Timeout);
-                    }
-                    std::thread::sleep(delay);
-                    if poisoned.load(Ordering::SeqCst) {
-                        return Err(HidError::Timeout);
-                    }
-                    let mut buf = [0u8; 65];
-                    let n = io.recv(&mut buf)?;
-                    if n < 65 {
-                        return Err(HidError::Hid(format!("kısa cevap: {n} bayt")));
-                    }
-                    let mut out = [0u8; 64];
-                    out.copy_from_slice(&buf[1..]);
-                    Ok(out)
-                })();
-                let _ = tx.send(r);
+                let _ = tx.send(job(io.as_ref(), &poisoned));
             })
             .map_err(|e| HidError::Hid(e.to_string()))?;
-        match rx.recv_timeout(delay + EXCHANGE_TIMEOUT) {
+        match rx.recv_timeout(budget) {
             Ok(r) => r,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.poisoned.store(true, Ordering::SeqCst);
@@ -587,6 +609,87 @@ mod tests {
             assert!(matches!(r, Err(HidError::Blocked(_))));
         }
         assert!(fake.log().is_empty());
+    }
+
+    /// Gönderileni ham olarak kaydeder; okuma sayılır.
+    #[derive(Default)]
+    struct Sink {
+        sent: Mutex<Vec<Vec<u8>>>,
+        recvs: AtomicUsize,
+        send_sleep: Duration,
+    }
+
+    impl FeatureIo for Sink {
+        fn send(&self, b: &[u8]) -> Result<(), HidError> {
+            self.sent.lock().unwrap().push(b.to_vec());
+            std::thread::sleep(self.send_sleep);
+            Ok(())
+        }
+        fn recv(&self, _: &mut [u8]) -> Result<usize, HidError> {
+            self.recvs.fetch_add(1, Ordering::SeqCst);
+            Ok(65)
+        }
+    }
+
+    fn clock() -> Packet {
+        apex_proto::screen::clock_packet(&apex_proto::screen::ClockTime {
+            year: 2026,
+            month: 12,
+            day: 14,
+            hour: 1,
+            minute: 2,
+            second: 3,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn send_only_sends_and_never_reads() {
+        let fake = Arc::new(Sink::default());
+        let t = Transport::with_io(fake.clone());
+        t.send_only(&clock(), SafetyMode::Write).unwrap();
+        assert_eq!(
+            *fake.sent.lock().unwrap(),
+            vec![clock().to_report().to_vec()]
+        );
+        assert_eq!(fake.recvs.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn filter_runs_before_io_for_send_only_and_exchange() {
+        let fake = Arc::new(Sink::default());
+        let t = Transport::with_io(fake.clone());
+        let mut bad = clock();
+        bad.0[10] = 13; // sağlama da ay da bozuk
+        for (p, mode) in [
+            (bad, SafetyMode::Write),
+            (clock(), SafetyMode::ReadOnly),
+            (Packet::new(44), SafetyMode::Write),
+            (Packet::new(37), SafetyMode::Write),
+        ] {
+            assert!(matches!(t.send_only(&p, mode), Err(HidError::Blocked(_))));
+            assert!(matches!(
+                t.exchange(&p, mode, Duration::ZERO),
+                Err(HidError::Blocked(_))
+            ));
+        }
+        assert!(fake.sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn send_only_timeout_poisons_transport() {
+        let fake = Arc::new(Sink {
+            send_sleep: Duration::from_millis(1500),
+            ..Default::default()
+        });
+        let t = Transport::with_io(fake.clone());
+        let r = t.send_only(&clock(), SafetyMode::Write);
+        assert!(matches!(r, Err(HidError::Timeout)));
+        let start = Instant::now();
+        let r = t.send_only(&clock(), SafetyMode::Write);
+        assert!(matches!(r, Err(HidError::Timeout)));
+        assert!(start.elapsed() < Duration::from_millis(50));
+        assert_eq!(fake.sent.lock().unwrap().len(), 1);
     }
 
     /// Kalıcı cevaplı röle: fare komutu gelince cevap bekler; cevap okunana kadar kalır ve

@@ -7,6 +7,7 @@ pub mod encode;
 pub mod keys;
 pub mod packet;
 pub mod safety;
+pub mod screen;
 
 pub use checksum::{apply_checksum, ChecksumAlgo, ChecksumPos};
 pub use decode::{
@@ -18,4 +19,6 @@ pub use encode::{
     rate_code, set_options0, set_options1, set_profile, EncodeError, Options0Change, Options1Change,
 };
 pub use packet::Packet;
-pub use safety::{check, SafetyError, SafetyMode, BLOCKED, DONGLE_RANGE_ALLOWED, WRITE_ALLOWED};
+pub use safety::{
+    check, check_packet, SafetyError, SafetyMode, BLOCKED, DONGLE_RANGE_ALLOWED, WRITE_ALLOWED,
+};

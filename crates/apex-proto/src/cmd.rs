@@ -88,6 +88,7 @@ pub const MOUSE_READ_COMMANDS: &[(&str, u8)] = &[
 pub const MOUSE_NO_ECHO: &[u8] = &[MOUSE_GET_KEYMATRIX, MOUSE_GET_FNMATRIX];
 
 /// Güvenle okunabilen GET komutları (yasak listedekiler ve başka ailelerin komutları hariç), artan sırada.
+/// 165 (GETTFTLCDDATA) yok: ekran yüklemesini başlatır, yazma sayılır (bkz. `safety`).
 pub const READ_COMMANDS: &[(&str, u8)] = &[
     ("GET_REV", GET_REV),
     ("GET_REPORT", GET_REPORT),
@@ -101,7 +102,6 @@ pub const READ_COMMANDS: &[(&str, u8)] = &[
     ("GET_DEBOUNCE", GET_DEBOUNCE),
     ("GET_SLEEPTIME", GET_SLEEPTIME),
     ("GET_OLEDOPTION", GET_OLEDOPTION),
-    ("GETTFTLCDDATA", GETTFTLCDDATA),
     ("GET_SCREEN_24BITDATA", GET_SCREEN_24BITDATA),
     ("GET_OLEDEFFECT", GET_OLEDEFFECT),
     ("GETOLED_VERSION", GETOLED_VERSION),
@@ -141,6 +141,11 @@ mod tests {
             assert!(check(*c, SafetyMode::ReadOnly).is_ok(), "{name}");
         }
         assert!(MOUSE_READ_COMMANDS.windows(2).all(|w| w[0].1 < w[1].1));
+    }
+
+    #[test]
+    fn screen_prepare_is_not_a_probe_read() {
+        assert!(!READ_COMMANDS.iter().any(|(_, c)| *c == GETTFTLCDDATA));
     }
 
     #[test]
