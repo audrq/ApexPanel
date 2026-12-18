@@ -1,6 +1,6 @@
 # Faz 2: Arka plan parçası — Uygulama planı
 
-> **Ajanlar için:** GEREKLİ ALT BECERİ: superpowers:subagent-driven-development (önerilen) ya da superpowers:executing-plans. Adımlar `- [ ]` ile izlenir. Görev dağıtımı kullanıcının genel CLAUDE.md'sindeki sınıflara göre yapılır; elemanlar commit atmaz, commit'i ana oturum atar.
+> **Ajanlar için:** Adımlar `- [ ]` ile izlenir. Görev dağıtımı kullanıcının genel CLAUDE.md'sindeki sınıflara göre yapılır; elemanlar commit atmaz, commit'i ana oturum atar.
 
 **Hedef:** `apexpanel.exe` arka plan parçası: fareye güvenli ayar yazma (yalnızca izin listesindeki SET'ler, ilk yazmadan önce yedek), tepside pil yüzdesi, eşik bildirimleri, DPI göstergesi (OSD), öne gelen oyuna göre profil, tepsiden profil sabitleme, `config.toml`, Windows açılışı, orijinal sürücünün periyodik algılanıp HID'in bırakılması ve Faz 3 için adlandırılmış boru sunucusu.
 
@@ -8,7 +8,7 @@
 
 **Teknoloji:** Rust stable (MSVC), `windows-sys` 0.61, `hidapi` 2 (mevcut), `serde` + `toml` + `serde_json`. Başka bağımlılık eklenmez (boyut ve bellek hedefi).
 
-**Tasarım:** [docs/superpowers/specs/2026-12-13-apexpanel-design.md](../specs/2026-12-13-apexpanel-design.md) (§6.2–6.4, §6.6, §7, §8, §8b) · Protokol: [docs/protocol.md](../../protocol.md)
+**Tasarım:** [docs/specs/2026-12-13-apexpanel-design.md](../specs/2026-12-13-apexpanel-design.md) (§6.2–6.4, §6.6, §7, §8, §8b) · Protokol: [docs/protocol.md](../protocol.md)
 
 ## Genel kısıtlar
 

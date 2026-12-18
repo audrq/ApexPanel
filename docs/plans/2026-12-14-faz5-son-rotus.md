@@ -1,6 +1,6 @@
 # Faz 5: Son rötuş ve ölçüm Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** Implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** ApexPanel'i günlük kullanıma hazır bir sürüm paketi hâline getirmek: exe 10 MB sınırından uzaklaşsın, Windows açılışında başlasın, kurulumsuz zip'ten tek adımda kurulsun, ölçümler yazılsın.
 
@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust, Slint 1.19, windows-sys, Windows PowerShell 5.1.
 
-**Spec:** `docs/superpowers/specs/2026-12-13-apexpanel-design.md`; `docs/ROADMAP.md`.
+**Spec:** `docs/specs/2026-12-13-apexpanel-design.md`; `docs/ROADMAP.md`.
 
 ## Global Constraints
 - Arka plan boşta ≤ 2 MB özel çalışma kümesi, pencere ≤ 50 MB, exe ≤ 10 MB, ağ trafiği yok.

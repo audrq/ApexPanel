@@ -150,5 +150,5 @@ Alıcının kendi komut alanı (0xF0-0xFF) GET = SET | 0x80 kuralına uymaz (`FE
 
 ## Kaynaklar
 - Orijinal sürücü 2.1.94: `%LOCALAPPDATA%\Programs\AJAZZ Driver（R）\resources\app\dist\static\js\main_ace02afb.js`
-- Faz 1 planı: [docs/superpowers/plans/2026-12-13-faz1-protokol-ve-cekirdek.md](superpowers/plans/2026-12-13-faz1-protokol-ve-cekirdek.md)
+- Faz 1 planı: [docs/plans/2026-12-13-faz1-protokol-ve-cekirdek.md](plans/2026-12-13-faz1-protokol-ve-cekirdek.md)
 - Kayıtlar: `docs/captures/` (üstteki bağlantılar)
