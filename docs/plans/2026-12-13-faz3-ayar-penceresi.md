@@ -1,6 +1,6 @@
 # Faz 3: Ayar penceresi — Uygulama planı
 
-> **Ajan çalışanlar için:** GEREKLİ ALT BECERİ: superpowers:subagent-driven-development. Adımlar `- [x]` ile izlenir.
+> **Ajan çalışanlar için:** Adımlar `- [x]` ile izlenir.
 
 **Amaç:** `apexpanel.exe --ui` ile açılan, arka plan parçasına `\\.\pipe\ApexPanel` borusundan bağlanan Slint ayar penceresi; fare ayarları, tuş atamaları, profiller ve oyun bağları, pil/OSD ayarları ve yedekten geri yükleme.
 
@@ -8,7 +8,7 @@
 
 **Teknoloji:** Rust, Slint 1.19 (fluent stili, `renderer-software`, `backend-winit`), `windows-sys` 0.61, serde/serde_json/toml.
 
-**Tasarım:** [docs/superpowers/specs/2026-12-13-apexpanel-design.md](../specs/2026-12-13-apexpanel-design.md) (§2, §6.1–6.3, §7, §8b). Protokol: [docs/protocol.md](../../protocol.md).
+**Tasarım:** [docs/specs/2026-12-13-apexpanel-design.md](../specs/2026-12-13-apexpanel-design.md) (§2, §6.1–6.3, §7, §8b). Protokol: [docs/protocol.md](../protocol.md).
 
 ## Genel kısıtlar
 

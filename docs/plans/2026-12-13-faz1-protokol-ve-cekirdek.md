@@ -1,6 +1,6 @@
 # Faz 1: Protokol ve çekirdek — Uygulama planı
 
-> **Ajanlar için:** GEREKLİ ALT BECERİ: superpowers:subagent-driven-development (önerilen) ya da superpowers:executing-plans. Adımlar `- [ ]` ile izlenir. Görev dağıtımı kullanıcının genel CLAUDE.md'sindeki sınıflara göre yapılır; elemanlar commit atmaz, commit'i ana oturum atar.
+> **Ajanlar için:** Adımlar `- [ ]` ile izlenir. Görev dağıtımı kullanıcının genel CLAUDE.md'sindeki sınıflara göre yapılır; elemanlar commit atmaz, commit'i ana oturum atar.
 
 **Hedef:** Gerçek cihazla konuşabilen, yalnızca okuma yapan güvenli bir protokol çekirdeği ve keşif aracı kurmak; tasarımdaki protokol bilinmeyenlerinin okumayla çözülebilenlerini çözüp `docs/protocol.md`'ye yazmak ve farenin mevcut ayarlarını yedeklemek.
 
@@ -8,7 +8,7 @@
 
 **Teknoloji:** Rust stable (MSVC), `hidapi` 2.x (`windows-native` özelliği), `clap` 4, `serde`/`serde_json`, `sysinfo` ya da `windows` crate (süreç listesi), `chrono`.
 
-**Tasarım:** [docs/superpowers/specs/2026-12-13-apexpanel-design.md](../specs/2026-12-13-apexpanel-design.md) · Protokol notları: [docs/protocol.md](../../protocol.md)
+**Tasarım:** [docs/specs/2026-12-13-apexpanel-design.md](../specs/2026-12-13-apexpanel-design.md) · Protokol notları: [docs/protocol.md](../protocol.md)
 
 ## Genel kısıtlar
 

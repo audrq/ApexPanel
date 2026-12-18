@@ -1,6 +1,6 @@
 # Faz 4: Stand ekranı Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** Implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Kullanıcı 128×128 stand ekranına resim, GIF ve kendi tasarladığı canlı panoyu (pil, DPI, profil, tarih, metin) gönderebilsin, programda güncel ekranı görebilsin, standın saatini eşitleyebilsin.
 
@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust, `image` (yalnızca png, jpeg, gif), `fontdue` (yazı tipi çalışma anında `C:\Windows\Fonts\segoeui.ttf`), Slint 1.19, hidapi.
 
-**Spec:** `docs/superpowers/specs/2026-12-13-apexpanel-design.md` §6.5, §8b; `docs/protocol.md` "Stand ekranı".
+**Spec:** `docs/specs/2026-12-13-apexpanel-design.md` §6.5, §8b; `docs/protocol.md` "Stand ekranı".
 
 ## Global Constraints
 - Yasak komutlar (protocol.md) hiçbir kipte gönderilmez; 44/172 (ekran silme) dahil.
