@@ -1,0 +1,1024 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>ApexPanel – yeni arayüz maketi</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* ===== Belirteçler (Slint Theme global'ine birebir karşılık gelir) ===== */
+:root{
+  --bg:#faf8f5; --side:#f2eee9; --surface:#ffffff; --field:#ffffff;
+  --line:#e6dfd7; --line2:#d3c9be; --fg:#231e1a; --muted:#6b625a;
+  --accent:#c2500c; --onacc:#ffffff; --sel:#fbeadd; --hover:#0000000a;
+  --danger:#c0362c; --dangerbg:#fbe9e6; --ok:#2e8b57; --okbg:#e5f4ea;
+  --warn:#8a5a00; --warnbg:#fdf1dc; --title:#ebe6e0; --track:#e1d9cf;
+  --ps:2; /* ekran önizleme ölçeği */
+}
+[data-theme=dark]{
+  --bg:#1f1c1a; --side:#181614; --surface:#272321; --field:#2f2b28;
+  --line:#37322e; --line2:#4a443f; --fg:#f5efe9; --muted:#aea49a;
+  --accent:#ff8a4c; --onacc:#2a1204; --sel:#3a2a20; --hover:#ffffff14;
+  --danger:#ff6b60; --dangerbg:#3d2321; --ok:#4cc38a; --okbg:#1f3328;
+  --warn:#f2b45a; --warnbg:#3a2f1a; --title:#141211; --track:#3d3733;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:13px/18px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;background:#8c857e;color:var(--fg);min-height:100vh}
+[data-theme=dark] body{background:#0e0d0c}
+.ic{font-family:"Segoe Fluent Icons","Segoe MDL2 Assets";font-style:normal;font-weight:400;line-height:1;display:inline-block}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+
+/* ===== Maket araç çubuğu (uygulamanın parçası değil) ===== */
+.tools{position:sticky;top:0;z-index:50;display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:10px 16px;background:#2a2623;color:#f5efe9;font-size:12px}
+.tools .grp{display:flex;gap:2px;background:#3b3531;border-radius:6px;padding:2px}
+.tools .grp button{padding:5px 12px;border-radius:5px;color:#d9cfc5}
+.tools .grp button.on{background:#ff8a4c;color:#2a1204;font-weight:600}
+.tools label{display:flex;gap:6px;align-items:center;cursor:pointer}
+.stage-wrap{display:flex;justify-content:center;padding:28px 12px 60px}
+
+/* ===== Pencere çerçevesi ===== */
+.win{width:960px;height:640px;background:var(--bg);border:1px solid var(--line2);border-radius:8px;display:flex;flex-direction:column;overflow:hidden;position:relative}
+.win.narrow{width:800px}
+.win.inst{width:660px;height:480px}
+.titlebar{height:32px;flex:none;background:var(--title);display:flex;align-items:center;padding-left:10px;gap:8px;font-size:12px}
+.titlebar .sp{flex:1}
+.titlebar .wc{width:46px;height:32px;display:flex;align-items:center;justify-content:center;font-size:10px}
+.logo{width:20px;height:20px;border-radius:5px;background:#2b2b30;position:relative;flex:none}
+.logo b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#3fbf6f;font:800 12px/1 "Segoe UI Variable Display","Segoe UI",sans-serif}
+.logo i{position:absolute;right:2px;bottom:2px;width:5px;height:5px;background:#f5efe9;border-radius:1px}
+.logo.big{width:64px;height:64px;border-radius:15px}.logo.big b{font-size:40px}.logo.big i{width:14px;height:14px;right:6px;bottom:6px;border-radius:3px}
+.logo.mid{width:30px;height:30px;border-radius:7px}.logo.mid b{font-size:19px}.logo.mid i{width:7px;height:7px}
+
+.app{flex:1;display:flex;min-height:0}
+.settings-ui,.inst-ui{display:none;flex:1;min-height:0}
+.win[data-mode=ayar] .settings-ui{display:flex}
+.win[data-mode=ayar] .titlebar .ttl{content:""}
+.win:not([data-mode=ayar]) .inst-ui{display:flex}
+
+/* ===== Kenar çubuğu ===== */
+.side{width:200px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px 8px 8px}
+.brand{display:flex;align-items:center;gap:10px;padding:2px 8px 16px;font:600 15px/20px "Segoe UI Variable Display","Segoe UI",sans-serif}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav button{height:40px;border-radius:6px;display:flex;align-items:center;gap:12px;padding:0 12px;text-align:left;position:relative;color:var(--fg)}
+.nav button:hover{background:var(--hover)}
+.nav button .ic{width:16px;font-size:16px;color:var(--muted)}
+.nav button.on{background:var(--sel);font-weight:600}
+.nav button.on .ic{color:var(--accent)}
+.nav button.on::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:2px;background:var(--accent)}
+.nav .gap{height:1px;background:var(--line);margin:8px 12px}
+.sp1{flex:1}
+.conn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:10px 12px;display:flex;gap:10px;align-items:center}
+.conn .dot{width:8px;height:8px;border-radius:4px;background:var(--ok);flex:none}
+.conn.off .dot{background:var(--muted)}
+.conn .t1{font-weight:600}.conn .t2{font-size:12px;line-height:16px;color:var(--muted)}
+.ver{padding:8px 12px 0;font-size:12px;color:var(--muted)}
+
+/* ===== İçerik ===== */
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.banners{flex:none}
+.banner{display:flex;gap:12px;align-items:center;padding:10px 24px;font-size:13px}
+.banner.warn{background:var(--warnbg);color:var(--fg);border-bottom:1px solid var(--line)}
+.banner.warn .ic{color:var(--warn);font-size:16px}
+.banner .tx{flex:1}
+.pagewrap{flex:1;overflow-y:auto;padding:20px 24px 12px;min-height:0}
+.page{display:none;max-width:760px}
+.page.on{display:block}
+.ph{display:flex;align-items:flex-end;gap:16px;min-height:56px;margin-bottom:16px}
+.ph .tt{flex:1;min-width:0}
+.ph h1{font:600 22px/28px "Segoe UI Variable Display","Segoe UI",sans-serif}
+.ph p{color:var(--muted);font-size:13px}
+.ph .act{display:flex;gap:8px;align-items:center}
+.ph .act label{color:var(--muted);font-size:12px}
+.statusbar{height:32px;flex:none;display:flex;align-items:center;justify-content:flex-end;padding:0 24px;font-size:12px;color:var(--muted);gap:8px}
+.statusbar .d{width:6px;height:6px;border-radius:3px;background:var(--ok)}
+
+/* ===== Bileşenler ===== */
+.stack{display:flex;flex-direction:column;gap:12px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:0 16px}
+.card.pad{padding:16px}
+.ch{height:48px;display:flex;align-items:center;gap:8px;font:600 15px/20px "Segoe UI Variable Display","Segoe UI",sans-serif}
+.ch .sub{font:400 12px/16px "Segoe UI Variable Text","Segoe UI",sans-serif;color:var(--muted);margin-left:auto}
+.card.pad .ch{height:auto;margin-bottom:12px}
+.hint{font-size:12px;line-height:16px;color:var(--muted)}
+.row{display:flex;align-items:center;gap:16px;min-height:52px;padding:10px 0;border-top:1px solid var(--line)}
+.row.first,.ch+.row{border-top:1px solid var(--line)}
+.row .rl{flex:1;min-width:0}.row .rl .t{font-size:13px}
+.row .rc{flex:none;display:flex;align-items:center;gap:8px;justify-content:flex-end}
+.btn{height:32px;padding:0 14px;border-radius:6px;border:1px solid var(--line2);background:var(--field);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn:hover{background:var(--sel)}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--onacc);font-weight:600}
+.btn.pri:hover{filter:brightness(1.07)}
+.btn.lg{height:40px;padding:0 20px;font-size:14px}
+.btn.flat{border-color:transparent;background:transparent;color:var(--accent)}
+.btn.flat:hover{background:var(--hover)}
+.btn.dng{color:var(--danger);border-color:var(--danger)}
+.btn.dng.sol{background:var(--danger);color:#fff;border-color:var(--danger)}
+.btn[disabled],.btn.dis{opacity:.45;pointer-events:none}
+.ibtn{width:32px;height:32px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
+.ibtn:hover{background:var(--hover);color:var(--fg)}
+.sel{height:32px;border-radius:6px;border:1px solid var(--line2);background:var(--field);color:var(--fg);padding:0 28px 0 10px;font:inherit;min-width:120px;appearance:none;-webkit-appearance:none;
+  background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 15px) 14px,calc(100% - 10px) 14px;background-size:5px 5px;background-repeat:no-repeat}
+.num{width:84px;height:32px;border-radius:6px;border:1px solid var(--line2);background:var(--field);color:var(--fg);padding:0 8px;font:inherit;text-align:right}
+.txt{height:32px;border-radius:6px;border:1px solid var(--line2);background:var(--field);color:var(--fg);padding:0 10px;font:inherit;width:100%}
+.tg{width:40px;height:22px;border-radius:11px;background:var(--track);border:1px solid var(--line2);position:relative;flex:none;cursor:pointer}
+.tg::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:8px;background:var(--muted)}
+.tg.on{background:var(--accent);border-color:var(--accent)}
+.tg.on::after{left:20px;background:var(--onacc)}
+.seg{display:inline-flex;border:1px solid var(--line2);border-radius:6px;overflow:hidden;background:var(--field)}
+.seg button{height:30px;padding:0 10px;min-width:34px;border-left:1px solid var(--line);font-size:12px}
+.seg button:first-child{border-left:0}
+.seg button.on{background:var(--accent);color:var(--onacc);font-weight:600}
+.seg.sm button{padding:0 8px;min-width:30px}
+.sl{position:relative;height:20px;flex:1;cursor:pointer;min-width:60px}
+.sl::before{content:"";position:absolute;left:0;right:0;top:8px;height:4px;border-radius:2px;background:var(--track)}
+.sl .f{position:absolute;left:0;top:8px;height:4px;border-radius:2px;background:var(--accent)}
+.sl .k{position:absolute;top:2px;width:16px;height:16px;border-radius:8px;background:var(--accent);margin-left:-8px;border:2px solid var(--surface)}
+.rd{width:18px;height:18px;border-radius:9px;border:2px solid var(--line2);flex:none;position:relative;cursor:pointer;background:var(--field)}
+.on>.rd,.rd.on{border-color:var(--accent)}
+.rd.on::after{content:"";position:absolute;inset:3px;border-radius:5px;background:var(--accent)}
+.pill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:11px;font-size:12px;background:var(--sel);color:var(--accent);white-space:nowrap}
+.pill.ok{background:var(--okbg);color:var(--ok)}
+.pill.mut{background:var(--hover);color:var(--muted)}
+.chip{height:32px;padding:0 12px;border-radius:6px;border:1px solid var(--line2);background:var(--field);display:inline-flex;align-items:center;gap:6px}
+.chip:hover{background:var(--sel)}
+.chip.on{background:var(--sel);border-color:var(--accent);color:var(--accent);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.kbd{display:inline-flex;align-items:center;height:28px;padding:0 10px;border-radius:5px;border:1px solid var(--line2);background:var(--field);font-weight:600;min-width:34px;justify-content:center}
+hr.d{border:0;border-top:1px solid var(--line)}
+.bar{height:8px;border-radius:4px;background:var(--track)}
+.bar>div{height:100%;background:var(--accent);border-radius:4px}
+.bar.ok>div{background:var(--ok)}
+.big{font:600 32px/36px "Segoe UI Variable Display","Segoe UI",sans-serif}
+.big small{font:400 13px/18px "Segoe UI Variable Text",sans-serif;color:var(--muted);margin-left:4px}
+.hidden{display:none!important}
+.acc-h{height:48px;display:flex;align-items:center;gap:8px;cursor:pointer;font:600 14px/20px "Segoe UI Variable Text",sans-serif}
+.acc-h .ic{font-size:12px;color:var(--muted);margin-left:auto}
+.acc-h .hint{font-weight:400;margin-left:4px}
+.acc-b{display:none}.acc.open .acc-b{display:block}
+.acc.open .acc-h .ic::before{content:"\E70D"}
+.acc-h .ic::before{content:"\E76C"}
+.acc-h .ic{font-size:0}.acc-h .ic::before{font-size:12px}
+
+/* Genel bakış */
+.dpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}
+.dpis button{height:48px;border-radius:6px;border:1px solid var(--line2);background:var(--field);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:16px;font-weight:600}
+.dpis button small{font-weight:400;font-size:11px;color:var(--muted);line-height:14px}
+.dpis button.on{background:var(--sel);border-color:var(--accent);color:var(--accent)}
+.plist{display:flex;flex-direction:column;gap:4px;margin-top:12px}
+.plist button{height:32px;border-radius:6px;display:flex;align-items:center;gap:10px;padding:0 8px;text-align:left}
+.plist button:hover{background:var(--hover)}
+.plist button.on{background:var(--sel);font-weight:600}
+.plist button .pill{margin-left:auto}
+.crow{display:flex;align-items:center;gap:10px;min-height:40px}
+.crow+.crow{border-top:1px solid var(--line)}
+.crow .l{flex:1}
+.cdot{width:8px;height:8px;border-radius:4px;background:var(--ok)}
+
+/* Fare */
+.stage{display:flex;align-items:center;gap:12px;height:44px;padding:0 8px;margin:0 -8px;border-radius:6px}
+.stage+.stage{margin-top:2px}
+.stage.active{background:var(--sel)}
+.stage .nm{width:64px;flex:none}
+.stage.active .nm{font-weight:600}
+.stage .num{width:76px}
+.addrow{height:40px;margin:6px 0 12px;border:1px solid var(--line);border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--accent);cursor:pointer}
+.addrow:hover{background:var(--sel)}
+.ctl240{width:250px}
+
+/* Tuşlar */
+.kh,.kr{display:grid;grid-template-columns:130px 140px 1fr;gap:12px;align-items:center}
+.kh{height:32px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line)}
+.kr{min-height:52px;padding:8px 0;border-top:1px solid var(--line)}
+.kh+.kr{border-top:0}
+.kr .kn{font-weight:600}
+.kr .kn small{display:block;font-weight:400;font-size:12px;color:var(--muted);line-height:14px}
+.kr .sel{width:100%;min-width:0}
+.kr .combo2{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.lock{color:var(--muted);font-size:12px;display:flex;align-items:center;gap:6px}
+
+/* Profiller */
+.pchips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.pchip{height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--line2);background:var(--surface);display:inline-flex;align-items:center;gap:8px}
+.pchip.on{background:var(--sel);border-color:var(--accent);font-weight:600}
+.pchip .live{width:8px;height:8px;border-radius:4px;background:var(--ok)}
+.pchip.add{color:var(--accent);border-style:dashed}
+.game{display:flex;align-items:center;gap:10px;height:40px;border-top:1px solid var(--line)}
+.game .ic{color:var(--muted)}
+.game .nm{flex:1}
+
+/* Ekran: sayfa kaymaz; 1-2. adımlar kayar, 3. adım (gönder) altta sabit */
+.pagewrap.fill{overflow:hidden;display:flex;flex-direction:column}
+#p-ekran.on{display:flex;flex-direction:column;flex:1;min-height:0;max-width:none}
+#p-ekran .scr{flex:1;min-height:0}
+.steps{display:flex;flex-direction:column;align-self:stretch;min-height:0}
+.stepscroll{flex:1;min-height:0;overflow-y:auto;padding-right:2px}
+
+.prevcol{align-self:flex-start}
+.scr{display:flex;gap:16px;align-items:flex-start}
+.prevcol{flex:none;width:calc(128px*var(--ps) + 24px);position:sticky;top:0}
+.prevbox{background:#000;border-radius:8px;padding:12px}
+.prevbox .vp{width:calc(128px*var(--ps));height:calc(128px*var(--ps));position:relative;overflow:hidden;background:#000}
+.canvas{width:128px;height:128px;transform:scale(var(--ps));transform-origin:0 0;position:absolute;left:0;top:0;background:#000;font-family:"Segoe UI Variable Text","Segoe UI",sans-serif;color:#fff;overflow:hidden}
+.canvas .empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:#8a8a8a;font-size:9px;text-align:center;padding:10px}
+.canvas .art{position:absolute;inset:0;display:none}
+.canvas.has .art{display:block}.canvas.has .empty{display:none}
+.art .a1{position:absolute;inset:0;background:#1d1c22}
+.art .a2{position:absolute;left:14px;top:30px;width:100px;height:100px;border-radius:50px;background:#ff8a4c}
+.art .a3{position:absolute;left:34px;top:50px;width:60px;height:60px;border-radius:30px;background:#1d1c22}
+.art .a4{position:absolute;left:52px;top:68px;width:24px;height:24px;border-radius:12px;background:#3fbf6f}
+.ow{position:absolute;display:none;white-space:nowrap;font-weight:600;text-shadow:none}
+.ow.show{display:block}
+.ow.picked{outline:1px solid #4aa8ff}
+.ow-bat{left:6px;top:5px;font-size:16px}
+.ow-barw{left:6px;bottom:6px;height:8px;background:#444;border-radius:4px}
+.ow-barw i{display:block;width:80%;height:100%;background:#3fbf6f;border-radius:4px}
+.ow-dpi{right:6px;top:5px;font-size:16px;color:#ffd24a}
+.ow-prof{left:6px;bottom:20px;font-size:12px;color:#8fd0ff}
+.ow-date{right:6px;bottom:20px;font-size:12px}
+.ow-txt{left:36px;top:56px;font-size:16px;color:#fff}
+.prevcap{margin-top:8px;text-align:center}
+.fitrow{display:flex;justify-content:center;margin-top:10px}
+.steps{flex:1;min-width:0}
+.step{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 16px;display:block}
+.step+.step{margin-top:12px}
+.no{width:26px;height:26px;border-radius:13px;flex:none;border:2px solid var(--line2);display:flex;align-items:center;justify-content:center;font-weight:600;font-size:12px;color:var(--muted)}
+.step.cur .no,.sendbar.cur .no{border-color:var(--accent);color:var(--accent)}
+.step.done .no,.sendbar.done .no{background:var(--ok);border-color:var(--ok);color:#fff}
+.step.done .no span,.sendbar.done .no span{display:none}.step.done .no::after,.sendbar.done .no::after{content:"\E73E";font-family:"Segoe Fluent Icons","Segoe MDL2 Assets";font-size:12px}
+.step .sb{flex:1;min-width:0}
+.step .sh{display:flex;align-items:center;gap:10px;height:26px;font:600 15px/20px "Segoe UI Variable Display","Segoe UI",sans-serif}
+.step .sh .optl{font:400 12px/16px "Segoe UI Variable Text",sans-serif;color:var(--muted);margin-left:auto}
+.step.lockd{opacity:.55}
+.drop{margin-top:8px;height:64px;border:1px solid var(--line);border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer;color:var(--muted)}
+.drop:hover{background:var(--hover)}
+.drop b{color:var(--accent);font-weight:400}
+.filebox{margin-top:10px;display:none;align-items:center;gap:10px;height:48px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.filebox .ic{color:var(--muted);font-size:18px}
+.filebox .fn{flex:1;min-width:0}.filebox .fn small{display:block;color:var(--muted);font-size:12px;line-height:14px}
+.slots{display:flex;gap:8px;margin-top:8px}
+.slot{width:40px;text-align:center;cursor:pointer}
+.slot .th{width:40px;height:40px;background:#000;border:1px solid var(--line2);border-radius:0;position:relative;display:flex;align-items:center;justify-content:center;color:#777;font-size:11px;overflow:hidden}
+.slot .th.fill::before{content:"";position:absolute;inset:6px;border-radius:50%;background:#ff8a4c}
+.slot .th.fill2::before{content:"";position:absolute;inset:6px;background:#3a6fd8}
+.slot.on .th{border:2px solid var(--accent)}
+.slot small{font-size:11px;color:var(--muted)}.slot.on small{color:var(--fg);font-weight:600}
+.warnline{margin-top:10px;display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:12px;line-height:16px}
+.warnline .ic{color:var(--warn);font-size:14px}
+.sendrow{margin-top:10px;display:flex;align-items:center;gap:12px}
+.prog{margin-top:12px;display:none}
+.result{margin-top:10px;display:none;font-size:13px;color:var(--ok)}
+.wsel{margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:8px;display:none;gap:12px;align-items:center;flex-wrap:wrap}
+.sw{display:flex;gap:4px}.sw i{width:20px;height:20px;border-radius:4px;border:1px solid var(--muted);cursor:pointer}
+.overlay{position:absolute;inset:0;background:#000000a0;display:none;align-items:center;justify-content:center;z-index:20}
+.overlay.on{display:flex}
+.dlg{width:420px;background:var(--surface);border:1px solid var(--line2);border-radius:8px;padding:20px}
+.dlg h3{font:600 17px/24px "Segoe UI Variable Display","Segoe UI",sans-serif;margin-bottom:8px}
+.dlg .bt{display:flex;gap:8px;justify-content:flex-end;margin-top:20px}
+
+/* ===== Kurulum sihirbazı ===== */
+.iside{width:200px;flex:none;background:var(--side);border-right:1px solid var(--line);padding:24px 20px;display:flex;flex-direction:column}
+.iside .nm{font:600 17px/22px "Segoe UI Variable Display","Segoe UI",sans-serif;margin-top:12px}
+.iside .vv{font-size:12px;color:var(--muted)}
+.isteps{margin-top:28px;display:flex;flex-direction:column;gap:14px}
+.istep{display:flex;gap:10px;align-items:center;color:var(--muted)}
+.istep .n{width:22px;height:22px;border-radius:11px;border:2px solid var(--line2);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600}
+.istep.cur{color:var(--fg);font-weight:600}.istep.cur .n{border-color:var(--accent);color:var(--accent)}
+.istep.done .n{background:var(--ok);border-color:var(--ok);color:#fff;font-size:0}
+.istep.done .n::after{content:"\E73E";font:10px "Segoe Fluent Icons","Segoe MDL2 Assets"}
+.imain{flex:1;min-width:0;display:flex;flex-direction:column}
+.ibody{flex:1;padding:28px 32px 8px;overflow:hidden}
+.ibody h2{font:600 22px/28px "Segoe UI Variable Display","Segoe UI",sans-serif;margin-bottom:8px}
+.ibody p{color:var(--fg)}
+.ibody p.m{color:var(--muted)}
+.ibody .scr-i{display:none}.ibody .scr-i.on{display:block}
+.feat{margin:14px 0;display:flex;flex-direction:column;gap:8px}
+.feat div{display:flex;gap:10px;align-items:center}.feat .ic{color:var(--accent);width:18px;font-size:16px}
+.note{margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--warnbg);font-size:12px;line-height:16px;display:flex;gap:8px}
+.note .ic{color:var(--warn)}
+.pathbox{display:flex;align-items:center;gap:8px;height:36px;padding:0 10px;border:1px solid var(--line2);border-radius:6px;background:var(--field);font-family:"Cascadia Mono","Consolas",monospace;font-size:11px;color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.pathbox .ic{color:var(--muted);font-family:"Segoe Fluent Icons","Segoe MDL2 Assets"}
+.opt{display:flex;gap:12px;padding:10px 0;border-top:1px solid var(--line);align-items:flex-start}
+.opt .tg{margin-top:2px}.opt .rl{flex:1}.opt .hint{display:block}
+.iprog{margin-top:20px}
+.tasks{margin-top:18px;display:flex;flex-direction:column;gap:10px}
+.task{display:flex;gap:10px;align-items:center;color:var(--muted)}
+.task .s{width:18px;height:18px;border-radius:9px;border:2px solid var(--line2);flex:none;display:flex;align-items:center;justify-content:center;font-size:0}
+.task.done{color:var(--fg)}.task.done .s{background:var(--ok);border-color:var(--ok);color:#fff}.task.done .s::after{content:"\E73E";font:10px "Segoe Fluent Icons","Segoe MDL2 Assets"}
+.task.run{color:var(--fg);font-weight:600}.task.run .s{border-color:var(--accent);border-top-color:transparent}
+.okmark{width:56px;height:56px;border-radius:28px;background:var(--ok);color:#fff;display:flex;align-items:center;justify-content:center;font:28px "Segoe Fluent Icons","Segoe MDL2 Assets";margin-bottom:16px}
+.okmark.err{background:var(--danger)}
+.chk{display:flex;gap:10px;align-items:center;margin-top:18px;cursor:pointer}
+.cb{width:18px;height:18px;border-radius:4px;border:2px solid var(--line2);background:var(--field);flex:none;position:relative}
+.cb.on{background:var(--accent);border-color:var(--accent)}
+.cb.on::after{content:"\E73E";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--onacc);font:10px "Segoe Fluent Icons","Segoe MDL2 Assets"}
+.ibar{height:56px;flex:none;border-top:1px solid var(--line);display:flex;align-items:center;gap:8px;padding:0 24px;background:var(--side)}
+.ibar .sp{flex:1}
+/* ===== v2 (Gemini ikinci görüşü sonrası) ===== */
+/* Slint: kesik çizgi yok -> ince düz kenar + hafif dolgu */
+.drop,.addrow{background:var(--bg)}
+.drop{flex-direction:row;gap:12px;justify-content:flex-start;padding:0 16px;color:var(--fg);text-align:left}
+.drop:hover,.addrow:hover{background:var(--sel)}
+.drop b{font-weight:600;color:var(--fg)}
+.opt{align-items:center}.opt .tg{margin-top:0}
+.note{align-items:center}
+.note.okk{background:var(--okbg)}.note.okk .ic{color:var(--ok)}
+.note.warnc{background:var(--warnbg)}
+.win.short[data-mode=ayar]{height:540px}
+.chip .x{display:none;font-size:9px;margin-left:2px;color:var(--muted);width:16px;height:16px;align-items:center;justify-content:center;border-radius:8px}
+.chip.on .x{display:inline-flex}.chip .x:hover{background:var(--hover);color:var(--fg)}
+.chip.on.cur{background:var(--accent);border-color:var(--accent);color:var(--onacc)}
+.chip.on.cur .x{color:var(--onacc)}
+.wsel{flex-direction:column;align-items:stretch;gap:8px}
+.wr{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.segx{display:inline-flex;border:1px solid var(--line2);border-radius:6px;overflow:hidden;background:var(--field)}
+.segx button{height:28px;width:32px;border-left:1px solid var(--line);font-size:14px}
+.segx button:first-child{border-left:0}.segx button:hover{background:var(--sel)}
+.ow-barw{width:116px}
+.sendbar{flex:none;margin-top:12px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px 16px}
+.sline{display:flex;gap:8px;align-items:center;font-size:12px;line-height:16px;color:var(--muted);margin-bottom:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sline .ic{color:var(--warn);font-size:14px}
+.sline.okl{color:var(--ok)}.sline.okl .ic{color:var(--ok)}
+.sprog{display:none;align-items:center;gap:10px;margin-bottom:8px;height:16px}
+.sprog .bar{flex:1}.sprog .hint{width:110px}
+.srow{display:flex;align-items:center;gap:12px}
+.srow b{font-weight:600}
+.slots{margin-top:0;gap:8px}
+.strip{display:flex;align-items:center;gap:8px;height:32px;padding:0 12px;margin:-4px 0 12px;border-radius:6px;background:var(--sel);font-size:12px}
+.strip b{font-weight:600}
+.banner.err{background:var(--dangerbg);border-bottom:1px solid var(--line)}
+.banner.err .ic{color:var(--danger);font-size:16px}
+.kbd.cap{border-color:var(--accent);color:var(--accent);background:var(--sel);font-weight:600}
+.plmore{padding:6px 8px 0;font-size:12px}.plmore a{color:var(--accent);cursor:pointer}
+.win.offline .live-act,.win.offline #dpis button,.win.offline #plist button{opacity:.45;pointer-events:none}
+.win.short .prevcap{display:none}
+.win.short .ph{min-height:44px;margin-bottom:10px}
+.win.short .pagewrap{padding-top:12px;padding-bottom:8px}
+.win.short .step{padding:10px 14px}
+.win.short .prevbox{padding:8px}
+.win.short .prevcol{width:calc(128px*var(--ps) + 16px)}
+</style>
+</head>
+<body>
+
+<div class="tools">
+  <strong>ApexPanel maketi</strong>
+  <div class="grp" id="modeSw">
+    <button data-mode="ayar" class="on">Ayar penceresi</button>
+    <button data-mode="kur">Kurulum</button>
+    <button data-mode="kaldir">Kaldırma</button>
+  </div>
+  <div class="grp" id="themeSw">
+    <button data-theme="light" class="on">Açık</button>
+    <button data-theme="dark">Koyu</button>
+  </div>
+  <div class="grp" id="heightSw"><button data-h="640" class="on">640 px yükseklik</button><button data-h="540">540 px (en küçük)</button></div>
+  <div class="grp" id="widthSw">
+    <button data-w="960" class="on">960 px</button>
+    <button data-w="800">800 px (en küçük)</button>
+  </div>
+  <label><input type="checkbox" id="chkConflict"> Orijinal Ajazz programı çalışıyor</label>
+  <label><input type="checkbox" id="chkOff"> Bağlı değil durumu</label>
+  <label><input type="checkbox" id="chkErr"> Uzun hata bandı</label>
+</div>
+
+<div class="stage-wrap">
+<div class="win" id="win" data-mode="ayar">
+  <div class="titlebar">
+    <span class="logo"><b>A</b><i></i></span><span id="ttl">ApexPanel</span><span class="sp"></span>
+    <span class="wc ic">&#xE921;</span><span class="wc ic" id="maxbtn">&#xE922;</span><span class="wc ic">&#xE8BB;</span>
+  </div>
+
+  <!-- ================= AYAR PENCERESİ ================= -->
+  <div class="app settings-ui">
+    <aside class="side">
+      <div class="brand"><span class="logo mid"><b>A</b><i></i></span>ApexPanel</div>
+      <nav class="nav" id="nav">
+        <button data-p="genel" class="on"><span class="ic">&#xE80F;</span>Genel bakış</button>
+        <button data-p="fare"><span class="ic">&#xE962;</span>Fare</button>
+        <button data-p="tuslar"><span class="ic">&#xE765;</span>Tuşlar</button>
+        <button data-p="profiller"><span class="ic">&#xE77B;</span>Profiller</button>
+        <button data-p="ekran"><span class="ic">&#xE7F4;</span>Ekran</button>
+        <div class="gap"></div>
+        <button data-p="bildirim"><span class="ic">&#xE7ED;</span>Bildirimler</button>
+        <button data-p="uygulama"><span class="ic">&#xE713;</span>Uygulama</button>
+      </nav>
+      <div class="sp1"></div>
+      <div class="conn" id="conn"><span class="dot"></span><div><div class="t1" id="connT">Bağlı</div><div class="t2" id="connS">AJ159 APEX · Pil %80</div></div></div>
+      <div class="ver">Sürüm 0.2.5</div>
+    </aside>
+
+    <div class="main">
+      <div class="banners" id="banners">
+        <div class="banner err hidden" id="errban"><span class="ic">&#xE7BA;</span><span class="tx">Ayarlar fareye yazılamadı: cihaz yanıt vermedi (hata 0x0000001F). Değişiklikleriniz kaydedildi; fare yeniden bağlanınca ya da "Yeniden dene" ile uygulanır.</span><button class="btn">Yeniden dene</button><button class="btn flat" id="errClose">Kapat</button></div>
+        <div class="banner warn hidden" id="conflict">
+          <span class="ic">&#xE7BA;</span>
+          <span class="tx">Orijinal Ajazz programının arka plan süreci (iot_driver) açık kalmış; fare bu yüzden görünmüyor. Ayarlar bu süreç kapanana kadar yazılmaz.</span>
+          <button class="btn">Süreci kapat</button>
+        </div>
+      </div>
+
+      <div class="pagewrap" id="pagewrap">
+
+        <!-- ===== Genel bakış ===== -->
+        <section class="page on" id="p-genel">
+          <div class="ph"><div class="tt"><h1>Genel bakış</h1><p id="genelSub">AJ159 APEX bağlı ve hazır.</p></div></div>
+          <div class="grid2">
+            <div class="card pad">
+              <div class="ch">Pil <span class="sub">Kablosuz · 2.4G</span></div>
+              <div class="big">%80<small>şarj var</small></div>
+              <div class="bar ok" style="margin-top:12px"><div style="width:80%"></div></div>
+              <p class="hint" style="margin-top:10px">%20 ve %10'da uyarı verilir. <a style="color:var(--accent);cursor:pointer" data-go="bildirim">Değiştir</a></p>
+            </div>
+            <div class="card pad">
+              <div class="ch">Hassasiyet <span class="sub">Fare üzerindeki DPI tuşuyla da değişir</span></div>
+              <div class="big" id="curDpi">1600<small>DPI</small></div>
+              <div class="dpis" id="dpis">
+                <button><small>Düzey 1</small>400</button>
+                <button><small>Düzey 2</small>800</button>
+                <button class="on"><small>Düzey 3</small>1600</button>
+                <button><small>Düzey 4</small>3200</button>
+              </div>
+            </div>
+            <div class="card pad">
+              <div class="ch">Profil <span class="sub">Tıklayınca fareye hemen uygulanır</span></div>
+              <div class="plist" id="plist"></div>
+              <div class="plmore"><a id="plmore">Tüm profiller →</a></div>
+              <div class="row" style="margin-top:8px;padding-bottom:0;min-height:44px">
+                <div class="rl"><div class="t">Bu profile sabitle</div><div class="hint">Açıkken oyunlara bakılmaz.</div></div>
+                <div class="rc"><span class="tg"></span></div>
+              </div>
+            </div>
+            <div class="card pad">
+              <div class="ch">Bağlantı</div>
+              <div class="crow"><span class="cdot"></span><span class="l">Fare</span><span class="hint">Bağlı · 2.4G</span></div>
+              <div class="crow"><span class="cdot"></span><span class="l">Stand ekranı</span><a class="hint" style="color:var(--accent);cursor:pointer" data-go="ekran">Ekranı değiştir →</a></div>
+              <div class="crow"><span class="cdot"></span><span class="l">Arka plan</span><span class="hint">Çalışıyor</span></div>
+              <div class="crow"><span class="cdot" style="background:var(--muted)"></span><span class="l">Orijinal Ajazz programı</span><span class="hint">Kapalı (iyi)</span></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===== Fare ===== -->
+        <section class="page" id="p-fare">
+          <div class="ph"><div class="tt"><h1>Fare</h1><p>Hassasiyet ve tepki ayarları. Değişiklikler kendiliğinden uygulanır.</p></div>
+            <div class="act"><label>Düzenlenen profil</label><select class="sel psel"></select></div></div>
+          <div class="strip hidden" data-strip><span>Yalnız '<b class="sn">Ofis</b>' profiline kaydedilir.</span><button class="btn flat" style="height:24px;padding:0 8px;margin-left:auto">Etkinleştir</button></div>
+          <div class="stack">
+            <div class="card">
+              <div class="ch">Hassasiyet (DPI) <span class="sub">En fazla 8 düzey · işaretli olan şu an kullanılır</span></div>
+              <div id="stages" style="border-top:1px solid var(--line);padding-top:8px"></div>
+              <div class="addrow" id="addStage"><span class="ic">&#xE710;</span>&nbsp; Düzey ekle</div>
+            </div>
+            <div class="card">
+              <div class="ch">Tepki</div>
+              <div class="row">
+                <div class="rl"><div class="t">Güncelleme hızı (Hz)</div><div class="hint">Farenin konumu saniyede kaç kez bildirilir. Yüksek = daha akıcı, pil daha çabuk biter.</div></div>
+                <div class="rc"><div class="seg sm"><button>125</button><button>250</button><button>500</button><button class="on">1k</button><button>2k</button><button>4k</button><button>8k</button></div></div>
+              </div>
+              <div class="row">
+                <div class="rl"><div class="t">Tıklama gecikmesi</div><div class="hint">Çift tıklama sorunu olursa artırın. Düşük = daha hızlı tepki.</div></div>
+                <div class="rc ctl240"><div class="sl" data-min="2" data-max="10" data-step="1" data-val="4" data-out="debOut"></div><span id="debOut" style="width:40px;text-align:right">4 ms</span></div>
+              </div>
+              <div class="row">
+                <div class="rl"><div class="t">Kaldırma yüksekliği</div><div class="hint">Fare havaya kalkınca imlecin kaç mm'de durduğu. Düşük önerilir.</div></div>
+                <div class="rc"><div class="seg"><button>Düşük</button><button class="on">Orta</button><button>Yüksek</button></div></div>
+              </div>
+              <div class="row">
+                <div class="rl"><div class="t">Düz çizgi desteği</div><div class="hint">Hafif eğri hareketleri düzeltir. Oyunlarda kapalı tutun.</div></div>
+                <div class="rc"><span class="tg"></span></div>
+              </div>
+              <div class="row">
+                <div class="rl"><div class="t">Boşta uyku süresi (2.4G)</div><div class="hint" id="sleepH">Fare kendi değerini kullanır.</div></div>
+                <div class="rc"><input class="num hidden" id="sleepN" value="300"><span class="hint hidden" id="sleepU">sn · 0 = hiç uyuma</span><span class="tg" data-reveal="sleepN,sleepU" data-hint="sleepH"></span></div>
+              </div>
+            </div>
+            <div style="display:flex"><button class="btn flat live-act" style="margin-left:-14px"><span class="ic">&#xE72C;</span>Ayarları fareden yeniden oku</button></div>
+          </div>
+        </section>
+
+        <!-- ===== Tuşlar ===== -->
+        <section class="page" id="p-tuslar">
+          <div class="ph"><div class="tt"><h1>Tuşlar</h1><p>Farenin 6 tuşuna ne yapacağını söyleyin.</p></div>
+            <div class="act"><label>Düzenlenen profil</label><select class="sel psel"></select></div></div>
+          <div class="strip hidden" data-strip><span>Yalnız '<b class="sn">Ofis</b>' profiline kaydedilir.</span><button class="btn flat" style="height:24px;padding:0 8px;margin-left:auto">Etkinleştir</button></div>
+          <div class="stack">
+            <div class="card"><div class="row first" style="border-top:0">
+              <div class="rl"><div class="t">Bu profilde tuşları değiştir</div><div class="hint">Kapalıyken farenin kendi tuş ayarlarına dokunulmaz.</div></div>
+              <div class="rc"><span class="tg on" data-reveal="keysCard"></span></div></div></div>
+            <div class="card" id="keysCard">
+              <div class="ch">Tuş atamaları <span class="sub"><span class="ic" style="font-size:12px">&#xE72E;</span> En az bir tuş Sol tık olarak kalmalı</span></div>
+              <div class="kh"><span>Tuş</span><span>İşlev</span><span>Seçenek</span></div>
+              <div class="kr"><div class="kn">Sol tuş</div><select class="sel"><option>Fare tuşu</option></select><select class="sel"><option>Sol tık</option></select></div>
+              <div class="kr"><div class="kn">Sağ tuş</div><select class="sel"><option>Fare tuşu</option></select><select class="sel"><option>Sağ tık</option></select></div>
+              <div class="kr"><div class="kn">Orta tuş<small>tekerlek tıkı</small></div><select class="sel"><option>Fare tuşu</option></select><select class="sel"><option>Orta tık</option></select></div>
+              <div class="kr"><div class="kn">İleri yan tuş</div><select class="sel"><option>Klavye</option></select>
+                <div class="combo2"><select class="sel" style="width:76px;min-width:0"><option>Ctrl</option></select><span>+</span><button class="kbd" id="kbdBtn" title="Tıklayıp yeni tuşa basın">C</button></div></div>
+              <div class="kr"><div class="kn">Geri yan tuş</div><select class="sel"><option>Medya ve Windows</option></select><select class="sel"><option>Ses azalt</option></select></div>
+              <div class="kr"><div class="kn">DPI tuşu</div><select class="sel"><option>DPI</option></select><select class="sel"><option>DPI döngüsü</option></select></div>
+            </div>
+            <div style="display:flex"><button class="btn flat live-act" style="margin-left:-14px"><span class="ic">&#xE72C;</span>Tuşları fareden yeniden oku</button></div>
+          </div>
+        </section>
+
+        <!-- ===== Profiller ===== -->
+        <section class="page" id="p-profiller">
+          <div class="ph"><div class="tt"><h1>Profiller</h1><p>Her oyun için ayrı fare ayarı kullanın; oyun açılınca kendiliğinden geçilir.</p></div>
+            <div class="act"><button class="btn pri"><span class="ic">&#xE710;</span>Yeni profil</button></div></div>
+          <div class="pchips" id="pchips"></div>
+          <div class="stack">
+            <div class="card pad">
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
+                <div style="flex:1"><div style="font:600 17px/24px 'Segoe UI Variable Display','Segoe UI',sans-serif" id="pname">CS2</div><div class="hint" id="pstate">Şu an farede kullanılıyor</div></div>
+                <span class="pill ok" id="pActive">● Farede etkin</span><button class="btn live-act hidden" id="pApply">Fareye uygula</button>
+              </div>
+              <div style="display:flex;gap:8px;margin-bottom:12px"><button class="btn">Adını değiştir</button><button class="btn">Kopyala</button><button class="btn dng">Sil</button></div>
+              <p class="hint">DPI için <a style="color:var(--accent);cursor:pointer" data-go="fare">Fare</a>, tuşlar için <a style="color:var(--accent);cursor:pointer" data-go="tuslar">Tuşlar</a> sayfasını kullanın.</p>
+            </div>
+            <div class="card">
+              <div class="ch">Ne zaman kullanılsın?</div>
+              <div style="border-top:1px solid var(--line);padding:10px 0 4px" class="hint">Bu programlardan biri açılınca bu profile geçilir:</div>
+              <div class="game"><span class="ic">&#xE7B8;</span><span class="nm">cs2.exe</span><button class="ibtn ic">&#xE711;</button></div>
+              <div class="game"><span class="ic">&#xE7B8;</span><span class="nm">valorant-win64-shipping.exe</span><button class="ibtn ic">&#xE711;</button></div>
+              <div style="padding:8px 0 12px"><button class="btn"><span class="ic">&#xE710;</span>Program ekle…</button></div>
+              <div class="row">
+                <div class="rl"><div class="t">Hiçbir bağlı program açık değilken varsayılan olsun</div><div class="hint" id="defTx">Şu an varsayılan profil: Genel</div></div>
+                <div class="rc"><span class="tg"></span></div>
+              </div>
+              <div class="row">
+                <div class="rl"><div class="t">Her zaman bu profili kullan</div><div class="hint">Açıkken oyunlara bakılmaz, hemen uygulanır.</div></div>
+                <div class="rc"><span class="tg"></span></div>
+              </div>
+            </div>
+            <div class="card acc">
+              <div class="acc-h"><span>Gelişmiş</span><span class="hint">Profil geçiş gecikmesi</span><span class="ic"></span></div>
+              <div class="acc-b"><div class="row"><div class="rl"><div class="t">Oyun açılıp kapanınca geçiş gecikmesi</div><div class="hint">Oyun penceresi kısa süre kapanıp açılırsa gereksiz geçiş olmasın.</div></div><div class="rc"><input class="num" value="1000"><span class="hint">ms</span></div></div></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===== Ekran ===== -->
+        <section class="page" id="p-ekran" style="max-width:none">
+          <div class="ph"><div class="tt"><h1>Ekran</h1><p>Şarj standının 128×128 ekranına resim ya da GIF gönderin.</p></div>
+            <div class="act"><span class="pill ok" id="standPill">● Stand bağlı</span><button class="btn" id="advBtn"><span class="ic">&#xE713;</span>Gelişmiş…</button></div></div>
+          <div class="scr">
+            <div class="prevcol">
+              <div class="prevbox"><div class="vp"><div class="canvas" id="canvas">
+                <div class="empty"><span class="ic" style="font-size:22px">&#xE91B;</span>Henüz resim seçilmedi</div>
+                <div class="art"><div class="a1"></div><div class="a2"></div><div class="a3"></div><div class="a4"></div></div>
+                <div class="ow ow-bat" data-w="0">%80</div>
+                <div class="ow ow-barw" data-w="1"><i></i></div>
+                <div class="ow ow-dpi" data-w="2">1600</div>
+                <div class="ow ow-prof" data-w="3">CS2</div>
+                <div class="ow ow-date" data-w="4">20 Ara</div>
+                <div class="ow ow-txt" data-w="5">APEX</div>
+              </div></div></div>
+              <p class="hint prevcap" id="prevCap">Standda böyle görünecek.</p>
+              <div class="fitrow hidden" id="fitrow"><div class="seg sm"><button class="on" title="Resim ekranı doldurur, taşan kısım kırpılır">Doldur</button><button title="Resmin tamamı görünür, kenarlarda boşluk kalabilir">Tamamı</button></div></div>
+            </div>
+
+            <div class="steps"><div class="stepscroll">
+              <!-- Adım 1 -->
+              <div class="step cur" id="st1"><div class="sb">
+                <div class="sh"><div class="no"><span>1</span></div>Resim ya da GIF seç</div>
+                <div class="drop" id="drop" role="button" tabindex="0"><span class="ic" style="font-size:20px;color:var(--accent)">&#xE8B9;</span><div><b>Bilgisayardan resim/GIF seç</b><div class="hint">ya da dosyayı bu pencereye sürükleyip bırakın · PNG, JPG, BMP, GIF</div></div></div>
+                <div class="filebox" id="filebox"><span class="ic">&#xE8B9;</span><div class="fn"><div>manzara.png</div><small>1920×1080 · ortadan kırpıldı</small></div><button class="btn" id="changeFile">Değiştir</button></div>
+                <div class="hint hidden" id="st1h" style="margin-top:6px">GIF de seçebilirsiniz; gönderimi yaklaşık 2 dakika sürer.</div>
+              </div></div>
+
+              <!-- Adım 2 -->
+              <div class="step lockd" id="st2"><div class="sb">
+                <div class="sh"><div class="no"><span>2</span></div>Üstüne bilgi ekle <span class="optl">İsteğe bağlı</span></div>
+                <div class="hint">Çipe tıklayınca eklenir; eklenmiş çipe tıklayınca düzenlenir (✕ ile kaldırılır).</div>
+                <div class="chips" style="margin-top:8px" id="wchips">
+                  <button class="chip" data-w="0">Pil %<i class="x ic">&#xE711;</i></button><button class="chip" data-w="1">Pil çubuğu<i class="x ic">&#xE711;</i></button><button class="chip" data-w="2">DPI<i class="x ic">&#xE711;</i></button>
+                  <button class="chip" data-w="3">Profil<i class="x ic">&#xE711;</i></button><button class="chip" data-w="4">Tarih<i class="x ic">&#xE711;</i></button><button class="chip" data-w="5">Yazı<i class="x ic">&#xE711;</i></button>
+                </div>
+                <div class="wsel" id="wsel">
+                  <div class="wr"><span class="hint">Seçili öğe</span><b id="wselN">DPI</b><span class="hint">Boyut</span><input class="num" style="width:64px" value="16">
+                    <div class="sw"><i style="background:#fff"></i><i style="background:#000"></i><i style="background:#e63232"></i><i style="background:#fa8c00"></i><i style="background:#fadc00"></i><i style="background:#28c850"></i><i style="background:#3268fa"></i></div></div>
+                  <div class="wr"><span class="hint">Konum</span><div class="segx" id="alignSeg"><button data-a="tl" title="Sol üst">&#x2196;</button><button data-a="tr" title="Sağ üst">&#x2197;</button><button data-a="bl" title="Sol alt">&#x2199;</button><button data-a="br" title="Sağ alt">&#x2198;</button><button data-a="c" title="Ortala">&#x271B;</button></div><span class="hint">Önizlemede sürükleyin ya da ok tuşlarıyla 1 px oynatın.</span><button class="btn flat" id="wdel" style="margin-left:auto">Kaldır</button></div>
+                  <div class="wr hidden" id="wtxtrow"><input class="txt" id="wtxt" value="APEX" placeholder="Yazılacak metin"></div>
+                </div>
+              </div></div>
+            </div></div>
+          </div>
+
+          <!-- Adım 3: altta sabit gönder çubuğu (yuva seçici + düğme) -->
+          <div class="sendbar" id="st3">
+            <div class="sline" id="sline"><span class="ic" id="slIc">&#xE7BA;</span><span id="slTx"></span></div>
+            <div class="sprog" id="prog"><div class="bar"><div id="progF" style="width:0%"></div></div><span class="hint" id="progT">Yükleniyor… %0</span></div>
+            <div class="srow">
+              <div class="no"><span>3</span></div><b>Yuva</b>
+              <div class="slots" id="slots">
+                <div class="slot"><div class="th fill">&nbsp;</div><small>1</small></div>
+                <div class="slot on"><div class="th fill2">&nbsp;</div><small>2</small></div>
+                <div class="slot"><div class="th">boş</div><small>3</small></div>
+                <div class="slot"><div class="th">boş</div><small>4</small></div>
+                <div class="slot"><div class="th">boş</div><small>5</small></div>
+              </div>
+              <span class="sp1"></span>
+              <button class="btn pri lg live-act" id="sendBtn">Standa gönder</button>
+            </div>
+          </div>
+        </section>
+
+<!-- ===== Bildirimler ===== -->
+        <section class="page" id="p-bildirim">
+          <div class="ph"><div class="tt"><h1>Bildirimler</h1><p>Pil uyarıları ve DPI değişince ekranda çıkan gösterge.</p></div></div>
+          <div class="stack">
+            <div class="card">
+              <div class="ch">Pil uyarısı</div>
+              <div class="row"><div class="rl"><div class="t">Pil azalınca bildir</div><div class="hint">Şarj aşağıdaki seviyelere düşünce Windows bildirimi gelir.</div></div><div class="rc"><span class="tg on" data-reveal="thr"></span></div></div>
+              <div id="thr">
+                <div class="row" style="flex-direction:column;align-items:stretch;gap:10px"><div class="rl"><div class="t">Uyarı seviyeleri</div><div class="hint">Şarj bu seviyelere düşünce uyarılır. En fazla 4 seviye.</div></div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="pill" style="height:28px;border-radius:6px">%20 <button class="ic" style="font-size:10px">&#xE711;</button></span><span class="pill" style="height:28px;border-radius:6px">%10 <button class="ic" style="font-size:10px">&#xE711;</button></span>
+                    <span style="margin-left:auto;display:flex;align-items:center;gap:8px"><input class="num" value="5" style="width:64px"><span class="hint">%</span><button class="btn">Ekle</button></span></div></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="ch">DPI göstergesi</div>
+              <div class="row"><div class="rl"><div class="t">DPI değişince ekranda göster</div><div class="hint">Hassasiyet düzeyi değişince ekranda kısa süre DPI değeri görünür.</div></div><div class="rc"><span class="tg on" data-reveal="osdOpts"></span></div></div>
+              <div id="osdOpts">
+                <div class="row"><div class="rl"><div class="t">Ne kadar kalsın?</div></div><div class="rc"><input class="num" value="1500"><span class="hint">ms</span></div></div>
+                <div class="row"><div class="rl"><div class="t">Nerede görünsün?</div></div><div class="rc"><div class="seg"><button class="on">Alt orta</button><button>Üst orta</button><button>Orta</button></div></div></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===== Uygulama ===== -->
+        <section class="page" id="p-uygulama">
+          <div class="ph"><div class="tt"><h1>Uygulama</h1><p>Başlatma, yedek ve program bilgileri.</p></div></div>
+          <div class="stack">
+            <div class="card">
+              <div class="ch">Başlatma</div>
+              <div class="row"><div class="rl"><div class="t">Windows açılınca başlat</div><div class="hint">Arka plan hizmeti kendiliğinden çalışır; pil uyarısı ve profil geçişi için gereklidir.</div></div><div class="rc"><span class="tg on"></span></div></div>
+              <div class="row"><div class="rl"><div class="t">Arka plan parçası</div><div class="hint">Ayarları fareye uygular; pil ve DPI göstergesi de onunla çalışır.</div></div><div class="rc"><span class="pill ok">● Çalışıyor</span><button class="btn dis">Başlat</button></div></div>
+            </div>
+            <div class="card">
+              <div class="ch">Yedek</div>
+              <div class="row"><div class="rl"><div class="t">Son yedek: 14 Ara 2026, 21:07</div><div class="hint">Farenin özgün ayarları ve tuşları ilk okumada yedeklenir.</div></div><div class="rc"><button class="btn" id="restoreBtn">Yedekten geri yükle…</button></div></div>
+            </div>
+            <div class="card">
+              <div class="ch">Hakkında</div>
+              <div class="row"><div class="rl"><div class="t">ApexPanel 0.2.5</div><div class="hint">AJ159 APEX için hafif, resmî olmayan ayar programı. Ajazz ile bağlantılı değildir.</div></div><div class="rc"></div></div>
+              <div class="row"><div class="rl"><div class="t">ApexPanel'i kaldır</div><div class="hint">Ayarlarınız ve yedek silinmez.</div></div><div class="rc"><button class="btn dng" id="uninstBtn">Kaldır…</button></div></div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="statusbar"><span class="d" id="stD"></span><span id="stT">Değişiklikler kendiliğinden uygulanır</span></div>
+    </div>
+
+    <!-- modal'lar -->
+    <div class="overlay" id="ovAdv"><div class="dlg" style="width:560px;padding:20px 24px 16px"><h3>Gelişmiş ekran ayarları</h3><p class="hint" style="margin-bottom:8px">Çoğu kullanıcının buna ihtiyacı olmaz.</p>
+      <div class="row"><div class="rl"><div class="t">Standın saatini bilgisayarla eşitle</div><div class="hint">Stand kendi saat ekranını bu saatle gösterir.</div></div><div class="rc"><button class="btn">Şimdi eşitle</button><span class="tg on"></span></div></div>
+                  <div class="row"><div class="rl"><div class="t">Resmi kendiliğinden güncelle</div><div class="hint">Pil/DPI gibi öğeler değiştikçe resim yeniden gönderilir. En sık 30 dakikada bir; belleği yıpratır, gerekmedikçe açmayın.</div></div><div class="rc"><span class="tg"></span></div></div>
+                  <div class="row"><div class="rl"><div class="t">Standdaki her şeyi sil</div><div class="hint">Tüm resim ve GIF'leri siler; yaklaşık 55 sn sürer, geri alınamaz.</div></div><div class="rc"><button class="btn dng" id="eraseBtn">Sil…</button></div></div>
+      <div class="bt" style="margin-top:12px"><button class="btn pri" data-close="ovAdv">Tamam</button></div></div></div>
+    <div class="overlay" id="ovErase"><div class="dlg"><h3>Standdaki her şey silinsin mi?</h3><p>Standdaki TÜM resimler ve GIF'ler silinecek. İşlem yaklaşık 55 saniye sürer ve geri alınamaz.</p>
+      <div class="bt"><button class="btn" data-close="ovErase">Vazgeç</button><button class="btn pri dng sol" data-close="ovErase">Evet, hepsini sil</button></div></div></div>
+    <div class="overlay" id="ovRestore"><div class="dlg"><h3>Yedekten geri yüklensin mi?</h3><p>Farenin ayarları ve tuşları yedekteki hâline döner. Bu işlem bir dakika kadar sürebilir.</p>
+      <div class="bt"><button class="btn" data-close="ovRestore">Vazgeç</button><button class="btn pri" data-close="ovRestore">Geri yükle</button></div></div></div>
+  </div>
+
+  <!-- ================= KURULUM / KALDIRMA SİHİRBAZI ================= -->
+  <div class="app inst-ui">
+    <aside class="iside">
+      <span class="logo big"><b>A</b><i></i></span>
+      <div class="nm">ApexPanel</div><div class="vv">Sürüm 0.2.5</div>
+      <div class="isteps" id="isteps"></div>
+    </aside>
+    <div class="imain">
+      <div class="ibody" id="ibody">
+
+        <!-- KUR 0 -->
+        <div class="scr-i" data-s="k0">
+          <h2>ApexPanel'e hoş geldiniz</h2>
+          <p>Ajazz AJ159 APEX fare ve ekranlı şarj standı için hafif, resmî olmayan bir ayar programı. Orijinal Ajazz programının yerini alır ve arka planda yaklaşık 1,5 MB bellek kullanır.</p>
+          <div class="feat">
+            <div><span class="ic">&#xE962;</span>Hassasiyet (DPI), tuşlar ve profiller</div>
+            <div><span class="ic">&#xE77B;</span>Oyun açılınca profilin kendiliğinden değişmesi</div>
+            <div><span class="ic">&#xE7F4;</span>Stand ekranına resim ve GIF gönderme</div>
+            <div><span class="ic">&#xE7ED;</span>Pil uyarısı ve DPI göstergesi</div>
+          </div>
+          <div class="note hidden" id="iConf"><span class="ic">&#xE7BA;</span><span style="flex:1">Orijinal Ajazz programı (iot_driver) şu an çalışıyor. Kurulumdan önce kapatmanız önerilir.</span><button class="btn" id="iConfBtn">Programı kapat</button></div>
+          <div class="note"><span class="ic">&#xE7BA;</span><span>Orijinal Ajazz programı açıkken ApexPanel fareye yazmaz; ikisini aynı anda kullanmayın.</span></div>
+        </div>
+        <!-- KUR 1 -->
+        <div class="scr-i" data-s="k1">
+          <h2>Kurulum seçenekleri</h2>
+          <p class="m" style="margin-bottom:10px">Yönetici izni gerekmez; yalnızca bu Windows kullanıcısı için kurulur.</p>
+          <div class="hint" style="margin-bottom:4px">Kurulum klasörü</div>
+          <div class="pathbox"><span class="ic">&#xE8B7;</span>C:\Users\Furkan\AppData\Local\Programs\ApexPanel</div>
+          <div class="opt" style="margin-top:12px"><div class="rl"><div>Windows açılınca başlat</div><span class="hint">Pil uyarısı ve profil geçişi için önerilir.</span></div><span class="tg on"></span></div>
+          <div class="opt"><div class="rl"><div>Başlat menüsüne kısayol ekle</div></div><span class="tg on"></span></div>
+          <div class="opt"><div class="rl"><div>Masaüstüne kısayol ekle</div></div><span class="tg"></span></div>
+          <p class="hint" style="margin-top:8px">Gereken alan: yaklaşık 10 MB. Çalışan bir ApexPanel varsa kurulum onu kapatır.</p>
+        </div>
+        <!-- KUR 2 -->
+        <div class="scr-i" data-s="k2">
+          <h2>Kuruluyor…</h2>
+          <p class="m">Lütfen bekleyin, birkaç saniye sürer.</p>
+          <div class="iprog"><div class="bar"><div id="ipF" style="width:0%"></div></div><div class="hint" style="margin-top:8px;display:flex"><span id="ipC">Çalışan ApexPanel kapatılıyor…</span><span style="margin-left:auto" id="ipT">%0</span></div></div>
+        </div>
+        <!-- KUR 3 -->
+        <div class="scr-i" data-s="k3">
+          <div class="okmark">&#xE73E;</div>
+          <h2>Kurulum tamamlandı</h2>
+          <p>ApexPanel saatin yanındaki tepsi simgesinde çalışıyor. Ayarları açmak için simgeye tıklayın.</p>
+          <p class="hint" style="margin-top:8px">Simge görünmüyorsa görev çubuğundaki ^ okunun altına bakın.</p>
+          <div class="opt" style="margin-top:16px"><div class="rl"><div>ApexPanel ayarlarını şimdi aç</div></div><span class="tg on"></span></div>
+        </div>
+        <!-- KUR hata -->
+        <div class="scr-i" data-s="k4">
+          <div class="okmark err">&#xE711;</div>
+          <h2>Kurulum tamamlanamadı</h2>
+          <p>Program kopyalanamadı: dosya başka bir program tarafından kullanılıyor (hata 32).</p>
+          <p class="hint" style="margin-top:8px">ApexPanel'i tepsiden kapatıp yeniden deneyin. Hiçbir ayarınız değişmedi.</p>
+        </div>
+
+        <!-- KALDIR 0 -->
+        <div class="scr-i" data-s="u0">
+          <h2>ApexPanel kaldırılsın mı?</h2>
+          <p>Program, kısayollar ve Windows açılışında başlatma kaydı silinir. Çalışan ApexPanel varsa kapatılır.</p>
+          <p class="hint hidden" id="uFromApp" style="margin-top:6px">Ayar penceresinden başlattığınız için kaldırma sırasında ayar penceresi kapanır.</p>
+          <div class="note okk" id="uInfo" style="margin-top:12px"><span class="ic" id="uInfoIc">&#xE73E;</span><span id="uInfoTx">Ayarlarınız ve fare yedeği silinmez; yeniden kurarsanız olduğu gibi geri gelir.</span></div>
+          <div class="opt" style="margin-top:8px"><div class="rl"><div>Ayarlarımı ve yedeği de sil</div><span class="hint">%APPDATA%\ApexPanel klasörü kaldırılır. Geri alınamaz.</span></div><span class="tg" id="wipeTg"></span></div>
+        </div>
+        <!-- KALDIR 1 -->
+        <div class="scr-i" data-s="u1">
+          <h2>Kaldırılıyor…</h2>
+          <div class="iprog"><div class="bar"><div id="upF" style="width:0%"></div></div><div class="hint" style="margin-top:8px;display:flex"><span id="upC">Çalışan ApexPanel kapatılıyor…</span><span style="margin-left:auto" id="upT">%0</span></div></div>
+        </div>
+        <!-- KALDIR 2 -->
+        <div class="scr-i" data-s="u2">
+          <div class="okmark">&#xE73E;</div>
+          <h2>ApexPanel kaldırıldı</h2>
+          <p id="uDone">Ayar klasörünüz silinmedi: %APPDATA%\ApexPanel</p>
+          <p class="hint" style="margin-top:8px">Fare, orijinal Ajazz programıyla yine kullanılabilir.</p>
+        </div>
+      </div>
+<div class="ibar" id="ibar">
+        <button class="btn flat" id="bCancel" style="margin-left:-14px">İptal</button><span class="sp"></span>
+        <button class="btn" id="bBack">Geri</button><button class="btn pri" id="bNext">İleri</button>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+
+<script>
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const win=$('#win');
+let mode='ayar', fromApp=false;
+
+/* ---- üst araç çubuğu ---- */
+$$('#modeSw button').forEach(b=>b.onclick=()=>{fromApp=false;setMode(b.dataset.mode);});
+$$('#themeSw button').forEach(b=>b.onclick=()=>{document.documentElement.dataset.theme=b.dataset.theme;$$('#themeSw button').forEach(x=>x.classList.toggle('on',x===b));});
+if(matchMedia('(prefers-color-scheme: dark)').matches){$('#themeSw [data-theme=dark]').click();}
+$$('#widthSw button').forEach(b=>b.onclick=()=>{win.classList.toggle('narrow',b.dataset.w==='800');$$('#widthSw button').forEach(x=>x.classList.toggle('on',x===b));fitPreview();});
+$$('#heightSw button').forEach(b=>b.onclick=()=>{win.classList.toggle('short',b.dataset.h==='540');$$('#heightSw button').forEach(x=>x.classList.toggle('on',x===b));fitPreview();});
+function updConf(){const on=$('#chkConflict').checked;$('#conflict').classList.toggle('hidden',!on);$('#iConf').classList.toggle('hidden',!(on&&!confClosed));}
+let confClosed=false;
+$('#chkConflict').onchange=()=>{confClosed=false;updConf();};
+$('#iConfBtn').onclick=()=>{confClosed=true;$('#iConf').classList.add('hidden');};
+$('#chkErr').onchange=e=>{$('#errban').classList.toggle('hidden',!e.target.checked);
+  if(e.target.checked){$('#stT').textContent='⚠ Uygulanamadı — ayrıntı üstte';$('#stD').style.background='var(--danger)';}else{applied();}};
+$('#errClose').onclick=()=>{$('#chkErr').checked=false;$('#errban').classList.add('hidden');applied();};
+$('#chkOff').onchange=e=>{const off=e.target.checked;win.classList.toggle('offline',off);$('#conn').classList.toggle('off',off);$('#connT').textContent=off?'Bağlı değil':'Bağlı';$('#connS').textContent=off?'Fareyi ya da alıcıyı takın':'AJ159 APEX · Pil %80';$('#genelSub').textContent=off?'Fare bulunamadı. Alıcının takılı olduğundan emin olun; ayarları yine de değiştirebilirsiniz.':'AJ159 APEX bağlı ve hazır.';$('#standPill').className='pill '+(off?'mut':'ok');$('#standPill').textContent=off?'● Stand bağlı değil':'● Stand bağlı';
+  $('#stT').textContent=off?'Bağlı değil · değişiklikler kaydedilir, fare bağlanınca uygulanır':'Değişiklikler kendiliğinden uygulanır';updSend();};
+
+function setMode(m){
+  mode=m;win.dataset.mode=m;
+  win.classList.toggle('inst',m!=='ayar');
+  $$('#modeSw button').forEach(x=>x.classList.toggle('on',x.dataset.mode===m));
+  $('#ttl').textContent=m==='ayar'?'ApexPanel':m==='kur'?'ApexPanel Kurulumu':'ApexPanel Kaldırma';
+  $('#maxbtn').style.visibility=m==='ayar'?'visible':'hidden';
+  if(m==='kur')goI('k0'); if(m==='kaldir')goI('u0');
+}
+
+/* ---- gezinme ---- */
+function go(p){$('#pagewrap').classList.toggle('fill',p==='ekran');$$('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.p===p));$$('.page').forEach(s=>s.classList.toggle('on',s.id==='p-'+p));$('#pagewrap').scrollTop=0;fitPreview();}
+$$('#nav button').forEach(b=>b.onclick=()=>go(b.dataset.p));
+$$('[data-go]').forEach(a=>a.onclick=()=>go(a.dataset.go));
+
+/* ---- ortak denetimler ---- */
+document.addEventListener('click',e=>{
+  const tg=e.target.closest('.tg'); if(tg&&tg.closest('.settings-ui,.inst-ui')){tg.classList.toggle('on');
+    (tg.dataset.reveal||'').split(',').filter(Boolean).forEach(id=>$('#'+id).classList.toggle('hidden',!tg.classList.contains('on')));
+    if(tg.dataset.hint)$('#'+tg.dataset.hint).textContent=tg.classList.contains('on')?'Fare bu süre sonra uyur.':'Fare kendi değerini kullanır.';
+    if(tg.id==='wipeTg')updWipe();
+    if(tg.closest('.settings-ui'))applied();}
+  const sg=e.target.closest('.seg button'); if(sg){$$('button',sg.parentElement).forEach(x=>x.classList.toggle('on',x===sg));
+    if(sg.closest('#fitrow'))return; applied();}
+  const ah=e.target.closest('.acc-h'); if(ah)ah.parentElement.classList.toggle('open');
+  const cl=e.target.closest('[data-close]'); if(cl)$('#'+cl.dataset.close).classList.remove('on');
+});
+$$('#p-fare .num,#p-bildirim .num').forEach(n=>n.addEventListener('change',applied));
+let tmr;function applied(){
+  if($('#chkErr').checked)return;
+  const t=$('#stT'),d=$('#stD');t.textContent='Uygulanıyor…';d.style.background='var(--accent)';
+  clearTimeout(tmr);tmr=setTimeout(()=>{
+    if(win.classList.contains('offline')){t.textContent='Kaydedildi · fare bağlanınca uygulanır';d.style.background='var(--muted)';return;}
+    t.textContent='✓ Uygulandı · '+new Date().toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'});d.style.background='var(--ok)';},700);
+}
+/* kaydırıcılar (isteğe bağlı parçalı ölçek: ilk yarı 50–3200, ikinci yarı 3200–42000) */
+const PW={toVal:p=>p<.5?50+p*2*3150:3200+(p-.5)*2*38800,toPos:v=>v<=3200?(v-50)/3150/2:.5+(v-3200)/38800/2};
+function mkSlider(el,onchange){
+  const pw=el.dataset.pw==='1';const min=+el.dataset.min,max=+el.dataset.max,step=+el.dataset.step;let v=+el.dataset.val;
+  el.innerHTML='<div class="f"></div><div class="k"></div>';
+  const pos=x=>pw?PW.toPos(x):(x-min)/(max-min);
+  const draw=()=>{const p=pos(v)*100;el.firstChild.style.width=p+'%';el.lastChild.style.left=p+'%';};
+  const set=x=>{x=Math.round(Math.min(max,Math.max(min,x))/step)*step;if(x!==v){v=x;draw();onchange&&onchange(v);}};
+  const at=ev=>{const r=el.getBoundingClientRect();const p=Math.min(1,Math.max(0,(ev.clientX-r.left)/r.width));set(pw?PW.toVal(p):min+p*(max-min));};
+  el.addEventListener('pointerdown',ev=>{el.setPointerCapture(ev.pointerId);at(ev);el.onpointermove=at;});
+  el.addEventListener('pointerup',()=>{el.onpointermove=null;applied();});
+  draw();el.set=x=>{v=x;draw();};return el;
+}
+mkSlider($('.sl[data-out=debOut]'),v=>$('#debOut').textContent=v+' ms');
+
+/* ---- Profil durumu (Genel bakış, Fare/Tuşlar şeridi, Profiller) ---- */
+const profiles=['Genel','CS2','Valorant','Ofis','Video','Apex Legends','Minecraft'];
+let activeP='CS2', editP='CS2', defaultP='Genel';
+function renderProf(){
+  // Genel bakış: en çok 5 profil + "Tüm profiller"
+  const pl=$('#plist');pl.innerHTML=profiles.slice(0,5).map(n=>`<button data-n="${n}" class="${n===activeP?'on':''}"><span class="rd ${n===activeP?'on':''}"></span>${n}${n===activeP?'<span class="pill ok">● Şu an farede</span>':n===defaultP?'<span class="pill mut">Varsayılan</span>':''}</button>`).join('');
+  $$('#plist button').forEach(b=>b.onclick=()=>{activeP=b.dataset.n;renderProf();applied();});
+  $('#plmore').textContent='Tüm profiller ('+profiles.length+') →';
+  // Profiller sayfası
+  const pc=$('#pchips');pc.innerHTML=profiles.map(n=>`<button class="pchip ${n===editP?'on':''}" data-n="${n}">${n===activeP?'<span class="live"></span>':''}<span>${n}</span></button>`).join('');
+  $$('#pchips .pchip').forEach(c=>c.onclick=()=>{editP=c.dataset.n;renderProf();});
+  $('#pname').textContent=editP;
+  const isAct=editP===activeP;
+  $('#pstate').textContent=isAct?'Şu an farede kullanılıyor':'Şu an farede değil';
+  $('#pApply').classList.toggle('hidden',isAct);$('#pActive').classList.toggle('hidden',!isAct);
+  // seçiciler + şerit
+  $$('.psel').forEach(s=>{if(!s.options.length)s.innerHTML=profiles.map(n=>`<option>${n}</option>`).join('');s.value=editP;});
+  $$('[data-strip]').forEach(st=>{st.classList.toggle('hidden',isAct);$('.sn',st).textContent=editP;});
+  const ov=$('#defTx');if(ov)ov.textContent='Şu an varsayılan profil: '+defaultP;
+}
+$$('.psel').forEach(s=>s.onchange=()=>{editP=s.value;renderProf();});
+$$('[data-strip] button').forEach(b=>b.onclick=()=>{activeP=editP;renderProf();applied();});
+$('#pApply').onclick=()=>{activeP=editP;renderProf();applied();};
+$('#plmore').onclick=()=>go('profiller');
+renderProf();
+
+/* ---- Fare: DPI düzeyleri ---- */
+let stages=[400,800,1600,3200,6400],active=2;
+function drawStages(){
+  const host=$('#stages');host.innerHTML='';
+  stages.forEach((v,i)=>{
+    const r=document.createElement('div');r.className='stage'+(i===active?' active':'');
+    r.innerHTML=`<span class="rd ${i===active?'on':''}" title="Bunu kullan"></span><span class="nm">Düzey ${i+1}</span><div class="sl" data-pw="1" data-min="50" data-max="42000" data-step="50" data-val="${v}"></div><input class="num" value="${v}"><button class="ibtn ic" title="Sil">&#xE74D;</button>`;
+    host.appendChild(r);
+    const sl=$('.sl',r),nu=$('.num',r);
+    mkSlider(sl,x=>{stages[i]=x;nu.value=x;syncOv();});
+    nu.onchange=()=>{let x=Math.round(Math.max(50,Math.min(42000,+nu.value||50))/50)*50;stages[i]=x;nu.value=x;sl.set(x);syncOv();applied();};
+    $('.rd',r).onclick=()=>{active=i;drawStages();syncOv();applied();};
+    $('.nm',r).onclick=()=>{active=i;drawStages();syncOv();applied();};
+    $('.ibtn',r).onclick=()=>{if(stages.length>1){stages.splice(i,1);if(active>=stages.length)active=stages.length-1;drawStages();syncOv();applied();}};
+  });
+  $('#addStage').classList.toggle('hidden',stages.length>=8);
+}
+$('#addStage').onclick=()=>{stages.push(Math.min(42000,stages[stages.length-1]+400));drawStages();syncOv();applied();};
+function syncOv(){
+  $('#curDpi').innerHTML=stages[active]+'<small>DPI</small>';
+  const d=$('#dpis');d.innerHTML=stages.slice(0,8).map((v,i)=>`<button class="${i===active?'on':''}"><small>Düzey ${i+1}</small>${v}</button>`).join('');
+  $$('button',d).forEach((b,i)=>b.onclick=()=>{active=i;drawStages();syncOv();applied();});
+  $('.ow-dpi').textContent=stages[active];
+}
+drawStages();syncOv();
+
+/* ---- Tuşlar: tuş yakalama (ipucu düğmenin içinde) ---- */
+const kb=$('#kbdBtn');let cap=false;
+kb.onclick=()=>{cap=true;kb.classList.add('cap');kb.textContent='Tuşa basın… (Esc iptal)';kb.focus();};
+kb.onkeydown=e=>{if(!cap)return;e.preventDefault();cap=false;kb.classList.remove('cap');if(e.key!=='Escape'){kb.textContent=e.key.length===1?e.key.toUpperCase():e.key;applied();}else kb.textContent=kb.dataset.v||'C';if(e.key!=='Escape')kb.dataset.v=kb.textContent;};
+kb.onblur=()=>{if(cap){cap=false;kb.classList.remove('cap');kb.textContent=kb.dataset.v||'C';}};
+
+/* ---- Ekran akışı ---- */
+let picked=false,busy=false,sent=false,selW=null;
+function fitPreview(){const sh=win.classList.contains('short'),nr=win.classList.contains('narrow');document.documentElement.style.setProperty('--ps',sh?1.25:nr?1.5:2);}
+fitPreview();
+const psv=()=>parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ps'))||2;
+function pick(){
+  picked=true;sent=false;$('#canvas').classList.add('has');$('#drop').classList.add('hidden');$('#filebox').style.display='flex';$('#st1h').classList.remove('hidden');
+  $('#fitrow').classList.remove('hidden');$('#prevCap').textContent='Standda böyle görünecek. Kırpma kendiliğinden yapılır.';
+  setStep('st1','done');$('#st2').classList.remove('lockd');$('#st2').classList.add('cur');$('#st3').classList.add('cur');$('#st3').classList.remove('done');
+  updSend();
+}
+$('#drop').onclick=pick;$('#drop').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pick();}};$('#changeFile').onclick=pick;
+function setStep(id,st){const e=$('#'+id);e.classList.remove('cur','done');e.classList.add(st);}
+let slotTxt="Yuva 2'deki resmin üzerine yazılır. Stand belleği sınırlı yazıma dayanır; sık göndermeyin.";
+function sline(txt,cls,icon){const l=$('#sline');l.className='sline '+(cls||'');$('#slTx').textContent=txt;$('#slIc').innerHTML=icon||'&#xE7BA;';}
+function updSend(){
+  const off=$('#chkOff').checked;const b=$('#sendBtn');
+  const ok=picked&&!off&&!busy;b.classList.toggle('dis',!ok);
+  if(busy)return;
+  if(sent){sline('Gönderildi. Standın tuşuyla resim ekranına geçin.','okl','&#xE73E;');return;}
+  if(!picked)sline('Önce bir resim seçin.','','&#xE946;');
+  else if(off)sline('Stand bağlı değil; bağlanınca gönderebilirsiniz.','','&#xE7BA;');
+  else sline(slotTxt,'','&#xE7BA;');
+}
+$$('#slots .slot').forEach((s,i)=>s.onclick=()=>{$$('#slots .slot').forEach(x=>x.classList.toggle('on',x===s));
+  const full=$('.th',s).classList.contains('fill')||$('.th',s).classList.contains('fill2');
+  slotTxt=full?`Yuva ${i+1}'deki resmin üzerine yazılır. Stand belleği sınırlı yazıma dayanır; sık göndermeyin.`:`Yuva ${i+1} boş. Stand belleği sınırlı yazıma dayanır; sık göndermeyin.`;sent=false;updSend();});
+updSend();
+
+/* öğeler: ekle / seç / kaldır / hizala / sürükle / ok tuşu */
+const ow=w=>$(`.ow[data-w="${w}"]`), chip=w=>$(`#wchips .chip[data-w="${w}"]`);
+const names=['Pil %','Pil çubuğu','DPI','Profil','Tarih','Yazı'];
+function place(el,x,y){const w=el.offsetWidth,h=el.offsetHeight;el.style.width=w+'px';el.style.right='auto';el.style.bottom='auto';
+  el.style.left=Math.max(0,Math.min(128-w,x))+'px';el.style.top=Math.max(0,Math.min(128-h,y))+'px';}
+function selectW(w){
+  selW=w;$$('.ow').forEach(o=>o.classList.remove('picked'));$$('#wchips .chip').forEach(c=>c.classList.remove('cur'));
+  if(w==null){$('#wsel').style.display='none';return;}
+  ow(w).classList.add('picked');chip(w).classList.add('cur');
+  $('#wsel').style.display='flex';$('#wsel').scrollIntoView({block:'nearest'});$('#wselN').textContent=names[w];$('#wtxtrow').classList.toggle('hidden',w!=5);
+}
+function addW(w){chip(w).classList.add('on');ow(w).classList.add('show');selectW(w);}
+function removeW(w){chip(w).classList.remove('on','cur');ow(w).classList.remove('show','picked');
+  if(selW==w){const o=$$('#wchips .chip.on')[0];selectW(o?+o.dataset.w:null);}}
+$$('#wchips .chip').forEach(c=>c.onclick=e=>{
+  const w=+c.dataset.w;
+  if(e.target.closest('.x')){removeW(w);return;}
+  if(!c.classList.contains('on'))addW(w); else selectW(w);   // eklenmişe tıklayınca SEÇER
+});
+$('#wdel').onclick=()=>{if(selW!=null)removeW(selW);};
+$$('#alignSeg button').forEach(b=>b.onclick=()=>{if(selW==null)return;const el=ow(selW),w=el.offsetWidth,h=el.offsetHeight,m=4,a=b.dataset.a;
+  const x=a==='tl'||a==='bl'?m:a==='c'?(128-w)/2:128-w-m, y=a==='tl'||a==='tr'?m:a==='c'?(128-h)/2:128-h-m;place(el,x,y);});
+$('#wtxt').oninput=e=>{ow(5).textContent=e.target.value||' ';};
+$$('.ow').forEach(el=>el.addEventListener('pointerdown',e=>{
+  if(!el.classList.contains('show'))return;selectW(+el.dataset.w);el.setPointerCapture(e.pointerId);
+  const sx=e.clientX,sy=e.clientY,ox=el.offsetLeft,oy=el.offsetTop,k=psv();
+  el.onpointermove=ev=>place(el,ox+(ev.clientX-sx)/k,oy+(ev.clientY-sy)/k);
+  el.onpointerup=()=>{el.onpointermove=null;};}));
+document.addEventListener('keydown',e=>{
+  if(selW==null||!$('#p-ekran').classList.contains('on'))return;
+  if(/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))return;
+  const d={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];if(!d)return;
+  e.preventDefault();const el=ow(selW);place(el,el.offsetLeft+d[0],el.offsetTop+d[1]);});
+
+$('#sendBtn').onclick=()=>{
+  if(!picked||busy||$('#chkOff').checked)return;busy=true;sent=false;updSend();
+  $('#sline').style.display='none';$('#prog').style.display='flex';$('#sendBtn').textContent='Gönderiliyor…';
+  let p=0;const iv=setInterval(()=>{p+=7;if(p>=100){p=100;clearInterval(iv);busy=false;sent=true;$('#prog').style.display='none';$('#sline').style.display='flex';$('#sendBtn').textContent='Standa gönder';$('#st3').classList.remove('cur');$('#st3').classList.add('done');updSend();}
+    $('#progF').style.width=p+'%';$('#progT').textContent='Yükleniyor… %'+p;},120);
+};
+$('#eraseBtn').onclick=()=>$('#ovErase').classList.add('on');$('#advBtn').onclick=()=>$('#ovAdv').classList.add('on');
+$('#restoreBtn').onclick=()=>$('#ovRestore').classList.add('on');
+$('#uninstBtn').onclick=()=>{fromApp=true;setMode('kaldir');};
+
+/* ---- Sihirbaz ---- */
+const flows={
+  kur:{steps:['Hoş geldiniz','Seçenekler','Kurulum','Bitti'],map:['k0','k1','k2','k3']},
+  kaldir:{steps:['Onay','Kaldırma','Bitti'],map:['u0','u1','u2']}
+};
+const msgsK=['Çalışan ApexPanel kapatılıyor…','Dosyalar kopyalanıyor…','Kısayollar oluşturuluyor…','Windows Uygulamalar listesine kaydediliyor…'];
+const msgsU=['Çalışan ApexPanel kapatılıyor…','Kısayollar ve başlatma kaydı siliniyor…','Program dosyaları kaldırılıyor…'];
+let cur='k0',ptimer;
+function updWipe(){
+  const on=$('#wipeTg').classList.contains('on');
+  $('#uInfo').className='note '+(on?'warnc':'okk');
+  $('#uInfoIc').innerHTML=on?'&#xE7BA;':'&#xE73E;';
+  $('#uInfoTx').textContent=on?'Ayarlarınız ve fare yedeği de silinecek. Bu işlem geri alınamaz.':'Ayarlarınız ve fare yedeği silinmez; yeniden kurarsanız olduğu gibi geri gelir.';
+  $('#uDone').textContent=on?'Ayarlarınız ve fare yedeği de silindi.':'Ayar klasörünüz silinmedi: %APPDATA%\\ApexPanel';
+}
+function goI(s){
+  cur=s;clearInterval(ptimer);
+  $$('#ibody .scr-i').forEach(x=>x.classList.toggle('on',x.dataset.s===s));
+  const f=s[0]==='k'?flows.kur:flows.kaldir;let idx=f.map.indexOf(s);if(s==='k4')idx=2;
+  $('#isteps').innerHTML=f.steps.map((t,i)=>`<div class="istep ${i<idx?'done':i===idx?'cur':''}"><span class="n">${i+1}</span>${t}</div>`).join('');
+  const B=$('#bBack'),N=$('#bNext'),C=$('#bCancel');
+  B.style.display='';C.style.display='';N.classList.remove('dis');B.classList.remove('dis');C.classList.remove('dis');N.classList.remove('dng','sol');
+  if(s==='k0'){B.style.display='none';N.textContent='İleri';C.textContent='İptal';updConf();}
+  if(s==='k1'){N.textContent='Kur';}
+  if(s==='k2'){B.style.display='none';N.textContent='Kuruluyor…';N.classList.add('dis');C.classList.add('dis');runProg('ip',msgsK,()=>goI('k3'));}
+  if(s==='k3'){B.style.display='none';C.style.display='none';N.textContent='Bitir';}
+  if(s==='k4'){B.style.display='none';C.textContent='Kapat';N.textContent='Yeniden dene';}
+  if(s==='u0'){B.style.display='none';N.textContent='Kaldır';C.textContent='Vazgeç';N.classList.add('dng','sol');
+    $('#uFromApp').classList.toggle('hidden',!fromApp);$('#wipeTg').classList.remove('on');updWipe();}
+  if(s==='u1'){B.style.display='none';N.textContent='Kaldırılıyor…';N.classList.add('dis');C.classList.add('dis');runProg('up',msgsU,()=>goI('u2'));}
+  if(s==='u2'){B.style.display='none';C.style.display='none';N.textContent='Kapat';}
+}
+function runProg(pre,msgs,done){
+  let p=0;
+  ptimer=setInterval(()=>{p+=5;const n=Math.min(msgs.length-1,Math.floor(p/(100/msgs.length)));
+    $('#'+pre+'C').textContent=msgs[n];
+    $('#'+pre+'F').style.width=Math.min(p,100)+'%';$('#'+pre+'T').textContent='%'+Math.min(p,100);
+    if(p>=105){clearInterval(ptimer);done();}},100);
+}
+$('#bNext').onclick=()=>{
+  const m={k0:'k1',k1:'k2',k3:null,k4:'k2',u0:'u1',u2:null};
+  if(!(cur in m))return; if(m[cur])goI(m[cur]); else setMode('ayar');
+};
+$('#bBack').onclick=()=>{const m={k1:'k0'};if(m[cur])goI(m[cur]);};
+$('#bCancel').onclick=()=>{if(cur==='k4'||cur==='k0'||cur==='k1'||cur==='u0')setMode('ayar');};
+/* hata örneği için araç çubuğunda kısayol */
+const errBtn=document.createElement('button');errBtn.textContent='Kurulum hatası örneği';errBtn.style.cssText='padding:5px 10px;border-radius:5px;background:#3b3531;color:#d9cfc5';
+errBtn.onclick=()=>{fromApp=false;setMode('kur');goI('k4');};$('.tools').appendChild(errBtn);
+setMode('ayar');
+</script>
+</body>
+</html>
