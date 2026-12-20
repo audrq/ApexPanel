@@ -1,5 +1,7 @@
 import { Theme } from "theme.slint";
 import { Button, ErrorText, Tab } from "widgets.slint";
+// Görev 1: kit.slint derlemeye dahil olsun diye (Görev 2 app.slint'i baştan yazar).
+import { Card } from "kit.slint";
 export { Theme }
 import { MousePage, MouseState, StageRow } from "pages/mouse.slint";
 export { MouseState, StageRow }
@@ -21,7 +23,7 @@ export component AppWindow inherits Window {
     min-width: 800px;
     min-height: 520px;
     background: Theme.bg;
-    default-font-family: "Segoe UI Variable Text";
+    default-font-family: Theme.font-text;
     default-font-size: 13px;
 
     in property <string> status-text: "Bağlı değil";
