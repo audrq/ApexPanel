@@ -72,7 +72,7 @@ Tüm yollar aksi yazılmadıkça `crates/apexpanel/` altındadır. Komutlar depo
 
 ---
 
-### Görev 1: Belirteçler ve ortak bileşen kütüphanesi
+### Task 1: Belirteçler ve ortak bileşen kütüphanesi
 
 **Files:**
 - Modify: `ui/theme.slint`, `ui/widgets.slint`, `src/ui/mod.rs`
@@ -131,7 +131,7 @@ git commit -m "feat(arayüz): v0.3 belirteçleri ve ortak bileşen kütüphanesi
 
 ---
 
-### Görev 2: Yeni iskelet (kenar çubuğu, üst bant, durum satırı) — eski sayfaları barındırır
+### Task 2: Yeni iskelet (kenar çubuğu, üst bant, durum satırı) — eski sayfaları barındırır
 
 **Files:**
 - Create: `ui/state.slint`, `src/ui/view.rs`, `src/ui/devopts.rs`, `tools/ekran/yakala.ps1`
@@ -290,7 +290,7 @@ fn parses_dev_options() {
 
 ---
 
-### Görev 3: Genel bakış sayfası
+### Task 3: Genel bakış sayfası
 
 **Files:**
 - Create: `ui/pages/overview.slint`, `src/ui/overview_page.rs`
@@ -354,7 +354,7 @@ fn overview_profiles_keeps_active_visible() {
 
 ---
 
-### Görev 4: Fare sayfası (+ profil şeridi)
+### Task 4: Fare sayfası (+ profil şeridi)
 
 **Files:**
 - Modify: `ui/pages/mouse.slint`, `src/ui/mouse_page.rs`, `src/ui/view.rs`, `ui/kit.slint` (`ProfileStrip`), `ui/state.slint`, `src/ui/mod.rs`
@@ -405,7 +405,7 @@ fn profile_strip_rules() {
 
 ---
 
-### Görev 5: Tuşlar sayfası
+### Task 5: Tuşlar sayfası
 
 **Files:**
 - Modify: `ui/pages/keys.slint`, `src/ui/keys.rs`, `src/ui/keys_page.rs`
@@ -433,7 +433,7 @@ fn row_titles_match_glossary() {
 
 ---
 
-### Görev 6: Profiller sayfası
+### Task 6: Profiller sayfası
 
 **Files:**
 - Modify: `ui/pages/profiles.slint`, `src/ui/profiles_page.rs`, `src/ui/view.rs`
@@ -459,7 +459,7 @@ fn default_hint_names_profile() {
 
 ---
 
-### Görev 7: Ekran sayfası — 3 adımlı akış, gönder çubuğu ve Gelişmiş penceresi
+### Task 7: Ekran sayfası — 3 adımlı akış, gönder çubuğu ve Gelişmiş penceresi
 
 **Files:**
 - Modify: `ui/pages/screen.slint`, `src/ui/screen_page.rs`, `src/ui/view.rs`
@@ -530,7 +530,7 @@ fn locative_and_file_info() {
 
 ---
 
-### Görev 8: Ekran sayfası — Adım 2 (bilgi çipleri ve düzenleme kutusu)
+### Task 8: Ekran sayfası — Adım 2 (bilgi çipleri ve düzenleme kutusu)
 
 **Files:**
 - Modify: `ui/pages/screen.slint`, `src/ui/screen_page.rs`, `src/ui/model.rs`, `src/ui/view.rs`
@@ -590,7 +590,7 @@ fn align_positions() {
 
 ---
 
-### Görev 9: Bildirimler sayfası
+### Task 9: Bildirimler sayfası
 
 **Files:**
 - Modify: `ui/pages/battery.slint`, `src/ui/battery_page.rs`
@@ -607,7 +607,7 @@ fn align_positions() {
 
 ---
 
-### Görev 10: Uygulama sayfası ve eski bileşenlerin temizliği
+### Task 10: Uygulama sayfası ve eski bileşenlerin temizliği
 
 **Files:**
 - Modify: `ui/pages/about.slint`, `src/ui/about_page.rs`, `src/ui/model.rs` (`backup_label`), `ui/widgets.slint`, `ui/theme.slint`, `ui/app.slint`
@@ -642,7 +642,7 @@ fn backup_label_uses_month_names() {
 
 ---
 
-### Görev 11: Kurulum ve kaldırma mantığı (seçenekler, algılama, ilerleme adımları)
+### Task 11: Kurulum ve kaldırma mantığı (seçenekler, algılama, ilerleme adımları)
 
 **Files:**
 - Modify: `src/install.rs`, `Cargo.toml` (crate: `windows-sys` özelliklerine `"Win32_System_Com"`)
@@ -724,7 +724,7 @@ Sonek kuralı (`update_text` iç yardımcıları): son sayı bileşeninin okunu�
 
 ---
 
-### Görev 12: Kurulum ve kaldırma sihirbazı (Slint)
+### Task 12: Kurulum ve kaldırma sihirbazı (Slint)
 
 **Files:**
 - Create: `ui/setup.slint`, `src/setup.rs`, `assets/logo-128.png`
@@ -806,7 +806,7 @@ fn close_blocked_only_while_working() {
 
 ---
 
-### Görev 13: Sürüm 0.3.0, belgeler ve ölçümler
+### Task 13: Sürüm 0.3.0, belgeler ve ölçümler
 
 **Files:**
 - Modify: `crates/apexpanel/Cargo.toml` (`version = "0.3.0"`), `Cargo.lock`, `docs/ROADMAP.md`, `README.md`, `tools/paket/KULLANIM.md` (kurulum/kaldırma anlatımı varsa)
