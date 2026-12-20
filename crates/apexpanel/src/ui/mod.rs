@@ -579,17 +579,31 @@ pub fn run() -> i32 {
     std::process::exit(i32::from(!ok));
 }
 
-/// Windows 10'da "Segoe Fluent Icons" yoktur; aynı kod noktaları MDL2 Assets'te de vardır.
+/// Yazı tipi ailelerini sistemde olana göre seçer: (gövde, başlık, simge).
+/// Windows 11'de "Segoe UI Variable" (`SegUIVar.ttf`) ve "Segoe Fluent Icons" (`SegoeIcons.ttf`)
+/// vardır; Windows 10'da "Segoe UI" ve "Segoe MDL2 Assets" (kod noktaları aynı) kullanılır.
+fn font_families(fonts_dir: &std::path::Path) -> (&'static str, &'static str, &'static str) {
+    let (text, display) = if fonts_dir.join("SegUIVar.ttf").exists() {
+        ("Segoe UI Variable Text", "Segoe UI Variable Display")
+    } else {
+        ("Segoe UI", "Segoe UI")
+    };
+    let icon = if fonts_dir.join("SegoeIcons.ttf").exists() {
+        "Segoe Fluent Icons"
+    } else {
+        "Segoe MDL2 Assets"
+    };
+    (text, display, icon)
+}
+
+/// `Theme` yazı tiplerini sistemdeki yazı tiplerine göre ayarlar.
 fn simge_yazi_tipi(pencere: &AppWindow) {
     let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
-    if !std::path::Path::new(&windows)
-        .join("Fonts\\SegoeIcons.ttf")
-        .exists()
-    {
-        pencere
-            .global::<Theme>()
-            .set_icon_font("Segoe MDL2 Assets".into());
-    }
+    let (text, display, icon) = font_families(&std::path::Path::new(&windows).join("Fonts"));
+    let tema = pencere.global::<Theme>();
+    tema.set_font_text(text.into());
+    tema.set_font_display(display.into());
+    tema.set_icon_font(icon.into());
 }
 
 /// Başlık çubuğu ve görev çubuğu simgesini exe kaynağından verir. winit penceresi olay döngüsü
@@ -621,6 +635,20 @@ fn one_getir() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn font_families_fall_back_when_files_missing() {
+        let dir = std::env::temp_dir().join(format!("apx-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(font_families(&dir), ("Segoe UI", "Segoe UI", "Segoe MDL2 Assets"));
+        std::fs::write(dir.join("SegUIVar.ttf"), b"").unwrap();
+        std::fs::write(dir.join("SegoeIcons.ttf"), b"").unwrap();
+        assert_eq!(
+            font_families(&dir),
+            ("Segoe UI Variable Text", "Segoe UI Variable Display", "Segoe Fluent Icons")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn mutex_exists_only_while_held() {
