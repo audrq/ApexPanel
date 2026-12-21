@@ -25,140 +25,201 @@ export global BatteryState {
 }
 
 export component BatteryPage inherits Rectangle {
-    PageBody {
+    body := PageBody {
         PageHeader {
             title: "Bildirimler";
             subtitle: "Pil uyarıları ve DPI değişince ekranda çıkan gösterge.";
+            wide: body.wide;
         }
 
         if !BatteryState.ready: LoadingNote { }
 
-        // Pil uyarısı: anahtar satırı ve açıkken tek blokta seviyeler.
-        Card {
-            title: "Pil uyarısı";
+        // Geniş kademede iki sütun; kartlar doğal yüksekliğinde kalır (zorla şişirilmez).
+        // Tek örnekler x/y/width ile taşındığı için odak ve sayı kutusu değeri korunur.
+        Rectangle {
+            property <length> left-w: Math.floor((self.width - body.gap) / 2 / 1px) * 1px;
+            property <length> right-w: self.width - body.gap - self.left-w;
 
-            SettingRow {
-                label: "Pil azalınca bildir";
-                help: "Şarj aşağıdaki seviyelere düşünce Windows bildirimi gelir.";
-                Toggle {
+            height: body.wide
+                ? max(pil-card.preferred-height, osd-card.preferred-height)
+                : pil-card.preferred-height + body.gap + osd-card.preferred-height;
+
+            // Pil uyarısı: anahtar satırı ve açıkken tek blokta seviyeler.
+            pil-card := Card {
+                x: 0px;
+                y: 0px;
+                width: body.wide ? parent.left-w : parent.width;
+                height: self.preferred-height;
+                wide: body.wide;
+                title: "Pil uyarısı";
+
+                SettingRow {
                     label: "Pil azalınca bildir";
-                    checked <=> BatteryState.notify;
-                    enabled: BatteryState.ready;
-                    toggled => { BatteryState.notify-toggled(self.checked); }
-                }
-            }
-
-            if BatteryState.notify: VerticalLayout {
-                Rectangle {
-                    height: 1px;
-                    background: Theme.line;
-                }
-                VerticalLayout {
-                    padding-top: 10px;
-                    padding-bottom: 10px;
-                    spacing: 10px;
+                    help: "Şarj aşağıdaki seviyelere düşünce Windows bildirimi gelir.";
+                    wide: body.wide;
                     VerticalLayout {
-                        spacing: 0px;
-                        Text {
-                            text: "Uyarı seviyeleri";
-                            color: Theme.fg;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: "Şarj bu seviyelere düşünce uyarılır. En fazla 4 seviye.";
-                            color: Theme.muted;
-                            font-size: 12px;
-                            wrap: word-wrap;
+                        alignment: center;
+                        Toggle {
+                            label: "Pil azalınca bildir";
+                            checked <=> BatteryState.notify;
+                            enabled: BatteryState.ready;
+                            toggled => { BatteryState.notify-toggled(self.checked); }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        cross-axis-alignment: center;
-                        for t in BatteryState.thresholds: Chip {
-                            text: "%" + t;
-                            style: ChipStyle.removable;
-                            removable: true;
-                            enabled: BatteryState.ready;
-                            removed => { BatteryState.threshold-removed(t); }
+                }
+
+                if BatteryState.notify: VerticalLayout {
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.line;
+                    }
+                    VerticalLayout {
+                        padding-top: body.wide ? 12px : 10px;
+                        padding-bottom: body.wide ? 14px : 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            spacing: 0px;
+                            Text {
+                                text: "Uyarı seviyeleri";
+                                color: Theme.fg;
+                                font-size: body.wide ? Theme.text-size-wide : Theme.text-size;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "Şarj bu seviyelere düşünce uyarılır. En fazla 4 seviye.";
+                                color: Theme.muted;
+                                font-size: body.wide ? Theme.hint-size-wide : Theme.hint-size;
+                                wrap: word-wrap;
+                            }
                         }
-                        Rectangle { horizontal-stretch: 1; }
-                        threshold-spin := SpinBox {
-                            width: 64px;
-                            horizontal-stretch: 0;
-                            label: "Yeni eşik (%)";
-                            minimum: 1;
-                            maximum: 100;
-                            step-size: 1;
-                            enabled: BatteryState.ready;
-                            value <=> BatteryState.new-threshold;
-                            draft-changed(t) => { BatteryState.new-threshold-draft(t); }
-                        }
-                        Text {
-                            text: "%";
-                            color: Theme.muted;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                        Button {
-                            text: "Ekle";
-                            enabled: BatteryState.ready && BatteryState.can-add-threshold;
-                            clicked => {
-                                threshold-spin.commit();
-                                BatteryState.threshold-added(BatteryState.new-threshold);
+                        // Çipler + ekle grubu sığmazsa (ör. 4 seviye, 1280 px sütun) ikinci satıra sarar.
+                        FlexboxLayout {
+                            flex-direction: row;
+                            flex-wrap: wrap;
+                            alignment: space-between;
+                            spacing-horizontal: 12px;
+                            spacing-vertical: 8px;
+
+                            FlexboxLayout {
+                                flex-direction: row;
+                                flex-wrap: wrap;
+                                spacing-horizontal: 8px;
+                                spacing-vertical: 8px;
+                                for t in BatteryState.thresholds: Chip {
+                                    text: "%" + t;
+                                    style: ChipStyle.removable;
+                                    removable: true;
+                                    enabled: BatteryState.ready;
+                                    removed => { BatteryState.threshold-removed(t); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                min-height: 36px;
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+                                    threshold-spin := SpinBox {
+                                        width: body.wide ? 76px : 64px;
+                                        horizontal-stretch: 0;
+                                        wide: body.wide;
+                                        label: "Yeni eşik (%)";
+                                        minimum: 1;
+                                        maximum: 100;
+                                        step-size: 1;
+                                        enabled: BatteryState.ready;
+                                        value <=> BatteryState.new-threshold;
+                                        draft-changed(t) => { BatteryState.new-threshold-draft(t); }
+                                    }
+                                    Text {
+                                        text: "%";
+                                        color: Theme.muted;
+                                        font-size: body.wide ? Theme.hint-size-wide : Theme.hint-size;
+                                        vertical-alignment: center;
+                                    }
+                                    Button {
+                                        text: "Ekle";
+                                        wide: body.wide;
+                                        enabled: BatteryState.ready && BatteryState.can-add-threshold;
+                                        clicked => {
+                                            threshold-spin.commit();
+                                            BatteryState.threshold-added(BatteryState.new-threshold);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // DPI göstergesi: açıkken süre ve konum satırları.
-        Card {
-            title: "DPI göstergesi";
+            // DPI göstergesi: açıkken süre ve konum satırları.
+            osd-card := Card {
+                x: body.wide ? parent.left-w + body.gap : 0px;
+                y: body.wide ? 0px : pil-card.preferred-height + body.gap;
+                width: body.wide ? parent.right-w : parent.width;
+                height: self.preferred-height;
+                wide: body.wide;
+                title: "DPI göstergesi";
 
-            SettingRow {
-                label: "DPI değişince ekranda göster";
-                help: "Hassasiyet düzeyi değişince ekranda kısa süre DPI değeri görünür.";
-                Toggle {
+                SettingRow {
                     label: "DPI değişince ekranda göster";
-                    checked <=> BatteryState.osd-enabled;
-                    enabled: BatteryState.ready;
-                    toggled => { BatteryState.osd-toggled(self.checked); }
+                    help: "Hassasiyet düzeyi değişince ekranda kısa süre DPI değeri görünür.";
+                    wide: body.wide;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            label: "DPI değişince ekranda göster";
+                            checked <=> BatteryState.osd-enabled;
+                            enabled: BatteryState.ready;
+                            toggled => { BatteryState.osd-toggled(self.checked); }
+                        }
+                    }
                 }
-            }
 
-            if BatteryState.osd-enabled: VerticalLayout {
-                spacing: 0px;
-                SettingRow {
-                    label: "Ne kadar kalsın?";
-                    SpinBox {
-                        width: 84px;
-                        horizontal-stretch: 0;
-                        label: "Gösterge süresi (ms)";
-                        minimum: 500;
-                        maximum: 5000;
-                        step-size: 100;
-                        enabled: BatteryState.ready;
-                        value <=> BatteryState.osd-duration;
-                        edited(v) => { BatteryState.osd-duration-changed(v); }
-                        draft-changed(t) => { BatteryState.osd-duration-draft(t); }
+                if BatteryState.osd-enabled: VerticalLayout {
+                    spacing: 0px;
+                    SettingRow {
+                        label: "Ne kadar kalsın?";
+                        wide: body.wide;
+                        VerticalLayout {
+                            alignment: center;
+                            SpinBox {
+                                width: body.wide ? 92px : 84px;
+                                horizontal-stretch: 0;
+                                wide: body.wide;
+                                label: "Gösterge süresi (ms)";
+                                minimum: 500;
+                                maximum: 5000;
+                                step-size: 100;
+                                enabled: BatteryState.ready;
+                                value <=> BatteryState.osd-duration;
+                                edited(v) => { BatteryState.osd-duration-changed(v); }
+                                draft-changed(t) => { BatteryState.osd-duration-draft(t); }
+                            }
+                        }
+                        Text {
+                            text: "ms";
+                            color: Theme.muted;
+                            font-size: body.wide ? Theme.hint-size-wide : Theme.hint-size;
+                            vertical-alignment: center;
+                        }
                     }
-                    Text {
-                        text: "ms";
-                        color: Theme.muted;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                }
-                SettingRow {
-                    label: "Nerede görünsün?";
-                    Segmented {
-                        label: "Gösterge konumu";
-                        model: ["Alt orta", "Üst orta", "Orta"];
-                        current-index <=> BatteryState.osd-position;
-                        enabled: BatteryState.ready;
-                        selected(i) => { BatteryState.osd-position-selected(i); }
+                    SettingRow {
+                        label: "Nerede görünsün?";
+                        wide: body.wide;
+                        VerticalLayout {
+                            alignment: center;
+                            Segmented {
+                                label: "Gösterge konumu";
+                                model: ["Alt orta", "Üst orta", "Orta"];
+                                current-index <=> BatteryState.osd-position;
+                                enabled: BatteryState.ready;
+                                wide: body.wide;
+                                selected(i) => { BatteryState.osd-position-selected(i); }
+                            }
+                        }
                     }
                 }
             }

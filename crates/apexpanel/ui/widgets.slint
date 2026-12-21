@@ -48,6 +48,8 @@ export component Button {
     in property <bool> large: false;
     // Tehlikeli eylem: kenar/yazı `danger`; `primary` ile birlikte dolgu `danger`.
     in property <bool> danger: false;
+    // Geniş kademede biraz daha yüksek ve okunur boyut (varsayılan `false`, mevcut davranış korunur).
+    in property <bool> wide: false;
     callback clicked();
 
     property <color> ink: !root.enabled ? Theme.muted.with-alpha(0.6)
@@ -55,9 +57,11 @@ export component Button {
         : root.danger ? Theme.danger
         : root.flat ? Theme.accent : Theme.fg;
     property <color> fill: root.danger ? Theme.danger : Theme.accent;
+    property <length> h: root.large ? 40px
+        : root.wide ? Theme.control-height-wide : Theme.control-height;
 
-    min-height: root.large ? 40px : 32px;
-    max-height: root.large ? 40px : 32px;
+    min-height: root.h;
+    max-height: root.h;
     horizontal-stretch: 0;
     forward-focus: fs;
 
@@ -87,7 +91,7 @@ export component Button {
         Text {
             text: root.text;
             color: root.ink;
-            font-size: root.large ? 14px : 13px;
+            font-size: root.large ? 14px : root.wide ? Theme.text-size-wide : Theme.text-size;
             font-weight: root.primary ? 600 : 400;
             vertical-alignment: center;
             accessible-role: none;
@@ -117,11 +121,14 @@ export component IconButton {
     in property <string> icon;
     in property <string> label;
     in property <bool> enabled: true;
+    in property <bool> wide: false;
     callback clicked();
 
-    width: 32px;
-    min-height: 32px;
-    max-height: 32px;
+    property <length> sz: root.wide ? Theme.control-height-wide : Theme.control-height;
+
+    width: root.sz;
+    min-height: root.sz;
+    max-height: root.sz;
     forward-focus: fs;
 
     accessible-role: button;
@@ -354,10 +361,13 @@ export component Segmented {
     in-out property <int> current-index;
     in property <bool> enabled: true;
     in property <string> label;
+    in property <bool> wide: false;
     callback selected(int);
 
-    min-height: 30px;
-    max-height: 30px;
+    property <length> h: root.wide ? Theme.segmented-height-wide : Theme.segmented-height;
+
+    min-height: root.h;
+    max-height: root.h;
     horizontal-stretch: 0;
     forward-focus: fs;
 
@@ -393,7 +403,7 @@ export component Segmented {
                 height: 100%;
                 text: item;
                 color: parent.on && root.enabled ? Theme.on-accent : root.enabled ? Theme.fg : Theme.muted.with-alpha(0.6);
-                font-size: 13px;
+                font-size: root.wide ? Theme.text-size-wide : Theme.text-size;
                 font-weight: parent.on ? 600 : 400;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -435,15 +445,18 @@ export component ComboBox {
     in-out property <int> current-index: 0;
     in property <bool> enabled: true;
     in property <string> label;
+    in property <bool> wide: false;
     callback selected(int);
 
     property <string> current-value: root.current-index >= 0 && root.current-index < root.model.length
         ? root.model[root.current-index] : "";
     property <int> visible-items: min(6, root.model.length);
+    property <length> h: root.wide ? Theme.control-height-wide : Theme.control-height;
+    property <length> item-h: root.wide ? 34px : 30px;
 
     min-width: 160px;
-    min-height: 32px;
-    max-height: 32px;
+    min-height: root.h;
+    max-height: root.h;
     horizontal-stretch: 1;
     forward-focus: fs;
 
@@ -479,7 +492,7 @@ export component ComboBox {
         Text {
             text: root.current-value;
             color: root.enabled ? Theme.fg : Theme.muted.with-alpha(0.6);
-            font-size: 13px;
+            font-size: root.wide ? Theme.text-size-wide : Theme.text-size;
             horizontal-stretch: 1;
             vertical-alignment: center;
             overflow: elide;
@@ -536,7 +549,7 @@ export component ComboBox {
         x: 0;
         y: root.height + 2px;
         width: root.width;
-        height: root.visible-items * 30px + 8px;
+        height: root.visible-items * root.item-h + 8px;
         close-policy: close-on-click-outside;
         forward-focus: list-fs;
 
@@ -566,12 +579,12 @@ export component ComboBox {
                     y: 1px;
                     width: parent.width - 2px;
                     height: parent.height - 2px;
-                    content-y: -max(0, root.current-index - root.visible-items + 1) * 30px;
+                    content-y: -max(0, root.current-index - root.visible-items + 1) * root.item-h;
                     VerticalLayout {
                         alignment: start;
                         padding: 3px;
                         for value[i] in root.model: Rectangle {
-                            height: 30px;
+                            height: root.item-h;
                             border-radius: 4px;
                             background: root.current-index == i ? Theme.selected
                                 : item.has-hover ? Theme.hover : transparent;
@@ -581,7 +594,7 @@ export component ComboBox {
                                 height: parent.height;
                                 text: value;
                                 color: Theme.fg;
-                                font-size: 13px;
+                                font-size: root.wide ? Theme.text-size-wide : Theme.text-size;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
@@ -612,6 +625,7 @@ export component SpinBox {
     // Sağdaki artır/azalt okları.
     in property <bool> steppers: true;
     in property <string> label;
+    in property <bool> wide: false;
     in-out property <int> value: minimum;
     callback edited(int);
     // Yazarken geçici metni bildirir (sayfa geçişi / pencere kapanışı için); kesinleşince "".
@@ -621,11 +635,12 @@ export component SpinBox {
     property <bool> dirty: false;
     property <string> draft-text: root.value;
     property <int> reset-seq: SpinBoxBus.reset-seq;
+    property <length> h: root.wide ? Theme.control-height-wide : Theme.control-height;
 
     min-width: 76px;
     preferred-width: 120px;
-    min-height: 32px;
-    max-height: 32px;
+    min-height: root.h;
+    max-height: root.h;
     horizontal-stretch: 1;
     forward-focus: input;
 
@@ -745,7 +760,7 @@ export component SpinBox {
             color: root.enabled ? Theme.fg : Theme.muted.with-alpha(0.6);
             selection-background-color: Theme.accent;
             selection-foreground-color: Theme.on-accent;
-            font-size: 13px;
+            font-size: root.wide ? Theme.text-size-wide : Theme.text-size;
             horizontal-alignment: right;
             vertical-alignment: center;
             horizontal-stretch: 1;

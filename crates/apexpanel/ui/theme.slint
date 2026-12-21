@@ -38,6 +38,21 @@ export global Theme {
     // Denetim köşesi (kart 8, hap/rozet 11, profil çipi 18 bileşenlerde sabit).
     out property <length> radius: 6px;
 
+    // Yazı ve denetim ölçekleri: dar (< 1000 px) ve geniş (>= 1000 px) kademeler tek yerden.
+    // Varsayılan değerler değişmez; yalnız geniş kademeyi isteyen bileşenler `-wide` değerlerini kullanır.
+    out property <length> text-size: 13px;
+    out property <length> text-size-wide: 14px;
+    out property <length> hint-size: 12px;
+    out property <length> hint-size-wide: 13px;
+    out property <length> card-title-size: 15px;
+    out property <length> card-title-size-wide: 16px;
+    out property <length> page-title-size: 22px;
+    out property <length> page-title-size-wide: 24px;
+    out property <length> control-height: 32px;
+    out property <length> control-height-wide: 36px;
+    out property <length> segmented-height: 30px;
+    out property <length> segmented-height-wide: 34px;
+
     // Yazı tipleri; Rust, sistemde olmayanı düşürür (`font_families`).
     in property <string> font-text: "Segoe UI Variable Text";
     in property <string> font-display: "Segoe UI Variable Display";
