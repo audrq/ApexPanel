@@ -207,9 +207,18 @@ pub fn run_pending(
 fn job_frames(job: ScreenJob) -> Result<(u8, Vec<Frame>), UploadError> {
     match job {
         ScreenJob::Layer { layer, rgb } => Ok((layer, vec![Frame { rgb, delay_ms: 0 }])),
-        ScreenJob::Gif { path, fit } => {
-            let frames = apex_screen::load_gif(Path::new(&path), fit)
-                .map_err(UploadError::Invalid)?
+        ScreenJob::Gif {
+            path,
+            fit,
+            quality,
+            zoom,
+            offset_x,
+            offset_y,
+        } => {
+            let frames = apex_screen::load_gif(Path::new(&path), fit, zoom, offset_x, offset_y)
+                .map_err(UploadError::Invalid)?;
+            let frames = apex_screen::decimate_frames(frames, quality);
+            let frames = frames
                 .into_iter()
                 .map(|(rgb, delay_ms)| Frame { rgb, delay_ms })
                 .collect();
@@ -1000,6 +1009,10 @@ mod tests {
         let missing = job_frames(ScreenJob::Gif {
             path: "yok-boyle-bir-dosya.gif".into(),
             fit: apex_screen::Fit::Contain,
+            quality: apex_screen::GifQuality::Full,
+            zoom: 100,
+            offset_x: 0,
+            offset_y: 0,
         });
         assert!(matches!(missing, Err(UploadError::Invalid(_))));
     }

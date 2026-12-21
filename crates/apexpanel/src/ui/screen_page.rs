@@ -4,7 +4,8 @@
 use super::model::{self, Drag, EditState};
 use super::{filedlg, view, AppWindow, ScreenState, ScreenThumb, Shell, ShellState};
 use crate::ipc::{PipeRequest, ScreenStatus, StatusData};
-use apex_screen::{Background, Design, Fit, Renderer, Values, WidgetKind};
+use apex_screen::{Background, Design, Fit, GifQuality, Renderer, Values, WidgetKind};
+use image::RgbaImage;
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{
     ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, VecModel,
@@ -12,7 +13,7 @@ use slint::{
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// `app.slint` sayfa listesindeki sıra.
 const PAGE: i32 = 4;
@@ -37,9 +38,11 @@ pub struct View {
     /// Son bilinen pil/DPI/profil (fare uyurken korunur).
     live: RefCell<Values>,
     drag: Cell<Option<Drag>>,
+    /// Resmin kendisi sürüklenirken basıldığı andaki kaydırma.
+    image_drag: Cell<Option<(i16, i16)>>,
     /// Onay bekleyen gönderim.
     confirm: RefCell<Option<PipeRequest>>,
-    gif: RefCell<Option<String>>,
+    gif: RefCell<Option<GifState>>,
     /// Seçilen resmin asıl adı (config'teki yol kopyaya döner).
     picture_name: RefCell<Option<String>>,
     /// Son okunan resmin piksel boyutları (`file-info` için).
@@ -48,6 +51,8 @@ pub struct View {
     picture_path: RefCell<Option<String>>,
     /// Gönderme isteği cevap bekliyor; bu sırada gelen ilerleme eskidir.
     sending: Cell<bool>,
+    /// Bu pencerenin başlattığı yüklemenin başlangıcı (kalan süre için).
+    send_start: Cell<Option<Instant>>,
     busy: Cell<bool>,
     progress: Cell<u8>,
     last_stand: Cell<bool>,
@@ -60,6 +65,30 @@ pub struct View {
     /// Yuva tıklama/gönderim sonrası sabit kalır; yeni dosya seçilince yeniden önerilir.
     slot_held: Cell<bool>,
     timer: slint::Timer,
+}
+
+/// Seçili GIF'in oturumluk durumu (config'e yazılmaz): ilk kare önizleme için,
+/// akıcılık seçeneklerinin kare/süre özetleri ve yerleştirme.
+struct GifState {
+    path: String,
+    name: String,
+    /// İlk karenin önbellek boyutuna küçültülmüş hali (sürüklemede yeniden çözülmez).
+    first: RgbaImage,
+    /// Ekrandaki sıra: 0 Hızlı, 1 Dengeli, 2 Tüm kareler → (kare sayısı, süre ms).
+    stats: [(usize, u64); 3],
+    fit: Fit,
+    zoom: u16,
+    offset_x: i16,
+    offset_y: i16,
+}
+
+/// Resim/GIF yerleştirmesi (ekran pikseli).
+#[derive(Clone, Copy)]
+struct Placement {
+    fit: Fit,
+    zoom: u16,
+    offset_x: i16,
+    offset_y: i16,
 }
 
 pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
@@ -76,27 +105,59 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     let s = sh.clone();
     g.on_canvas_pressed(move |x, y| {
         s.commit_pending_spin();
-        let bounds = bounds(&s);
-        let drag = s
-            .state
-            .borrow_mut()
-            .screen_press(x.floor() as i32, y.floor() as i32, &bounds);
+        let show_gif = s
+            .win
+            .upgrade()
+            .is_some_and(|w| w.global::<ScreenState>().get_show_gif());
+        let drag = if show_gif {
+            None
+        } else {
+            let bounds = bounds(&s);
+            s.state
+                .borrow_mut()
+                .screen_press(x.floor() as i32, y.floor() as i32, &bounds)
+        };
+        let image_drag = if drag.is_none() && can_move_image(&s) {
+            active_placement(&s).map(|p| (p.offset_x, p.offset_y))
+        } else {
+            None
+        };
         s.screen.drag.set(drag);
+        s.screen.image_drag.set(image_drag);
         s.refresh_all();
     });
     let s = sh.clone();
     g.on_canvas_dragged(move |dx, dy| {
-        let Some(drag) = s.screen.drag.get() else {
+        if let Some(drag) = s.screen.drag.get() {
+            s.state
+                .borrow_mut()
+                .screen_drag(drag, dx.round() as i32, dy.round() as i32);
+            redraw(&s);
+            return;
+        }
+        let Some((ox, oy)) = s.screen.image_drag.get() else {
             return;
         };
-        s.state
-            .borrow_mut()
-            .screen_drag(drag, dx.round() as i32, dy.round() as i32);
+        let Some(p) = active_placement(&s) else {
+            return;
+        };
+        let add = |start: i16, delta: f32| {
+            let v = i32::from(start) + delta.round() as i32;
+            v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+        };
+        let next = Placement {
+            offset_x: add(ox, dx),
+            offset_y: add(oy, dy),
+            ..p
+        };
+        apply_placement(&s, next);
         redraw(&s);
     });
     let s = sh.clone();
     g.on_canvas_released(move || {
-        if s.screen.drag.take().is_some() {
+        let widget = s.screen.drag.take().is_some();
+        let image = s.screen.image_drag.take().is_some();
+        if widget || image {
             s.refresh_all();
         }
     });
@@ -300,35 +361,72 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     let s = sh.clone();
     g.on_picture_fit_selected(move |choice| {
         cancel_confirm(&s);
-        let Some(w) = s.win.upgrade() else {
+        let Some(p) = active_placement(&s) else {
             return;
         };
-        if !w.global::<ScreenState>().get_show_gif() {
-            edit(&s, |st| {
-                if let Some(i) = st.picture_index() {
-                    st.edit_screen(|c| c.designs[i].background.fit = fit_of(choice));
-                }
-            });
-        } else {
-            sync_send(&s);
+        let next = Placement {
+            fit: fit_of(choice),
+            ..p
+        };
+        apply_placement(&s, next);
+        if is_gif(&s) {
+            recompute_gif_stats(&s);
         }
+        redraw(&s);
+        sync_send(&s);
     });
     let s = sh.clone();
     g.on_gif_send(move || {
-        let path = s.screen.gif.borrow().clone();
-        let (Some(path), Some(w)) = (path, s.win.upgrade()) else {
+        let Some(w) = s.win.upgrade() else {
             return;
         };
-        let fit = fit_of(w.global::<ScreenState>().get_picture_fit());
+        let Some((path, fit, zoom, offset_x, offset_y)) = ({
+            let gif = s.screen.gif.borrow();
+            gif.as_ref().map(|st| {
+                (
+                    st.path.clone(),
+                    st.fit,
+                    st.zoom,
+                    st.offset_x,
+                    st.offset_y,
+                )
+            })
+        }) else {
+            return;
+        };
+        let quality = quality_of(w.global::<ScreenState>().get_gif_quality());
         submit(
             &s,
             PipeRequest::ScreenSendGif {
                 path,
                 fit,
+                quality,
+                zoom,
+                offset_x,
+                offset_y,
                 force_same: false,
                 wear_ok: false,
             },
         );
+    });
+    let s = sh.clone();
+    g.on_picture_zoom_set(move |v| {
+        let zoom = v.round().clamp(100.0, 400.0) as u16;
+        zoom_to(&s, zoom);
+    });
+    let s = sh.clone();
+    g.on_picture_zoomed(move |dir| zoom_step(&s, dir));
+    let s = sh.clone();
+    g.on_picture_centered(move || center_image(&s));
+    let s = sh.clone();
+    g.on_picture_nudged(move |dx, dy| move_image_by(&s, dx, dy));
+    let s = sh.clone();
+    g.on_gif_quality_selected(move |i| {
+        cancel_confirm(&s);
+        if let Some(w) = s.win.upgrade() {
+            w.global::<ScreenState>().set_gif_quality(i.clamp(0, 2));
+        }
+        sync_send(&s);
     });
 
     let s = sh.clone();
@@ -405,10 +503,17 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
             *sh.screen.picture_path.borrow_mut() = None;
         }
     }
-    if let Some(d) = picture.filter(|d| d.background.image.is_some()) {
-        if !g.get_show_gif() {
-            g.set_picture_fit(choice_of(d.background.fit));
+    if g.get_show_gif() {
+        let gif = sh.screen.gif.borrow();
+        if let Some(s) = gif.as_ref() {
+            g.set_picture_fit(choice_of(s.fit));
+            g.set_picture_zoom(f32::from(s.zoom));
         }
+    } else if let Some(d) = picture.filter(|d| d.background.image.is_some()) {
+        g.set_picture_fit(choice_of(d.background.fit));
+        g.set_picture_zoom(f32::from(d.background.zoom));
+    } else {
+        g.set_picture_zoom(100.0);
     }
 
     let auto_slot = cfg.auto_design.as_ref().map(|_| cfg.auto_layer);
@@ -457,6 +562,7 @@ fn hold_slot(sh: &Shell, slot: u8) {
 /// Config yerine geçince geçersiz kalan durumlar.
 pub fn reset_transient(sh: &Shell, win: &AppWindow) {
     sh.screen.drag.set(None);
+    sh.screen.image_drag.set(None);
     sh.screen.confirm.borrow_mut().take();
     let g = win.global::<ScreenState>();
     g.set_confirm_text("".into());
@@ -511,6 +617,11 @@ fn draw_with(sh: &Shell, win: &AppWindow, st: &EditState) {
         return;
     }
     let g = win.global::<ScreenState>();
+    if g.get_show_gif() {
+        draw_gif_preview(sh);
+        g.set_has_selection(false);
+        return;
+    }
     let mut slot = sh.screen.renderer.borrow_mut();
     if slot.is_none() {
         match Renderer::new() {
@@ -549,6 +660,302 @@ fn render(renderer: &mut Renderer, design: &Design, values: &Values) -> (Image, 
     let out = renderer.render(design, values);
     let buffer = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&out.rgb, 128, 128);
     (Image::from_rgb8(buffer), out.warnings.join("\n"))
+}
+
+/// GIF önizlemesi: ilk karenin bellekteki kopyası, cihaza gidecek kareyle aynı
+/// `render_placed` formülüyle 128×128 çizilir.
+fn draw_gif_preview(sh: &Shell) {
+    let Some(win) = sh.win.upgrade() else {
+        return;
+    };
+    let g = win.global::<ScreenState>();
+    let gif = sh.screen.gif.borrow();
+    let Some(state) = gif.as_ref() else {
+        g.set_gif_preview(Image::default());
+        return;
+    };
+    let rgb = apex_screen::render_placed(
+        &state.first,
+        [0, 0, 0],
+        state.fit,
+        state.zoom,
+        state.offset_x,
+        state.offset_y,
+    );
+    let buffer = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&rgb, 128, 128);
+    g.set_gif_preview(Image::from_rgb8(buffer));
+}
+
+/// Ekrandaki akıcılık sırası: 0 Hızlı, 1 Dengeli, 2 Tüm kareler.
+fn quality_of(choice: i32) -> GifQuality {
+    match choice {
+        0 => GifQuality::Fast,
+        1 => GifQuality::Balanced,
+        _ => GifQuality::Full,
+    }
+}
+
+fn quality_index(quality: GifQuality) -> i32 {
+    match quality {
+        GifQuality::Fast => 0,
+        GifQuality::Balanced => 1,
+        GifQuality::Full => 2,
+    }
+}
+
+/// Yeni GIF için varsayılan akıcılık: 60'tan çok kare varsa Dengeli, değilse tüm kareler.
+fn default_gif_quality(source_frames: usize) -> GifQuality {
+    if source_frames > 60 {
+        GifQuality::Balanced
+    } else {
+        GifQuality::Full
+    }
+}
+
+/// Ekrandaki sıraya göre seçeneklerin (kare sayısı, süre ms) özeti.
+fn gif_stats(frames: &[(Vec<u8>, u8)]) -> [(usize, u64); 3] {
+    [
+        GifQuality::Fast,
+        GifQuality::Balanced,
+        GifQuality::Full,
+    ]
+    .map(|q| apex_screen::decimated_stats(frames, q))
+}
+
+fn is_gif(sh: &Shell) -> bool {
+    sh.win
+        .upgrade()
+        .is_some_and(|w| w.global::<ScreenState>().get_show_gif())
+}
+
+/// Aktif görüntünün (sabit resim ya da GIF) yerleştirmesi.
+fn active_placement(sh: &Shell) -> Option<Placement> {
+    let win = sh.win.upgrade()?;
+    let g = win.global::<ScreenState>();
+    if g.get_show_gif() {
+        let gif = sh.screen.gif.borrow();
+        let s = gif.as_ref()?;
+        Some(Placement {
+            fit: s.fit,
+            zoom: s.zoom,
+            offset_x: s.offset_x,
+            offset_y: s.offset_y,
+        })
+    } else {
+        let st = sh.state.borrow();
+        let bg = &st.design()?.background;
+        Some(Placement {
+            fit: bg.fit,
+            zoom: bg.zoom,
+            offset_x: bg.offset_x,
+            offset_y: bg.offset_y,
+        })
+    }
+}
+
+fn can_move_image(sh: &Shell) -> bool {
+    let Some(win) = sh.win.upgrade() else {
+        return false;
+    };
+    if win.global::<ScreenState>().get_show_gif() {
+        sh.screen.gif.borrow().is_some()
+    } else {
+        sh.state
+            .borrow()
+            .design()
+            .is_some_and(|d| d.background.image.is_some())
+    }
+}
+
+/// Sabit resmin kaynak boyutları (çizicideki önbellek boyutuyla aynı).
+fn static_image_dims(sh: &Shell) -> Option<(u32, u32)> {
+    let has_image = sh
+        .state
+        .borrow()
+        .design()
+        .is_some_and(|d| d.background.image.is_some());
+    if !has_image {
+        return None;
+    }
+    sh.screen
+        .picture_size
+        .get()
+        .map(|(w, h)| apex_screen::cached_dimensions(w, h))
+}
+
+fn clamp_placement(p: Placement, dims: Option<(u32, u32)>) -> Placement {
+    let zoom = apex_screen::clamp_zoom(p.zoom);
+    let (offset_x, offset_y) = match dims {
+        Some((w, h)) if w > 0 && h > 0 => {
+            apex_screen::clamp_offset(w, h, p.fit, zoom, p.offset_x, p.offset_y)
+        }
+        _ => (p.offset_x, p.offset_y),
+    };
+    Placement {
+        zoom,
+        offset_x,
+        offset_y,
+        ..p
+    }
+}
+
+fn set_placement_ui(g: &ScreenState<'_>, p: Placement) {
+    g.set_picture_fit(choice_of(p.fit));
+    let zoom = f32::from(p.zoom);
+    if (g.get_picture_zoom() - zoom).abs() > 0.01 {
+        g.set_picture_zoom(zoom);
+    }
+}
+
+/// Yerleştirmeyi uygular: sabit resimde tasarıma yazar, GIF'te oturumda tutar.
+/// Zoom ya da fit değişince kaydırma sınırlara yeniden çekilir.
+fn apply_placement(sh: &Shell, p: Placement) -> bool {
+    let Some(win) = sh.win.upgrade() else {
+        return false;
+    };
+    let g = win.global::<ScreenState>();
+    if g.get_show_gif() {
+        let dims = {
+            let gif = sh.screen.gif.borrow();
+            gif.as_ref().map(|s| (s.first.width(), s.first.height()))
+        };
+        let p = clamp_placement(p, dims);
+        let changed = {
+            let mut held = sh.screen.gif.borrow_mut();
+            let Some(s) = held.as_mut() else {
+                return false;
+            };
+            let changed = s.fit != p.fit
+                || s.zoom != p.zoom
+                || s.offset_x != p.offset_x
+                || s.offset_y != p.offset_y;
+            if changed {
+                s.fit = p.fit;
+                s.zoom = p.zoom;
+                s.offset_x = p.offset_x;
+                s.offset_y = p.offset_y;
+            }
+            changed
+        };
+        set_placement_ui(&g, p);
+        changed
+    } else {
+        let dims = static_image_dims(sh);
+        let p = clamp_placement(p, dims);
+        let mut changed = false;
+        {
+            let mut st = sh.state.borrow_mut();
+            st.edit_design(|d| {
+                let bg = &mut d.background;
+                changed = (bg.fit, bg.zoom, bg.offset_x, bg.offset_y)
+                    != (p.fit, p.zoom, p.offset_x, p.offset_y);
+                if changed {
+                    bg.fit = p.fit;
+                    bg.zoom = p.zoom;
+                    bg.offset_x = p.offset_x;
+                    bg.offset_y = p.offset_y;
+                }
+            });
+        }
+        set_placement_ui(&g, p);
+        changed
+    }
+}
+
+/// GIF'in akıcılık özetlerini güncel yerleştirmeyle yeniden hesaplar.
+fn recompute_gif_stats(sh: &Shell) -> bool {
+    if !is_gif(sh) {
+        return false;
+    }
+    let Some((path, fit, zoom, offset_x, offset_y)) = ({
+        let gif = sh.screen.gif.borrow();
+        gif.as_ref().map(|s| {
+            (
+                s.path.clone(),
+                s.fit,
+                s.zoom,
+                s.offset_x,
+                s.offset_y,
+            )
+        })
+    }) else {
+        return false;
+    };
+    let Ok(frames) = apex_screen::load_gif(Path::new(&path), fit, zoom, offset_x, offset_y)
+    else {
+        return false;
+    };
+    let stats = gif_stats(&frames);
+    let mut held = sh.screen.gif.borrow_mut();
+    let Some(s) = held.as_mut() else {
+        return false;
+    };
+    if s.path == path && s.fit == fit && s.zoom == zoom && s.offset_x == offset_x
+        && s.offset_y == offset_y
+    {
+        s.stats = stats;
+        return true;
+    }
+    false
+}
+
+/// Kullanıcı yakınlaştırması (slider); %100–%400 aralığında kırpılır.
+fn zoom_to(sh: &Shell, zoom: u16) {
+    let Some(p) = active_placement(sh) else {
+        return;
+    };
+    let next = Placement {
+        zoom: zoom.clamp(100, 400),
+        ..p
+    };
+    cancel_confirm(sh);
+    apply_placement(sh, next);
+    redraw(sh);
+}
+
+fn zoom_step(sh: &Shell, dir: i32) {
+    let Some(p) = active_placement(sh) else {
+        return;
+    };
+    let current = i32::from(p.zoom.clamp(100, 400));
+    let next = (current + dir.signum() * 10).clamp(100, 400) as u16;
+    zoom_to(sh, next);
+}
+
+fn center_image(sh: &Shell) {
+    let Some(p) = active_placement(sh) else {
+        return;
+    };
+    let next = Placement {
+        zoom: 100,
+        offset_x: 0,
+        offset_y: 0,
+        ..p
+    };
+    cancel_confirm(sh);
+    apply_placement(sh, next);
+    redraw(sh);
+}
+
+fn move_image_by(sh: &Shell, dx: i32, dy: i32) {
+    if !can_move_image(sh) {
+        return;
+    }
+    let Some(p) = active_placement(sh) else {
+        return;
+    };
+    let add = |start: i16, delta: i32| {
+        (i32::from(start) + delta).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+    };
+    let next = Placement {
+        offset_x: add(p.offset_x, dx),
+        offset_y: add(p.offset_y, dy),
+        ..p
+    };
+    cancel_confirm(sh);
+    if apply_placement(sh, next) {
+        redraw(sh);
+    }
 }
 
 /// Resim görünümünün sığdırma seçimi: 0 "Ekranı doldur", 1 "Tamamı görünsün".
@@ -636,26 +1043,44 @@ fn choose_gif(sh: &Shell, path: String) {
         return;
     };
     let g = win.global::<ScreenState>();
-    let frames = match apex_screen::load_gif(Path::new(&path), fit_of(g.get_picture_fit())) {
-        Ok(frames) => frames.len(),
+    let fit = fit_of(g.get_picture_fit());
+    let frames = match apex_screen::load_gif(Path::new(&path), fit, 100, 0, 0) {
+        Ok(frames) => frames,
         Err(e) => {
             sh.info(e, true);
             return;
         }
     };
-    // Önizleme: ilk kare.
-    let preview = apex_screen::load_image(Path::new(&path)).map(|img| {
-        Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-            img.as_raw(),
-            img.width(),
-            img.height(),
-        ))
-    });
-    g.set_gif_preview(preview.unwrap_or_default());
-    g.set_gif_info(format!("{} · {frames} kare", file_name(&path)).into());
+    let source_count = frames.len();
+    let stats = gif_stats(&frames);
+    drop(frames);
+    let first = match apex_screen::load_gif_first(Path::new(&path)) {
+        Ok(img) => img,
+        Err(e) => {
+            sh.info(e, true);
+            return;
+        }
+    };
+    let name = file_name(&path);
+    let quality = default_gif_quality(source_count);
+    let state = GifState {
+        path,
+        name,
+        first,
+        stats,
+        fit,
+        zoom: 100,
+        offset_x: 0,
+        offset_y: 0,
+    };
+    *sh.screen.gif.borrow_mut() = Some(state);
+    g.set_gif_quality(quality_index(quality));
+    g.set_picture_fit(choice_of(fit));
+    g.set_picture_zoom(100.0);
+    g.set_has_selection(false);
     g.set_gif_chosen(true);
     g.set_show_gif(true);
-    *sh.screen.gif.borrow_mut() = Some(path);
+    draw_gif_preview(sh);
     sync_send(sh);
 }
 
@@ -820,6 +1245,9 @@ fn set_busy(sh: &Shell, busy: bool, percent: u8) {
     let pct = percent.min(100);
     sh.screen.busy.set(busy);
     sh.screen.progress.set(pct);
+    if !busy {
+        sh.screen.send_start.set(None);
+    }
     if let Some(w) = sh.win.upgrade() {
         let g = w.global::<ScreenState>();
         g.set_busy(busy);
@@ -866,6 +1294,14 @@ fn sync_send(sh: &Shell) {
     } else {
         ("", false)
     };
+    let remaining_ms = if busy && !g.get_erasing() {
+        sh.screen.send_start.get().and_then(|start| {
+            let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            view::remaining_ms(elapsed, sh.screen.progress.get())
+        })
+    } else {
+        None
+    };
     let (text, tone) = view::send_line(&view::SendIn {
         has_media,
         is_gif,
@@ -873,6 +1309,7 @@ fn sync_send(sh: &Shell) {
         busy,
         erasing: g.get_erasing(),
         progress: sh.screen.progress.get(),
+        remaining_ms,
         result: result_str,
         result_error,
         confirm: confirm.as_str(),
@@ -882,18 +1319,29 @@ fn sync_send(sh: &Shell) {
     g.set_send_text(text.into());
     g.set_send_tone(tone);
 
-    let info = if is_gif {
-        let gi = g.get_gif_info();
-        if gi.is_empty() {
-            String::new()
-        } else {
-            format!("{gi} · gönderimi yaklaşık 2 dakika sürer")
+    let (gif_info, info) = if is_gif {
+        let gif = sh.screen.gif.borrow();
+        let idx = g.get_gif_quality().clamp(0, 2) as usize;
+        match gif.as_ref() {
+            Some(s) if g.get_gif_chosen() => {
+                let (count, ms) = s.stats[idx];
+                let base = format!("{} · {} kare", s.name, count);
+                (
+                    base.clone(),
+                    format!("{base} · {} sürer", view::duration_text(ms)),
+                )
+            }
+            _ => (String::new(), String::new()),
         }
     } else if let Some((pw, ph)) = sh.screen.picture_size.get() {
-        view::file_info(pw, ph, g.get_picture_fit() == 1)
+        (
+            String::new(),
+            view::file_info(pw, ph, g.get_picture_fit() == 1),
+        )
     } else {
-        String::new()
+        (String::new(), String::new())
     };
+    g.set_gif_info(gif_info.into());
     g.set_file_info(info.into());
 }
 
@@ -947,6 +1395,9 @@ fn transmit(sh: &Rc<Shell>, req: PipeRequest) {
         set_result(sh, "Gönderilemedi: stand bağlı değil.", true);
         return;
     }
+    sh.screen
+        .send_start
+        .set((req != PipeRequest::ScreenErase).then(Instant::now));
     sh.request(req.clone(), move |sh, res| {
         sh.screen.sending.set(false);
         // `next`: onaylanırsa yollanacak istek (sorulan onayın bayrağı işli).
@@ -1125,6 +1576,21 @@ mod tests {
         assert_eq!(fit_of(1), Fit::Contain);
         assert_eq!(choice_of(Fit::Contain), 1);
         assert_eq!(choice_of(Fit::Cover), 0);
+    }
+
+    #[test]
+    fn gif_quality_maps_and_defaults_by_frame_count() {
+        assert_eq!(quality_of(0), GifQuality::Fast);
+        assert_eq!(quality_of(1), GifQuality::Balanced);
+        assert_eq!(quality_of(2), GifQuality::Full);
+        assert_eq!(quality_of(99), GifQuality::Full);
+        assert_eq!(quality_index(GifQuality::Fast), 0);
+        assert_eq!(quality_index(GifQuality::Balanced), 1);
+        assert_eq!(quality_index(GifQuality::Full), 2);
+        assert_eq!(default_gif_quality(1), GifQuality::Full);
+        assert_eq!(default_gif_quality(60), GifQuality::Full);
+        assert_eq!(default_gif_quality(61), GifQuality::Balanced);
+        assert_eq!(default_gif_quality(194), GifQuality::Balanced);
     }
 
     #[test]
