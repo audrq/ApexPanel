@@ -320,6 +320,188 @@ pub fn load_gif_first(path: &Path) -> Result<RgbaImage, String> {
     first.ok_or_else(|| format!("GIF içinde kare bulunamadı: '{}'", path.display()))
 }
 
+/// GIF'in tek çözümle elde edilen özeti: ilk kare (önbellek boyutuna küçültülmüş),
+/// tüm karelerin kaynak içerik dikdörtgeni (None = tam ekran) ve ekrandaki sıra için
+/// kare sayıları `[Hızlı, Dengeli, Tüm kareler]`.
+pub struct GifAnalysis {
+    pub first: RgbaImage,
+    pub source_rect: Option<Rect>,
+    pub counts: [usize; 3],
+    pub source_frames: usize,
+}
+
+fn source_bounds(raw: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+    let wu = w as usize;
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0u32, 0u32);
+    for (i, px) in raw.as_chunks::<4>().0.iter().enumerate() {
+        if px[3] != 0 && (px[0] | px[1] | px[2]) != 0 {
+            let x = (i % wu) as u32;
+            let y = (i / wu) as u32;
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+    }
+    (right > 0).then_some((left, top, right, bottom))
+}
+
+/// GIF dosyasını bir kez çözer: ilk kare hazır olunca `on_first` çağrılır, ardından
+/// tüm karelerin kaynak dikdörtgeni ve üç akıcılık seçeneğinin kare sayıları hesaplanır.
+/// Kareler ölçeklenmiş halde bellekte tutulmaz; 194 kaynak kare sınırı geçerlidir.
+pub fn analyze_gif(
+    path: &Path,
+    on_first: impl FnOnce(&RgbaImage),
+) -> Result<GifAnalysis, String> {
+    let mut frames: Vec<(Vec<u8>, u8)> = Vec::new();
+    let mut first: Option<RgbaImage> = None;
+    let mut on_first = Some(on_first);
+    let mut bounds: Option<(u32, u32, u32, u32)> = None;
+    let mut blank = false;
+    each_gif_frame(path, None, |canvas, w, h, delay_ms| {
+        let (sw, sh) = render::cached_dimensions(w, h);
+        let prepared = if (sw, sh) == (w, h) {
+            None
+        } else {
+            let img = RgbaImage::from_raw(w, h, canvas.to_vec())
+                .ok_or_else(|| "GIF karesi okunamadı".to_string())?;
+            Some(render::shrink(img))
+        };
+        {
+            let raw = prepared.as_ref().map_or(canvas, |img| img.as_raw());
+            match source_bounds(raw, sw, sh) {
+                Some((l, t, r, b)) => {
+                    bounds = Some(match bounds {
+                        Some((ol, ot, or, ob)) => (ol.min(l), ot.min(t), or.max(r), ob.max(b)),
+                        None => (l, t, r, b),
+                    });
+                }
+                None => blank = true,
+            }
+        }
+        let rgb = {
+            let raw = prepared.as_ref().map_or(canvas, |img| img.as_raw());
+            scale_to_screen(raw, sw, sh, Fit::Contain, 100, 0, 0)
+        };
+        frames.push((rgb, delay_ms));
+        if first.is_none() {
+            let img = match prepared {
+                Some(img) => img,
+                None => RgbaImage::from_raw(sw, sh, canvas.to_vec())
+                    .ok_or_else(|| "GIF karesi okunamadı".to_string())?,
+            };
+            if let Some(cb) = on_first.take() {
+                cb(&img);
+            }
+            first = Some(img);
+        }
+        Ok(())
+    })?;
+    let first =
+        first.ok_or_else(|| format!("GIF içinde kare bulunamadı: '{}'", path.display()))?;
+    let source_frames = frames.len();
+    let counts = [
+        decimation_plan(&frames, GifQuality::Fast).len(),
+        decimation_plan(&frames, GifQuality::Balanced).len(),
+        decimation_plan(&frames, GifQuality::Full).len(),
+    ];
+    let source_rect = if blank {
+        None
+    } else {
+        bounds.map(|(l, t, r, b)| Rect {
+            left: l.min(u32::from(u16::MAX)) as u16,
+            top: t.min(u32::from(u16::MAX)) as u16,
+            right: r.min(u32::from(u16::MAX)) as u16,
+            bottom: b.min(u32::from(u16::MAX)) as u16,
+        })
+    };
+    Ok(GifAnalysis {
+        first,
+        source_rect,
+        counts,
+        source_frames,
+    })
+}
+
+fn skip_gif_sub_blocks(data: &[u8], mut p: usize) -> Result<usize, String> {
+    loop {
+        let len = *data
+            .get(p)
+            .ok_or_else(|| "GIF dosyası eksik".to_string())? as usize;
+        p += 1;
+        if len == 0 {
+            return Ok(p);
+        }
+        p = p
+            .checked_add(len)
+            .filter(|&end| end <= data.len())
+            .ok_or_else(|| "GIF dosyası eksik".to_string())?;
+    }
+}
+
+/// GIF verisindeki kare (görüntü tanımlayıcı) sayısını çözmeden sayar.
+pub fn count_gif_frames(data: &[u8]) -> Result<usize, String> {
+    if data.len() < 6 || (&data[..6] != b"GIF87a" && &data[..6] != b"GIF89a") {
+        return Err("GIF başlığı yok".into());
+    }
+    if data.len() < 13 {
+        return Err("GIF dosyası eksik".into());
+    }
+    let packed = data[10];
+    let mut p = 13usize;
+    if packed & 0x80 != 0 {
+        let table = 3usize
+            .checked_mul(1usize << ((packed & 7) + 1))
+            .ok_or_else(|| "GIF dosyası bozuk".to_string())?;
+        p = p
+            .checked_add(table)
+            .filter(|&end| end <= data.len())
+            .ok_or_else(|| "GIF dosyası eksik".to_string())?;
+    }
+    let mut count = 0usize;
+    loop {
+        let block = *data
+            .get(p)
+            .ok_or_else(|| "GIF dosyası eksik".to_string())?;
+        match block {
+            0x3B => break,
+            0x21 => {
+                p = p
+                    .checked_add(2)
+                    .filter(|&v| v <= data.len())
+                    .ok_or_else(|| "GIF dosyası eksik".to_string())?;
+                p = skip_gif_sub_blocks(data, p)?;
+            }
+            0x2C => {
+                count += 1;
+                let packed = *data
+                    .get(p + 9)
+                    .ok_or_else(|| "GIF dosyası eksik".to_string())?;
+                p += 10;
+                if packed & 0x80 != 0 {
+                    let table = 3usize
+                        .checked_mul(1usize << ((packed & 7) + 1))
+                        .ok_or_else(|| "GIF dosyası bozuk".to_string())?;
+                    p = p
+                        .checked_add(table)
+                        .filter(|&end| end <= data.len())
+                        .ok_or_else(|| "GIF dosyası eksik".to_string())?;
+                }
+                p = p
+                    .checked_add(1)
+                    .filter(|&v| v <= data.len())
+                    .ok_or_else(|| "GIF dosyası eksik".to_string())?;
+                p = skip_gif_sub_blocks(data, p)?;
+            }
+            _ => return Err("GIF bloğu tanınmadı".into()),
+        }
+    }
+    if count == 0 {
+        return Err("GIF içinde kare bulunamadı".into());
+    }
+    Ok(count)
+}
+
 fn union(a: Rect, b: Rect) -> Rect {
     Rect {
         left: a.left.min(b.left),
@@ -349,6 +531,28 @@ pub fn duration_ms_for(frame_count: usize, rect: Rect) -> u64 {
 /// Bir RGB karesinin içerik dikdörtgeninden süre tahmini (ms); ilk kare yaklaşımı için.
 pub fn duration_ms_for_rgb(frame_count: usize, rgb: &[u8]) -> u64 {
     duration_ms_for(frame_count, content_rect(rgb))
+}
+
+/// Kaynak içerik dikdörtgenini verilen yerleştirmeyle 128×128'e yansıtıp süre tahmini (ms).
+#[allow(clippy::too_many_arguments)]
+pub fn duration_ms_from_source(
+    source_rect: Option<Rect>,
+    src_w: u32,
+    src_h: u32,
+    fit: Fit,
+    zoom: u16,
+    offset_x: i16,
+    offset_y: i16,
+    frame_count: usize,
+) -> u64 {
+    let rect = match source_rect {
+        Some(rect) => crate::place::project_source_rect(
+            rect, src_w, src_h, fit, zoom, offset_x, offset_y,
+        )
+        .unwrap_or(Rect::FULL),
+        None => Rect::FULL,
+    };
+    duration_ms_for(frame_count, rect)
 }
 
 /// Karelerin `content_rect` birleşiminden gönderim süresi tahmini (ms).
@@ -624,12 +828,45 @@ mod tests {
 
     #[test]
     fn first_frame_rect_estimate_changes_with_contain_zoom() {
-        let img = RgbaImage::from_pixel(2, 1, image::Rgba([255, 255, 255, 255]));
-        let small = crate::render_placed(&img, [0, 0, 0], Fit::Contain, 100, 0, 0);
-        let large = crate::render_placed(&img, [0, 0, 0], Fit::Contain, 200, 0, 0);
-        // 2×1 görsel Contain %100'de 128×64 (ekranın yarısı), %200'de ekranı doldurur.
-        assert!(duration_ms_for_rgb(95, &large) > duration_ms_for_rgb(95, &small));
-        assert_eq!(duration_ms_for_rgb(0, &large), 0);
+        let r = Rect {
+            left: 0,
+            top: 0,
+            right: 2,
+            bottom: 1,
+        };
+        let small = duration_ms_from_source(Some(r), 2, 1, Fit::Contain, 100, 0, 0, 95);
+        let large = duration_ms_from_source(Some(r), 2, 1, Fit::Contain, 200, 0, 0, 95);
+        // 2×1 görsel Contain %100'de ekranın yarısı, %200'de ekranı doldurur.
+        assert!(large > small, "{small} → {large}");
+        assert_eq!(duration_ms_from_source(None, 2, 1, Fit::Contain, 100, 0, 0, 95), 193_731);
+    }
+
+    #[test]
+    fn analyze_and_count_gif_frames() {
+        let t = TmpDir::new("analyze");
+        let path = t.0.join("iki.gif");
+        std::fs::write(&path, make_gif(2, 10)).unwrap();
+        assert_eq!(count_gif_frames(&std::fs::read(&path).unwrap()), Ok(2));
+        assert_eq!(count_gif_frames(b"GIF89a"), Err("GIF dosyası eksik".into()));
+        let mut first_seen = 0;
+        let analysis = analyze_gif(&path, |first| {
+            first_seen += 1;
+            assert_eq!(first.dimensions(), (1, 1));
+        })
+        .unwrap();
+        assert_eq!(first_seen, 1);
+        assert_eq!(analysis.source_frames, 2);
+        assert_eq!(analysis.counts, [2, 2, 2]);
+        assert_eq!(analysis.first.dimensions(), (1, 1));
+        assert_eq!(
+            analysis.source_rect,
+            Some(Rect {
+                left: 0,
+                top: 0,
+                right: 1,
+                bottom: 1
+            })
+        );
     }
 
     #[test]

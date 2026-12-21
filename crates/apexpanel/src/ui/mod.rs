@@ -30,9 +30,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::null;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateMutexW, GetCurrentProcess, OpenMutexW, TerminateProcess, SYNCHRONIZATION_SYNCHRONIZE,
 };
 
 slint::include_modules!();
@@ -820,6 +821,36 @@ impl Shell {
     }
 }
 
+/// Kapanıştan sonra bekçinin flush'a tanıdığı ek süre.
+const WATCHDOG_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
+static WATCHDOG_CODE: AtomicI32 = AtomicI32::new(0);
+
+/// Pencere kapandıktan (close-requested ya da `run()` dönüşü) sonra sürecin
+/// `FLUSH_WAIT + 3 sn` içinde bitmesini garanti eder; takılırsa zorla sonlandırır.
+fn start_exit_watchdog(code: i32) {
+    WATCHDOG_CODE.store(code, Ordering::SeqCst);
+    if WATCHDOG_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let wait = FLUSH_WAIT.saturating_add(WATCHDOG_GRACE);
+    let _ = std::thread::Builder::new()
+        .name("apexpanel-bekci".into())
+        .spawn(move || {
+            std::thread::sleep(wait);
+            terminate_process(WATCHDOG_CODE.load(Ordering::SeqCst));
+        });
+}
+
+/// DLL ayrılma kilidine takılmamak için süreci doğrudan sonlandırır.
+fn terminate_process(code: i32) -> ! {
+    // SAFETY: GetCurrentProcess sözde tutamaç döndürür; TerminateProcess süreci sonlandırır.
+    unsafe {
+        TerminateProcess(GetCurrentProcess(), code as u32);
+    }
+    std::process::exit(code);
+}
+
 /// Ayar penceresini çalıştırır; çıkış kodunu döndürür.
 pub fn run() -> i32 {
     let name = wide(AYAR_KILIDI);
@@ -909,12 +940,22 @@ pub fn run() -> i32 {
     });
     shell.load_config();
 
+    // Bu pencerede kapatma iptal edilmez: close-requested hem event loop'u bitirir hem
+    // bekçiyi başlatır; pencere yalnızca gizlenip süreç takılı kalmaz.
+    pencere.window().on_close_requested(|| {
+        start_exit_watchdog(0);
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
+
     let ok = pencere.run().is_ok();
+    let code = i32::from(!ok);
+    start_exit_watchdog(code);
     shell.flush();
     // Pencere kapanınca süreç hemen biter: köprüyü beklemek (süren bir boru isteği 120 sn'ye kadar
-    // sürebilir) süreci ve tek örnek kilidini görünmez biçimde açık tutardı. Çıkışta işletim sistemi
-    // iş parçacığını, boruyu ve mutex'i serbest bırakır.
-    std::process::exit(i32::from(!ok));
+    // sürebilir) süreci ve tek örnek kilidini görünmez biçimde açık tutardı. Flush tamamlandıktan
+    // sonra DLL ayrılma kilidine takılmamak için doğrudan sonlandırılır.
+    terminate_process(code);
 }
 
 /// Yazı tipi ailelerini sistemde olana göre seçer: (gövde, başlık, simge).
