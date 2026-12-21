@@ -2,11 +2,13 @@
 //! parçasının çizdiği kodla), eklenen öğeler, gönderme ve ilerleme yoklaması.
 
 use super::model::{Drag, EditState};
-use super::{filedlg, AppWindow, ScreenState, ScreenThumb, Shell, ShellState};
+use super::{filedlg, view, AppWindow, ScreenState, ScreenThumb, Shell, ShellState};
 use crate::ipc::{PipeRequest, ScreenStatus, StatusData};
 use apex_screen::{Background, Design, Fit, Renderer, Values, WidgetKind};
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
-use slint::{ComponentHandle, Image, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{
+    ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, VecModel,
+};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
@@ -40,9 +42,15 @@ pub struct View {
     gif: RefCell<Option<String>>,
     /// Seçilen resmin asıl adı (config'teki yol kopyaya döner).
     picture_name: RefCell<Option<String>>,
+    /// Son okunan resmin piksel boyutları (`file-info` için).
+    picture_size: Cell<Option<(u32, u32)>>,
+    /// `picture_size` önbelleğinin hangi dosya yoluna ait olduğu.
+    picture_path: RefCell<Option<String>>,
     /// Gönderme isteği cevap bekliyor; bu sırada gelen ilerleme eskidir.
     sending: Cell<bool>,
     busy: Cell<bool>,
+    progress: Cell<u8>,
+    last_stand: Cell<bool>,
     polling: Cell<bool>,
     ticks: Cell<u32>,
     writes_today: Cell<u32>,
@@ -62,6 +70,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_shown(move || {
         draw(&s);
         poll(&s);
+        sync_send(&s);
     });
 
     let s = sh.clone();
@@ -156,10 +165,12 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             return;
         };
         hold_slot(&s, slot);
-        // Bekleyen onay eski yuva içindi.
+        // Bekleyen onay ve önceki sonuç eski yuva içindi.
         cancel_confirm(&s);
         if let Some(w) = s.win.upgrade() {
-            w.global::<ScreenState>().set_slot(i);
+            let g = w.global::<ScreenState>();
+            g.set_slot(i);
+            g.set_result("".into());
         }
         edit(&s, |st| st.move_auto(slot));
     });
@@ -226,6 +237,8 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                     st.edit_screen(|c| c.designs[i].background.fit = fit_of(choice));
                 }
             });
+        } else {
+            sync_send(&s);
         }
     });
     let s = sh.clone();
@@ -261,6 +274,12 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         move || {
             let ticks = s.screen.ticks.get().wrapping_add(1);
             s.screen.ticks.set(ticks);
+            // Stand bağlantı durumu arka plan kapanınca da eşitlensin.
+            if let Some(w) = s.win.upgrade() {
+                if w.global::<ShellState>().get_stand() != s.screen.last_stand.get() {
+                    sync_send(&s);
+                }
+            }
             // Yükleme sürerken her vuruşta, boşta 3 saniyede bir.
             if s.screen.busy.get() || ticks.is_multiple_of(6) {
                 poll(&s);
@@ -293,6 +312,21 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
     g.set_has_picture(image.is_some() || picture.is_some_and(|d| !d.widgets.is_empty()));
     let name = image.map(|p| picture_label(sh.screen.picture_name.borrow().as_deref(), p));
     g.set_picture_name(name.unwrap_or_default().into());
+    match image {
+        Some(p) => {
+            if sh.screen.picture_path.borrow().as_deref() != Some(p) {
+                let dims = apex_screen::load_image(Path::new(p))
+                    .ok()
+                    .map(|img| (img.width(), img.height()));
+                sh.screen.picture_size.set(dims);
+                *sh.screen.picture_path.borrow_mut() = Some(p.to_string());
+            }
+        }
+        None => {
+            sh.screen.picture_size.set(None);
+            *sh.screen.picture_path.borrow_mut() = None;
+        }
+    }
     if let Some(d) = picture.filter(|d| d.background.image.is_some()) {
         if !g.get_show_gif() {
             g.set_picture_fit(choice_of(d.background.fit));
@@ -304,6 +338,7 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
     suggest_slot(sh, &g, false);
 
     draw_with(sh, win, st);
+    sync_send(sh);
 }
 
 /// Sabitlenmemiş yuva seçimini yeniler. Kendiliğinden güncelleme açıkken eldeki resmin yuvası
@@ -345,7 +380,10 @@ fn hold_slot(sh: &Shell, slot: u8) {
 pub fn reset_transient(sh: &Shell, win: &AppWindow) {
     sh.screen.drag.set(None);
     sh.screen.confirm.borrow_mut().take();
-    win.global::<ScreenState>().set_confirm_text("".into());
+    let g = win.global::<ScreenState>();
+    g.set_confirm_text("".into());
+    g.set_overlay(0);
+    sync_send(sh);
 }
 
 /// Arka planın durum cevabından canlı değerleri alır; bilinmeyen değer eskisini silmez.
@@ -369,6 +407,7 @@ pub fn on_status(sh: &Shell, st: &StatusData) {
     if changed {
         draw(sh);
     }
+    sync_send(sh);
 }
 
 fn edit(sh: &Shell, f: impl FnOnce(&mut EditState)) {
@@ -489,7 +528,11 @@ fn check_image(sh: &Shell, path: &str) -> bool {
         r.clear_cache();
     }
     match apex_screen::load_image(Path::new(path)) {
-        Ok(_) => true,
+        Ok(img) => {
+            sh.screen.picture_size.set(Some((img.width(), img.height())));
+            *sh.screen.picture_path.borrow_mut() = Some(path.to_string());
+            true
+        }
         Err(e) => {
             sh.info(e, true);
             false
@@ -522,6 +565,7 @@ fn choose_gif(sh: &Shell, path: String) {
     g.set_gif_chosen(true);
     g.set_show_gif(true);
     *sh.screen.gif.borrow_mut() = Some(path);
+    sync_send(sh);
 }
 
 /// GIF ise GIF gönderimine, resimse "Resim" tasarımının arka planına (eklenen öğeler kalır).
@@ -605,12 +649,14 @@ fn set_result(sh: &Shell, text: &str, error: bool) {
         g.set_result_error(error);
         g.set_result(text.into());
     }
+    sync_send(sh);
 }
 
 fn set_confirm(sh: &Shell, text: &str) {
     if let Some(w) = sh.win.upgrade() {
         w.global::<ScreenState>().set_confirm_text(text.into());
     }
+    sync_send(sh);
 }
 
 fn cancel_confirm(sh: &Shell) {
@@ -619,12 +665,84 @@ fn cancel_confirm(sh: &Shell) {
 }
 
 fn set_busy(sh: &Shell, busy: bool, percent: u8) {
+    let pct = percent.min(100);
     sh.screen.busy.set(busy);
+    sh.screen.progress.set(pct);
     if let Some(w) = sh.win.upgrade() {
         let g = w.global::<ScreenState>();
         g.set_busy(busy);
-        g.set_progress(f32::from(percent.min(100)) / 100.0);
+        g.set_progress(f32::from(pct) / 100.0);
     }
+    sync_send(sh);
+}
+
+/// Adım durumlarını, dosya özetini ve gönder çubuğu metin/tonunu eşitler.
+fn sync_send(sh: &Shell) {
+    let Some(w) = sh.win.upgrade() else {
+        return;
+    };
+    let stand = w.global::<ShellState>().get_stand();
+    sh.screen.last_stand.set(stand);
+    let g = w.global::<ScreenState>();
+    let ready = g.get_ready();
+    let is_gif = g.get_show_gif();
+    let has_media = if is_gif {
+        g.get_gif_chosen()
+    } else {
+        g.get_has_picture()
+    };
+    let busy = g.get_busy();
+
+    let steps = view::screen_steps(ready, has_media, is_gif, stand, busy);
+    g.set_step1_state(steps.step1);
+    g.set_step2_enabled(steps.step2_enabled);
+    g.set_show_slots(steps.show_slots);
+    g.set_send_enabled(steps.send_enabled);
+
+    let slot = g.get_slot().clamp(0, SLOTS as i32 - 1) as u8;
+    let slot_filled = g
+        .get_thumbs()
+        .row_data(usize::from(slot))
+        .is_some_and(|t| t.present);
+    let confirm = g.get_confirm_text();
+    let raw_result = g.get_result();
+    let raw_error = g.get_error();
+    let (result_str, result_error) = if !raw_result.is_empty() {
+        (raw_result.as_str(), g.get_result_error())
+    } else if !raw_error.is_empty() {
+        (raw_error.as_str(), true)
+    } else {
+        ("", false)
+    };
+    let (text, tone) = view::send_line(&view::SendIn {
+        has_media,
+        is_gif,
+        stand,
+        busy,
+        erasing: g.get_erasing(),
+        progress: sh.screen.progress.get(),
+        result: result_str,
+        result_error,
+        confirm: confirm.as_str(),
+        slot,
+        slot_filled,
+    });
+    g.set_send_text(text.into());
+    g.set_send_tone(tone);
+
+    let info = if is_gif {
+        let gi = g.get_gif_info();
+        if gi.is_empty() {
+            String::new()
+        } else {
+            format!("{gi} · gönderimi yaklaşık 2 dakika sürer")
+        }
+    } else if let Some((pw, ph)) = sh.screen.picture_size.get() {
+        view::file_info(pw, ph, g.get_picture_fit() == 1)
+    } else {
+        String::new()
+    };
+    g.set_file_info(info.into());
 }
 
 /// Kaydedilmemiş ekran değişikliği varsa önce kaydeder (arka plan tasarımı config'ten okur).
@@ -633,13 +751,13 @@ fn submit(sh: &Rc<Shell>, req: PipeRequest) {
         return;
     }
     cancel_confirm(sh);
-    set_busy(sh, true, 0);
     if let Some(w) = sh.win.upgrade() {
         let g = w.global::<ScreenState>();
         g.set_erasing(req == PipeRequest::ScreenErase);
         g.set_error("".into());
         g.set_result("".into());
     }
+    set_busy(sh, true, 0);
     let unsaved = sh.state.borrow().screen_unsaved();
     if unsaved {
         sh.save_screen_then(move |sh, ok| {
@@ -727,33 +845,25 @@ fn apply_status(sh: &Shell, st: ScreenStatus) {
     }
     let finished = sh.screen.busy.get() && !st.busy;
     let erased = g.get_erasing();
-    set_busy(sh, st.busy, st.progress);
     g.set_erasing(st.erasing);
+    set_busy(sh, st.busy, st.progress);
     if finished && st.error.is_none() {
         let done = if erased {
             "Ekran temizlendi."
         } else {
-            "Yükleme tamamlandı."
+            "✓ Gönderildi. Standın tuşuyla resim ekranına geçin."
         };
         set_result(sh, done, false);
     }
     g.set_error(st.error.or(st.warning).unwrap_or_default().into());
+    sync_send(sh);
 }
 
 fn write_info(st: &ScreenStatus) -> String {
-    let mut text = format!(
-        "Ekran içeriği kalıcı belleğe yazılır; ömrü korumak için güncellemeler sınırlıdır: bugün \
-         {}/{} otomatik. Elle gönderimlerle bugün {} (50'yi aşınca her gönderimde onay sorulur), \
-         toplam {}.",
-        st.auto_today, st.daily_cap, st.writes_today, st.writes_total
-    );
-    if let Some(s) = st.next_auto_s.filter(|&s| s > 0) {
-        text.push_str(&format!(
-            " Sonraki otomatik yazma en erken {} dk sonra.",
-            s.div_ceil(60)
-        ));
-    }
-    text
+    format!(
+        "Bugün {} yazma · toplam {}.",
+        st.writes_today, st.writes_total
+    )
 }
 
 /// Küçük resimleri yalnızca dosyalar değiştiyse yeniden okur.
@@ -789,7 +899,7 @@ fn set_thumbs(g: &ScreenState<'_>, paths: &[Option<&str>]) {
                 .and_then(|p| apex_screen::load_image(Path::new(p)).ok());
             ScreenThumb {
                 label: if i < 5 {
-                    format!("Katman {}", i + 1).into()
+                    format!("Yuva {}", i + 1).into()
                 } else {
                     "GIF".into()
                 },
@@ -849,5 +959,15 @@ mod tests {
         assert_eq!(picture_label(Some("a.png"), "x/img-1.png"), "a.png");
         assert_eq!(picture_label(None, "x/img-1.png"), "Kayıtlı resim");
         assert_eq!(picture_label(None, "x/kedi.png"), "kedi.png");
+    }
+
+    #[test]
+    fn write_info_is_short_summary() {
+        let st = ScreenStatus {
+            writes_today: 3,
+            writes_total: 12,
+            ..ScreenStatus::default()
+        };
+        assert_eq!(write_info(&st), "Bugün 3 yazma · toplam 12.");
     }
 }
