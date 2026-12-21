@@ -314,6 +314,10 @@ export component Chip inherits Rectangle {
             y: (parent.height - self.height) / 2;
             border-radius: 10px;
             background: x-touch.has-hover && root.enabled ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-enabled: root.enabled;
+            accessible-label: root.text + " kaldır";
+            accessible-action-default => { root.removed(); }
             Icon {
                 width: 100%;
                 height: 100%;
@@ -339,6 +343,10 @@ export component Chip inherits Rectangle {
         width: 0px;
         enabled: root.enabled;
         key-pressed(event) => {
+            if (root.removable && (event.text == Key.Delete || event.text == Key.Backspace)) {
+                root.removed();
+                return accept;
+            }
             if (event.text == Key.Space || event.text == Key.Return) {
                 root.clicked();
                 return accept;
@@ -526,42 +534,66 @@ export component ClickCard inherits Rectangle {
 }
 
 // Onay penceresi: pencere kökünde konumlanır; `#000000a0` örtü + ortada kart (iç 20). Çocuklar
-// gövde ve sağa dizili düğmeler; örtü altındaki pencereye tıklamayı geçirmez.
+// gövde ve sağa dizili düğmeler; örtü altındaki pencereye tıklamayı geçirmez ve Esc kapatır.
 export component DialogOverlay inherits Rectangle {
     in property <string> title;
     in property <length> card-width: 420px;
+    // İçinde odak alan metin girişi varsa `false` verilebilir; yoksa açılışta odaklanır.
+    in property <bool> auto-focus: true;
+    callback dismissed();
 
     x: 0;
     y: 0;
     width: 100%;
     height: 100%;
     background: #000000a0;
+    forward-focus: dlg-fs;
 
-    TouchArea { }
-    VerticalLayout {
-        alignment: center;
-        HorizontalLayout {
+    init => {
+        if (root.auto-focus) {
+            dlg-fs.focus();
+        }
+    }
+
+    TouchArea {
+        clicked => { dlg-fs.focus(); }
+    }
+    dlg-fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismissed();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: root.card-width;
-                background: Theme.surface;
-                border-width: 1px;
-                border-color: Theme.line2;
-                border-radius: 8px;
-                VerticalLayout {
-                    padding: 20px;
-                    spacing: 8px;
-                    Text {
-                        text: root.title;
-                        color: Theme.fg;
-                        font-family: Theme.font-display;
-                        font-size: 17px;
-                        font-weight: 600;
-                        height: 24px;
-                        vertical-alignment: center;
-                        accessible-role: none;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: root.card-width;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.line2;
+                    border-radius: 8px;
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 8px;
+                        Text {
+                            text: root.title;
+                            color: Theme.fg;
+                            font-family: Theme.font-display;
+                            font-size: 17px;
+                            font-weight: 600;
+                            min-height: 24px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                        @children
                     }
-                    @children
                 }
             }
         }
