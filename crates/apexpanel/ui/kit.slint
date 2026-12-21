@@ -5,13 +5,16 @@ import { ShellState } from "state.slint";
 import { Button, Icon, FocusRing } from "widgets.slint";
 import { ScrollView } from "std-widgets.slint";
 
-// Kart: `surface` dolgu, 1 px `line`, köşe 8. `title` varsa 48 px başlık satırı; satırı ayıran
+// Kart: `surface` dolgu, 1 px `line`, köşe 8. `title` varsa başlık satırı; satırı ayıran
 // çizgiyi ilk SettingRow'un üst çizgisi çizer. `inner` yan, `inner-y` üst/alt iç boşluk.
+// `fill: true` iken kart içeriği kalan yüksekliği paylaşır (varsayılan `false`, mevcut davranış).
 export component Card inherits Rectangle {
     in property <string> title;
     // Başlığın sağında yardımcı yazı.
     in property <string> note;
-    in property <length> inner: 16px;
+    in property <bool> wide: false;
+    in property <bool> fill: false;
+    in property <length> inner: root.wide ? 20px : 16px;
     in property <length> inner-y: 0px;
 
     background: Theme.surface;
@@ -24,15 +27,16 @@ export component Card inherits Rectangle {
         padding-right: root.inner;
         padding-top: root.inner-y;
         padding-bottom: root.inner-y;
-        alignment: start;
+        alignment: root.fill ? LayoutAlignment.stretch : LayoutAlignment.start;
         if root.title != "": HorizontalLayout {
-            height: 48px;
+            height: root.wide ? 52px : 48px;
+            vertical-stretch: 0;
             spacing: 8px;
             Text {
                 text: root.title;
                 color: Theme.fg;
                 font-family: Theme.font-display;
-                font-size: 15px;
+                font-size: root.wide ? Theme.card-title-size-wide : Theme.card-title-size;
                 font-weight: 600;
                 vertical-alignment: center;
                 overflow: elide;
@@ -41,7 +45,7 @@ export component Card inherits Rectangle {
             if root.note != "": Text {
                 text: root.note;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: root.wide ? Theme.hint-size-wide : Theme.hint-size;
                 vertical-alignment: center;
                 horizontal-alignment: right;
                 overflow: elide;
@@ -61,6 +65,7 @@ export component SettingRow {
     in property <bool> enabled: true;
     // İlk satırda kart başlığından ayıran çizgi; başlıksız kartın ilk satırında `false`.
     in property <bool> top-line: true;
+    in property <bool> wide: false;
 
     VerticalLayout {
         if root.top-line: Rectangle {
@@ -68,9 +73,9 @@ export component SettingRow {
             background: Theme.line;
         }
         HorizontalLayout {
-            min-height: 52px;
-            padding-top: 10px;
-            padding-bottom: 10px;
+            min-height: root.wide ? 58px : 52px;
+            padding-top: root.wide ? 12px : 10px;
+            padding-bottom: root.wide ? 12px : 10px;
             spacing: 16px;
             VerticalLayout {
                 horizontal-stretch: 1;
@@ -79,13 +84,13 @@ export component SettingRow {
                 Text {
                     text: root.label;
                     color: root.enabled ? Theme.fg : Theme.muted;
-                    font-size: 13px;
+                    font-size: root.wide ? Theme.text-size-wide : Theme.text-size;
                     wrap: word-wrap;
                 }
                 if root.help != "": Text {
                     text: root.help;
                     color: Theme.muted;
-                    font-size: 12px;
+                    font-size: root.wide ? Theme.hint-size-wide : Theme.hint-size;
                     wrap: word-wrap;
                 }
             }
@@ -100,13 +105,14 @@ export component SettingRow {
 }
 
 // Sayfa başlığı bandı: solda başlık + 1 satır açıklama, sağda eylem alanı. En az 56 px; altında
-// toplam 16 px boşluk bırakır (4 px burada + PageBody'nin kartlar arası 12 px'i).
+// toplam 16 px boşluk bırakır (4 px burada + PageBody'nin kartlar arası boşluğu).
 export component PageHeader {
     in property <string> title;
     in property <string> subtitle;
+    in property <bool> wide: false;
 
     HorizontalLayout {
-        min-height: 56px;
+        min-height: root.wide ? 60px : 56px;
         padding-bottom: 4px;
         spacing: 16px;
         VerticalLayout {
@@ -116,16 +122,16 @@ export component PageHeader {
                 text: root.title;
                 color: Theme.fg;
                 font-family: Theme.font-display;
-                font-size: 22px;
+                font-size: root.wide ? Theme.page-title-size-wide : Theme.page-title-size;
                 font-weight: 600;
-                height: 28px;
+                height: root.wide ? 32px : 28px;
                 vertical-alignment: center;
                 overflow: elide;
             }
             if root.subtitle != "": Text {
                 text: root.subtitle;
                 color: Theme.muted;
-                font-size: 13px;
+                font-size: root.wide ? Theme.text-size-wide : Theme.text-size;
                 wrap: word-wrap;
             }
         }
@@ -141,10 +147,20 @@ export component PageHeader {
     }
 }
 
-// Sayfa gövdesi: sol/sağ 24, üst 20, en çok 760 px genişlik, sola yaslı, kartlar arası 12.
-// `scroll: false` ise içerik görünür alana sığdırılır (Ekran sayfası kendi kaydırmasını yapar).
+// Sayfa gövdesi: sol/sağ 24, üst 20, alt 12; üst sınır yok, içerik sağ kenara (24 px boşluk)
+// kadar uzanır. Genişlik kademeleri tek yerde `root.width` üzerinden tanımlanır (kaydırma
+// çubuğu görünürlüğüne bağlı olmadığı için pencere sürüklenirken titreme ve binding döngüsü olmaz):
+//   - < 1000 px: dar (bugünkü düzen)
+//   - >= 1000 px: geniş (`wide`)
+//   - >= 1400 px: çok geniş (`wider`)
+// `scroll: false` ise içerik görünür alana sığdırılır.
 export component PageBody inherits Rectangle {
     in property <bool> scroll: true;
+    out property <bool> wide: root.width >= 1000px;
+    out property <bool> wider: root.width >= 1400px;
+    out property <length> content-width: max(0px, sv.visible-width - 48px);
+    out property <length> viewport-height: sv.visible-height;
+    out property <length> gap: root.wider ? 16px : root.wide ? 14px : 12px;
 
     sv := ScrollView {
         HorizontalLayout {
@@ -152,11 +168,11 @@ export component PageBody inherits Rectangle {
             padding-right: 24px;
             alignment: start;
             VerticalLayout {
-                width: min(sv.visible-width - 48px, 760px);
+                width: root.content-width;
                 height: root.scroll ? self.preferred-height : sv.visible-height;
                 padding-top: 20px;
                 padding-bottom: 12px;
-                spacing: 12px;
+                spacing: root.gap;
                 alignment: start;
                 @children
             }

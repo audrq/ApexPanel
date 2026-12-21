@@ -58,90 +58,125 @@ export component AboutRestoreDialog inherits DialogOverlay {
 }
 
 export component AboutPage inherits Rectangle {
-    PageBody {
+    body := PageBody {
         PageHeader {
             title: "Uygulama";
             subtitle: "Başlatma, yedek ve program bilgileri.";
+            wide: body.wide;
         }
 
-        Card {
-            title: "Başlatma";
+        // Geniş kademede iki sütun (solda Başlatma + Yedek, sağda Hakkında); kart yükseklikleri
+        // doğal kalır. Tek örnekler x/y/width ile taşındığı için kademe geçişinde odak korunur.
+        Rectangle {
+            property <length> left-w: Math.floor((self.width - body.gap) / 2 / 1px) * 1px;
+            property <length> right-w: self.width - body.gap - self.left-w;
 
-            SettingRow {
-                label: "Windows açılınca başlat";
-                help: "Arka plan hizmeti kendiliğinden çalışır; pil uyarısı ve profil geçişi için gereklidir.";
+            height: body.wide
+                ? max(left-col.preferred-height, about-card.preferred-height)
+                : left-col.preferred-height + body.gap + about-card.preferred-height;
 
-                VerticalLayout {
-                    alignment: center;
-                    Toggle {
+            left-col := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: body.wide ? parent.left-w : parent.width;
+                height: self.preferred-height;
+                spacing: body.gap;
+
+                Card {
+                    title: "Başlatma";
+                    wide: body.wide;
+
+                    SettingRow {
                         label: "Windows açılınca başlat";
-                        checked <=> AboutState.autostart;
-                        toggled => { AboutState.autostart-toggled(self.checked); }
+                        help: "Arka plan hizmeti kendiliğinden çalışır; pil uyarısı ve profil geçişi için gereklidir.";
+                        wide: body.wide;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                label: "Windows açılınca başlat";
+                                checked <=> AboutState.autostart;
+                                toggled => { AboutState.autostart-toggled(self.checked); }
+                            }
+                        }
+                    }
+
+                    SettingRow {
+                        label: "Arka plan hizmeti";
+                        help: "Ayarları fareye uygular; pil ve DPI göstergesi de onunla çalışır.";
+                        wide: body.wide;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Pill {
+                                text: ShellState.background-running ? "Çalışıyor" : "Çalışmıyor";
+                                tone: ShellState.background-running ? 1 : 0;
+                                dot: true;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: "Başlat";
+                                wide: body.wide;
+                                enabled: !ShellState.background-running;
+                                clicked => { AboutState.start-background-clicked(); }
+                            }
+                        }
+                    }
+                }
+
+                Card {
+                    title: "Yedek";
+                    wide: body.wide;
+
+                    SettingRow {
+                        label: AboutState.backup-label == "" || AboutState.backup-label == "Henüz yedek alınmadı"
+                            ? "Henüz yedek alınmadı"
+                            : "Son yedek: " + AboutState.backup-label;
+                        help: "İlk yazmadan önce alınan fare ayarları.";
+                        wide: body.wide;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: AboutState.restoring ? "Geri yükleniyor…" : "Yedekten geri yükle…";
+                                wide: body.wide;
+                                enabled: !AboutState.restoring;
+                                clicked => { AboutState.restore-confirm = true; }
+                            }
+                        }
                     }
                 }
             }
 
-            SettingRow {
-                label: "Arka plan hizmeti";
-                help: "Ayarları fareye uygular; pil ve DPI göstergesi de onunla çalışır.";
+            about-card := Card {
+                x: body.wide ? parent.left-w + body.gap : 0px;
+                y: body.wide ? 0px : left-col.preferred-height + body.gap;
+                width: body.wide ? parent.right-w : parent.width;
+                height: self.preferred-height;
+                wide: body.wide;
+                title: "Hakkında";
 
-                VerticalLayout {
-                    alignment: center;
-                    Pill {
-                        text: ShellState.background-running ? "Çalışıyor" : "Çalışmıyor";
-                        tone: ShellState.background-running ? 1 : 0;
-                        dot: true;
-                    }
+                SettingRow {
+                    label: "ApexPanel " + ShellState.version;
+                    help: "AJ159 APEX için hafif, resmî olmayan ayar programı. Ajazz ile bağlantılı değildir.";
+                    wide: body.wide;
                 }
-                VerticalLayout {
-                    alignment: center;
-                    Button {
-                        text: "Başlat";
-                        enabled: !ShellState.background-running;
-                        clicked => { AboutState.start-background-clicked(); }
-                    }
-                }
-            }
-        }
 
-        Card {
-            title: "Yedek";
+                SettingRow {
+                    label: "ApexPanel'i kaldır";
+                    help: "Ayarlarınız ve yedek silinmez.";
+                    wide: body.wide;
 
-            SettingRow {
-                label: AboutState.backup-label == "" || AboutState.backup-label == "Henüz yedek alınmadı"
-                    ? "Henüz yedek alınmadı"
-                    : "Son yedek: " + AboutState.backup-label;
-                help: "İlk yazmadan önce alınan fare ayarları.";
-
-                VerticalLayout {
-                    alignment: center;
-                    Button {
-                        text: AboutState.restoring ? "Geri yükleniyor…" : "Yedekten geri yükle…";
-                        enabled: !AboutState.restoring;
-                        clicked => { AboutState.restore-confirm = true; }
-                    }
-                }
-            }
-        }
-
-        Card {
-            title: "Hakkında";
-
-            SettingRow {
-                label: "ApexPanel " + ShellState.version;
-                help: "AJ159 APEX için hafif, resmî olmayan ayar programı. Ajazz ile bağlantılı değildir.";
-            }
-
-            SettingRow {
-                label: "ApexPanel'i kaldır";
-                help: "Ayarlarınız ve yedek silinmez.";
-
-                VerticalLayout {
-                    alignment: center;
-                    Button {
-                        text: "Kaldır…";
-                        danger: true;
-                        clicked => { AboutState.uninstall-clicked(); }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Kaldır…";
+                            danger: true;
+                            wide: body.wide;
+                            clicked => { AboutState.uninstall-clicked(); }
+                        }
                     }
                 }
             }
