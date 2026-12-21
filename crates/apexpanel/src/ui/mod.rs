@@ -169,14 +169,19 @@ impl Shell {
         let Some(w) = self.win.upgrade() else {
             return;
         };
-        let (text, err, retry) = &*self.banner.borrow();
-        let hub = self.hub_error.borrow();
-        let dis = self.dismissed_hub.borrow();
-        let v = view::banner_view(text, *err, *retry, hub.as_deref(), dis.as_deref());
-        let s = w.global::<ShellState>();
-        s.set_banner_text(v.text.into());
-        s.set_banner_kind(v.kind);
-        s.set_banner_retry(v.retry);
+        let v = {
+            let (text, err, retry) = self.banner.borrow().clone();
+            let hub = self.hub_error.borrow().clone();
+            let dis = self.dismissed_hub.borrow().clone();
+            view::banner_view(&text, err, retry, hub.as_deref(), dis.as_deref())
+        };
+        {
+            let s = w.global::<ShellState>();
+            s.set_banner_text(v.text.into());
+            s.set_banner_kind(v.kind);
+            s.set_banner_retry(v.retry);
+        }
+        self.refresh_status_bar();
     }
 
     /// Mevcut uygulama durumu ve bağlantı bilgisine göre alt durum satırını yazar.
@@ -184,8 +189,15 @@ impl Shell {
         let Some(w) = self.win.upgrade() else {
             return;
         };
+        let detail_above = {
+            let (text, err, retry) = self.banner.borrow().clone();
+            let hub = self.hub_error.borrow().clone();
+            let dis = self.dismissed_hub.borrow().clone();
+            view::banner_view(&text, err, retry, hub.as_deref(), dis.as_deref()).kind == 2
+        };
+        let apply = self.apply.borrow().clone();
         let s = w.global::<ShellState>();
-        let v = view::status_view(&self.apply.borrow(), s.get_connected());
+        let v = view::status_view(&apply, s.get_connected(), detail_above);
         s.set_status_text(v.text.into());
         s.set_status_kind(v.kind);
         s.set_status_actions(v.actions);
@@ -199,7 +211,11 @@ impl Shell {
 
     /// Ekran değişikliği kaydedilmemişse onu korur; yoksa uygulama saatini döndürür.
     fn applied_or_unsaved(&self) -> view::Apply {
-        if self.state.borrow().screen_unsaved() {
+        let unsaved = {
+            let st = self.state.borrow();
+            st.screen_unsaved()
+        };
+        if unsaved {
             view::Apply::Unsaved
         } else {
             let now = crate::screen_store::local_now().0;
@@ -212,21 +228,17 @@ impl Shell {
 
     /// Ekran tuvali sürüklenirken/metin düzenlenirken `dirty` ve kaydedilmemiş durumunu eşitler.
     pub fn sync_screen_dirty(&self) {
-        let (dirty, screen_unsaved) = {
+        let (dirty, next_apply) = {
             let st = self.state.borrow();
-            (st.dirty, st.screen_unsaved())
+            let current = self.apply.borrow();
+            view::screen_sync(&st.cfg, &st.saved, &current, self.saving.get())
         };
+        self.state.borrow_mut().dirty = dirty;
         if let Some(w) = self.win.upgrade() {
             w.global::<ShellState>().set_dirty(dirty);
         }
-        if !self.saving.get()
-            && screen_unsaved
-            && !matches!(
-                *self.apply.borrow(),
-                view::Apply::Pending | view::Apply::Failed | view::Apply::Blocked(_)
-            )
-        {
-            self.set_apply(view::Apply::Unsaved);
+        if let Some(a) = next_apply {
+            self.set_apply(a);
         }
     }
 
@@ -364,35 +376,52 @@ impl Shell {
         if self.saving.get() {
             return;
         }
-        if self.state.borrow().auto_save_config().is_some() {
-            self.seen.replace(None);
-            self.auto_save();
-            return;
-        }
-        let profile = self
-            .last_status
-            .borrow()
-            .as_ref()
-            .map(|s| s.active_profile.clone())
-            .filter(|n| !n.is_empty())
-            .or_else(|| {
-                let st = self.state.borrow();
-                (!st.cfg.default_profile.is_empty()).then(|| st.cfg.default_profile.clone())
-            });
-        if let Some(name) = profile {
-            self.set_apply(view::Apply::Pending);
-            self.request(PipeRequest::ApplyProfile { name }, |sh, res| {
-                match Shell::ok_data(res) {
-                    Ok(_) => {
-                        sh.info("", false);
-                        sh.set_apply(sh.applied_or_unsaved());
-                    }
-                    Err(e) => {
-                        sh.set_apply(view::Apply::Failed);
-                        sh.info_retry(format!("Uygulanamadı: {e}"));
-                    }
+        let (has_auto_save, screen_unsaved, hub_error) = {
+            let st = self.state.borrow();
+            (
+                st.auto_save_config().is_some(),
+                st.screen_unsaved(),
+                self.hub_error
+                    .borrow()
+                    .as_deref()
+                    .is_some_and(|e| !e.is_empty()),
+            )
+        };
+        match view::retry_action(has_auto_save, screen_unsaved, hub_error) {
+            view::RetryAction::AutoSave => {
+                self.seen.replace(None);
+                self.auto_save();
+            }
+            view::RetryAction::Save => self.save(),
+            view::RetryAction::ApplyProfile => {
+                let profile = {
+                    let last = self.last_status.borrow();
+                    last.as_ref()
+                        .map(|s| s.active_profile.clone())
+                        .filter(|n| !n.is_empty())
+                        .or_else(|| {
+                            let st = self.state.borrow();
+                            (!st.cfg.default_profile.is_empty())
+                                .then(|| st.cfg.default_profile.clone())
+                        })
+                };
+                if let Some(name) = profile {
+                    self.set_apply(view::Apply::Pending);
+                    self.request(PipeRequest::ApplyProfile { name }, |sh, res| {
+                        match Shell::ok_data(res) {
+                            Ok(_) => {
+                                sh.info("", false);
+                                sh.set_apply(sh.applied_or_unsaved());
+                            }
+                            Err(e) => {
+                                sh.set_apply(view::Apply::Failed);
+                                sh.info_retry(format!("Uygulanamadı: {e}"));
+                            }
+                        }
+                    });
                 }
-            });
+            }
+            view::RetryAction::None => {}
         }
     }
 
@@ -439,11 +468,16 @@ impl Shell {
         *self.last_conn.borrow_mut() = cv.clone();
         self.background_running.set(running);
 
-        let hub_changed = *self.hub_error.borrow() != hub_err;
+        let hub_changed = {
+            let current = self.hub_error.borrow();
+            *current != hub_err
+        };
+        let dismissed = {
+            let current = self.dismissed_hub.borrow().clone();
+            view::dismissed_hub_after(hub_changed, current)
+        };
+        *self.dismissed_hub.borrow_mut() = dismissed;
         if hub_changed {
-            if hub_err.is_none() {
-                *self.dismissed_hub.borrow_mut() = None;
-            }
             *self.hub_error.borrow_mut() = hub_err;
         }
 
@@ -467,12 +501,16 @@ impl Shell {
             self.show_banner();
         }
 
-        let changed = self.active_profile.borrow().as_str() != active.as_str();
+        let changed = {
+            let current = self.active_profile.borrow();
+            current.as_str() != active.as_str()
+        };
         if changed {
             *self.active_profile.borrow_mut() = active;
             if let Some(w) = self.win.upgrade() {
                 let st = self.state.borrow();
-                profiles_page::refresh(&w, &st, &self.active_profile.borrow());
+                let current = self.active_profile.borrow();
+                profiles_page::refresh(&w, &st, &current);
             }
         }
         if let Ok(status) = &r {
@@ -526,7 +564,14 @@ impl Shell {
     }
 
     fn save(self: &Rc<Self>) {
-        if self.saving.get() || !self.state.borrow().dirty {
+        if self.saving.get() {
+            return;
+        }
+        let dirty = {
+            let st = self.state.borrow();
+            st.dirty
+        };
+        if !dirty {
             return;
         }
         if let Some(why) = self.blocked() {
@@ -547,9 +592,13 @@ impl Shell {
     /// Yalnızca ekran bölümünü kaydeder (öteki sayfaların bekleyen düzenlemeleri uygulanmaz);
     /// sonucu `then`e bildirir.
     fn save_screen_then(self: &Rc<Self>, then: impl FnOnce(&Rc<Shell>, bool) + 'static) {
+        let profiles_empty = {
+            let st = self.state.borrow();
+            st.saved.profiles.is_empty()
+        };
         let refuse = if self.saving.get() {
             Some("Kayıt sürüyor; bitince yeniden deneyin.")
-        } else if self.state.borrow().saved.profiles.is_empty() {
+        } else if profiles_empty {
             Some("Henüz profil yok (fare bağlanınca oluşur); tasarım kaydedilemez.")
         } else {
             None
@@ -593,7 +642,11 @@ impl Shell {
                         sh.set_apply(view::Apply::Failed);
                         sh.info_retry(text);
                         // Arada yeni düzenleme yapıldıysa o da gönderilir; aynısı yinelenmez.
-                        if sent.is_some_and(|s| sh.state.borrow().has_unsent(&s)) {
+                        let has_unsent = {
+                            let st = sh.state.borrow();
+                            sent.as_ref().is_some_and(|s| st.has_unsent(s))
+                        };
+                        if has_unsent {
                             sh.seen.replace(None);
                             sh.refresh_all();
                         }
@@ -612,8 +665,13 @@ impl Shell {
                                 sh.seen.replace(None);
                                 sh.set_apply(sh.applied_or_unsaved());
                                 sh.refresh_all();
-                                if !warnings.is_empty() {
-                                    sh.info(format!("Kaydedildi. {}", warnings.join(" · ")), false);
+                                let next_banner = {
+                                    let current = sh.banner.borrow();
+                                    view::banner_after_save(&current, &warnings)
+                                };
+                                if let Some(next) = next_banner {
+                                    *sh.banner.borrow_mut() = next;
+                                    sh.show_banner();
                                 }
                                 ok = true;
                             }
@@ -655,8 +713,13 @@ impl Shell {
         });
         let sh = self.clone();
         s.on_banner_dismissed(move || {
-            if sh.banner.borrow().0.is_empty() {
-                *sh.dismissed_hub.borrow_mut() = sh.hub_error.borrow().clone();
+            let text_empty = {
+                let banner = sh.banner.borrow();
+                banner.0.is_empty()
+            };
+            if text_empty {
+                let hub = sh.hub_error.borrow().clone();
+                *sh.dismissed_hub.borrow_mut() = hub;
             } else {
                 *sh.banner.borrow_mut() = (String::new(), false, false);
             }
