@@ -59,11 +59,14 @@ component KbdButton inherits Rectangle {
     in property <bool> capturing: false;
     in property <bool> placeholder: false;
     in property <bool> enabled: true;
+    in property <int> tier: 0;
     callback clicked();
 
+    property <length> h: root.tier >= 2 ? 38px : root.tier == 1 ? 34px : 28px;
+
     min-width: 34px;
-    min-height: 28px;
-    max-height: 28px;
+    min-height: root.h;
+    max-height: root.h;
     horizontal-stretch: 0;
     border-radius: 5px;
     border-width: 1px;
@@ -78,15 +81,15 @@ component KbdButton inherits Rectangle {
     accessible-action-default => { touch.clicked(); }
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: root.tier >= 2 ? 14px : root.tier == 1 ? 12px : 10px;
+        padding-right: root.tier >= 2 ? 14px : root.tier == 1 ? 12px : 10px;
         alignment: center;
         Text {
             text: root.capturing ? "Tuşa basın… (Esc iptal)" : root.text;
             color: !root.enabled ? Theme.muted.with-alpha(0.6)
                 : root.capturing ? Theme.accent
                 : root.placeholder ? Theme.muted : Theme.fg;
-            font-size: 13px;
+            font-size: Theme.text-for(root.tier);
             font-weight: root.capturing || !root.placeholder ? 600 : 400;
             vertical-alignment: center;
             horizontal-alignment: center;
@@ -114,7 +117,7 @@ component KbdButton inherits Rectangle {
     if fs.has-focus && root.enabled: FocusRing { border-radius: 5px; }
 }
 
-// Klavye türü için üçüncü hücre: değiştirici (76 px) + "+" + yakalama kutusu (+ ikinci tuş).
+// Klavye türü için üçüncü hücre: değiştirici + "+" + yakalama kutusu (+ ikinci tuş).
 component KeyboardCell {
     in property <string> row-title;
     in-out property <int> modifier;
@@ -124,6 +127,7 @@ component KeyboardCell {
     in property <bool> cap1;
     in property <bool> enabled: true;
     in property <bool> narrow: false;
+    in property <int> tier: 0;
 
     callback modifier-selected(int);
     callback capture-started(int);
@@ -139,12 +143,13 @@ component KeyboardCell {
         alignment: center;
 
         HorizontalLayout {
-            spacing: 8px;
+            spacing: root.tier >= 2 ? 10px : 8px;
             alignment: start;
 
             ComboBox {
-                width: 76px;
+                width: root.tier >= 2 ? 128px : root.tier == 1 ? 104px : 76px;
                 horizontal-stretch: 0;
+                tier: root.tier;
                 label: "\{root.row-title}: değiştirici";
                 model: KeysState.modifier-items;
                 current-index <=> root.modifier;
@@ -154,7 +159,7 @@ component KeyboardCell {
             Text {
                 text: "+";
                 color: Theme.muted;
-                font-size: 13px;
+                font-size: Theme.text-for(root.tier);
                 vertical-alignment: center;
                 horizontal-stretch: 0;
             }
@@ -167,6 +172,7 @@ component KeyboardCell {
                     capturing: root.cap0;
                     placeholder: root.key1 == "";
                     enabled: root.enabled;
+                    tier: root.tier;
                     clicked => { root.capture-started(0); }
                 }
             }
@@ -176,6 +182,7 @@ component KeyboardCell {
                 Button {
                     text: "+ ikinci tuş";
                     flat: true;
+                    tier: root.tier;
                     enabled: root.enabled;
                     clicked => { root.capture-started(1); }
                 }
@@ -183,7 +190,7 @@ component KeyboardCell {
             if !root.second-below && (root.key2 != "" || root.cap1): Text {
                 text: "+";
                 color: Theme.muted;
-                font-size: 13px;
+                font-size: Theme.text-for(root.tier);
                 vertical-alignment: center;
                 horizontal-stretch: 0;
             }
@@ -195,6 +202,7 @@ component KeyboardCell {
                     label: "\{root.row-title}: ikinci tuş";
                     capturing: root.cap1;
                     enabled: root.enabled;
+                    tier: root.tier;
                     clicked => { root.capture-started(1); }
                 }
             }
@@ -204,6 +212,7 @@ component KeyboardCell {
                 CloseButton {
                     label: "\{root.row-title}: ikinci tuşu temizle";
                     enabled: root.enabled;
+                    tier: root.tier;
                     clicked => { root.second-cleared(); }
                 }
             }
@@ -218,6 +227,7 @@ component KeyboardCell {
                 capturing: root.cap0;
                 placeholder: root.key1 == "";
                 enabled: root.enabled;
+                tier: root.tier;
                 clicked => { root.capture-started(0); }
             }
         }
@@ -228,13 +238,14 @@ component KeyboardCell {
             if root.key2 == "" && !root.cap1: Button {
                 text: "+ ikinci tuş";
                 flat: true;
+                tier: root.tier;
                 enabled: root.enabled;
                 clicked => { root.capture-started(1); }
             }
             if root.key2 != "" || root.cap1: Text {
                 text: "+";
                 color: Theme.muted;
-                font-size: 13px;
+                font-size: Theme.text-for(root.tier);
                 vertical-alignment: center;
                 horizontal-stretch: 0;
             }
@@ -246,6 +257,7 @@ component KeyboardCell {
                     label: "\{root.row-title}: ikinci tuş";
                     capturing: root.cap1;
                     enabled: root.enabled;
+                    tier: root.tier;
                     clicked => { root.capture-started(1); }
                 }
             }
@@ -255,6 +267,7 @@ component KeyboardCell {
                 CloseButton {
                     label: "\{root.row-title}: ikinci tuşu temizle";
                     enabled: root.enabled;
+                    tier: root.tier;
                     clicked => { root.second-cleared(); }
                 }
             }
@@ -265,6 +278,17 @@ component KeyboardCell {
 export component KeysPage inherits Rectangle {
     // Dar içerik alanında (800×540) klavye hücresi satır kırarak taşmayı önler.
     property <bool> narrow: root.width < 680px;
+    // Geniş kademede tablo tam genişlik; Tuş, İşlev ve Seçenek sütunları orantılı büyür.
+    property <length> card-inner: body.wider ? 24px : body.wide ? 20px : 16px;
+    property <length> col-gap: body.wider ? 20px : body.wide ? 16px : 12px;
+    property <length> table-inner-w: max(0px, body.content-width - self.card-inner * 2);
+    property <length> col1-w: body.wider ? 240px : body.wide ? 190px : 130px;
+    property <length> col2-w: body.wide
+        ? Math.round(max(160px, (self.table-inner-w - self.col1-w - self.col-gap * 2) * 0.36) / 1px) * 1px
+        : 140px;
+    property <length> strip-h: ShellState.strip-text != ""
+        ? (body.wider ? 42px : body.wide ? 38px : 32px) + body.gap : 0px;
+    property <length> load-h: !KeysState.ready ? 22px + body.gap : 0px;
 
     // Tuş yakalama için görünmez odak kapsamı: yakalama düğmesine basılınca odağı alır.
     capture-scope := FocusScope {
@@ -288,20 +312,22 @@ export component KeysPage inherits Rectangle {
         }
     }
 
-    PageBody {
-        PageHeader {
+    body := PageBody {
+        header := PageHeader {
             title: "Tuşlar";
             subtitle: "Farenin 6 tuşuna ne yapacağını söyleyin.";
+            tier: body.tier;
 
             Text {
                 text: "Düzenlenen profil";
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: Theme.hint-for(body.tier);
                 vertical-alignment: center;
             }
             ComboBox {
-                width: 180px;
+                width: body.wider ? 240px : body.wide ? 210px : 180px;
                 horizontal-stretch: 0;
+                tier: body.tier;
                 label: "Düzenlenen profil";
                 model: KeysState.profile-names;
                 current-index <=> KeysState.profile-index;
@@ -310,229 +336,375 @@ export component KeysPage inherits Rectangle {
             }
         }
 
-        if ShellState.strip-text != "": ProfileStrip { }
+        if ShellState.strip-text != "": ProfileStrip { tier: body.tier; }
 
         if !KeysState.ready: LoadingNote { }
 
-        // Kart A: profilde tuş atamalarını aç/kapat.
-        Card {
-            SettingRow {
-                label: "Bu profilde tuşları değiştir";
-                help: "Kapalıyken farenin kendi tuş ayarlarına dokunulmaz.";
-                enabled: KeysState.ready;
-                top-line: false;
+        // Geniş kademede Kart A makul genişlikte solda, yeniden okuma eylemi sağda hizalanır;
+        // dar pencerede Kart A tam genişlik ve yeniden okuma tablonun altında durur.
+        // Tek öğeler x/y/width ile konumlanır; kademe geçişinde odak ve açık liste korunur.
+        grid := Rectangle {
+            property <length> top-card-w: body.wide
+                ? min(body.wider ? 720px : 640px, max(400px, self.width - read-btn.preferred-width - body.gap))
+                : self.width;
+            property <length> after-top-y: body.wide
+                ? max(toggle-card.preferred-height, read-btn.preferred-height)
+                : toggle-card.preferred-height;
+            property <bool> show-warn: KeysState.use-keys && KeysState.warn-text != "";
+            property <bool> show-empty: !KeysState.use-keys && body.wide;
+            property <length> warn-y: self.after-top-y + body.gap;
+            property <length> table-y: self.show-warn
+                ? self.warn-y + warn-box.preferred-height + body.gap
+                : self.after-top-y + body.gap;
+            property <length> table-avail-h: max(
+                0px,
+                body.viewport-height - 32px - header.preferred-height - body.gap
+                    - root.strip-h - root.load-h - self.table-y
+            );
+            property <length> table-header-h: body.card-title-h
+                + (body.wider ? 42px : body.wide ? 36px : 32px) + 1px;
+            property <length> table-cap-h: self.table-header-h
+                + KeysState.rows.length * body.row-cap
+                + max(0, KeysState.rows.length - 1) * 1px;
+            property <length> table-target-h: body.wide
+                ? Math.floor(min(self.table-avail-h, self.table-cap-h) / 1px) * 1px : 0px;
+            property <length> empty-target-h: self.show-empty
+                ? Math.floor(max(240px, min(self.table-avail-h, body.wider ? 520px : 400px)) / 1px) * 1px
+                : 0px;
+            property <length> bottom-y: KeysState.use-keys
+                ? self.table-y + table-wrap.preferred-height
+                : self.show-empty
+                    ? self.table-y + empty-wrap.preferred-height
+                    : self.after-top-y;
 
-                VerticalLayout {
-                    alignment: center;
-                    Toggle {
-                        label: "Bu profilde tuşları değiştir";
-                        checked <=> KeysState.use-keys;
-                        enabled: KeysState.ready;
-                        toggled => { KeysState.use-toggled(self.checked); }
-                    }
-                }
-            }
-        }
+            height: body.wide
+                ? self.bottom-y
+                : self.bottom-y + body.gap + read-btn.preferred-height;
 
-        // Desteklenmeyen kod ya da sol tık eksikliği uyarısı Kart B'nin üstünde durur.
-        if KeysState.use-keys && KeysState.warn-text != "": ErrorText {
-            text: KeysState.warn-text;
-        }
+            // Kart A: profilde tuş atamalarını aç/kapat.
+            toggle-card := Card {
+                x: 0px;
+                y: 0px;
+                width: parent.top-card-w;
+                height: self.preferred-height;
+                tier: body.tier;
 
-        // Kart B: 6 tuşluk atama tablosu.
-        if KeysState.use-keys: Card {
-            // Başlık satırı (48 px): kilit simgesi ayrı Icon ile çizilir (Segoe Fluent Icons).
-            HorizontalLayout {
-                height: 48px;
-                spacing: 8px;
-                Text {
-                    text: "Tuş atamaları";
-                    color: Theme.fg;
-                    font-family: Theme.font-display;
-                    font-size: 15px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                HorizontalLayout {
-                    horizontal-stretch: 0;
-                    spacing: 4px;
-                    alignment: end;
-                    Icon {
-                        text: "\u{E72E}";
-                        font-size: 12px;
-                        color: Theme.muted;
-                        accessible-role: none;
-                    }
-                    Text {
-                        text: "En az bir tuş Sol tık olarak kalmalı";
-                        color: Theme.muted;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-            }
+                SettingRow {
+                    label: "Bu profilde tuşları değiştir";
+                    help: "Kapalıyken farenin kendi tuş ayarlarına dokunulmaz.";
+                    enabled: KeysState.ready;
+                    top-line: false;
+                    tier: body.tier;
 
-            // Sütun başlıkları (130 / 140 / esner).
-            HorizontalLayout {
-                height: 32px;
-                spacing: 12px;
-                Text {
-                    width: 130px;
-                    horizontal-stretch: 0;
-                    text: "Tuş";
-                    color: Theme.muted;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    width: 140px;
-                    horizontal-stretch: 0;
-                    text: "İşlev";
-                    color: Theme.muted;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    horizontal-stretch: 1;
-                    text: "Seçenek";
-                    color: Theme.muted;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
-            }
-
-            Rectangle {
-                height: 1px;
-                background: Theme.line;
-            }
-
-            for row[i] in KeysState.rows: VerticalLayout {
-                if i > 0: Rectangle {
-                    height: 1px;
-                    background: Theme.line;
-                }
-                HorizontalLayout {
-                    min-height: 52px;
-                    padding-top: 8px;
-                    padding-bottom: 8px;
-                    spacing: 12px;
-
-                    // Sütun 1: tuş adı + kısa açıklama.
                     VerticalLayout {
-                        width: 130px;
-                        horizontal-stretch: 0;
                         alignment: center;
-                        spacing: 0px;
+                        Toggle {
+                            label: "Bu profilde tuşları değiştir";
+                            checked <=> KeysState.use-keys;
+                            enabled: KeysState.ready;
+                            tier: body.tier;
+                            toggled => { KeysState.use-toggled(self.checked); }
+                        }
+                    }
+                }
+            }
+
+            // Desteklenmeyen kod ya da sol tık eksikliği uyarısı Kart B'nin üstünde durur.
+            warn-box := VerticalLayout {
+                x: 0px;
+                y: parent.warn-y;
+                width: parent.width;
+                height: parent.show-warn ? self.preferred-height : 0px;
+
+                if parent.show-warn: ErrorText {
+                    text: KeysState.warn-text;
+                    font-size: Theme.hint-for(body.tier);
+                }
+            }
+
+            // Geniş kademede anahtar kapalıyken (Rust `rows` boş) büyük, ortalı boş durum kartı.
+            empty-wrap := VerticalLayout {
+                x: 0px;
+                y: parent.table-y;
+                width: parent.width;
+                height: parent.show-empty ? self.preferred-height : 0px;
+
+                if parent.show-empty: Card {
+                    tier: body.tier;
+                    fill: true;
+                    min-height: grid.empty-target-h;
+
+                    VerticalLayout {
+                        vertical-stretch: 1;
+                        alignment: center;
+                        padding-top: 32px;
+                        padding-bottom: 32px;
+                        spacing: body.wider ? 16px : 12px;
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: body.wider ? 72px : 60px;
+                                height: body.wider ? 72px : 60px;
+                                border-radius: self.width / 2;
+                                background: Theme.bg;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                Icon {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: "\u{E765}";
+                                    font-size: body.wider ? 30px : 24px;
+                                    color: Theme.muted;
+                                    accessible-role: none;
+                                }
+                            }
+                        }
+
                         Text {
-                            text: row.title;
-                            color: KeysState.ready ? Theme.fg : Theme.muted;
-                            font-size: 13px;
+                            text: "Tuşlar farenin kendi ayarında. Değiştirmek için yukarıdaki anahtarı açın.";
+                            color: Theme.fg;
+                            font-family: Theme.font-display;
+                            font-size: body.wider ? 20px : 17px;
                             font-weight: 600;
-                            overflow: elide;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
                         }
-                        if row.hint != "": Text {
-                            text: row.hint;
+
+                        Text {
+                            text: "Kapalıyken farenin kendi tuş ayarlarına dokunulmaz.";
                             color: Theme.muted;
-                            font-size: 12px;
-                            overflow: elide;
+                            font-size: Theme.text-for(body.tier);
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
                         }
                     }
+                }
+            }
 
-                    // Sütun 2: işlev seçici.
-                    VerticalLayout {
-                        width: 140px;
-                        horizontal-stretch: 0;
-                        alignment: center;
-                        ComboBox {
-                            width: 140px;
-                            horizontal-stretch: 0;
-                            label: "\{row.title}: işlev";
-                            model: row.other ? KeysState.kind-items-other : KeysState.kind-items;
-                            current-index <=> row.kind;
-                            enabled: KeysState.ready;
-                            selected(v) => { KeysState.kind-selected(i, v); }
-                        }
-                    }
+            // Kart B: 6 tuşluk atama tablosu.
+            table-wrap := VerticalLayout {
+                x: 0px;
+                y: parent.table-y;
+                width: parent.width;
+                height: KeysState.use-keys ? self.preferred-height : 0px;
 
-                    // Sütun 3: seçenek seçici ya da klavye yakalama hücresi.
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
+                if KeysState.use-keys: Card {
+                    tier: body.tier;
+                    fill: body.wide;
+                    inner: root.card-inner;
+                    min-height: grid.table-target-h;
 
-                        if row.kind == 1: ComboBox {
-                            min-width: 0px;
-                            horizontal-stretch: 1;
-                            label: "\{row.title}: seçenek";
-                            model: KeysState.mouse-items;
-                            current-index <=> row.sub;
-                            enabled: KeysState.ready;
-                            selected(v) => { KeysState.sub-selected(i, v); }
-                        }
-                        if row.kind == 2: ComboBox {
-                            min-width: 0px;
-                            horizontal-stretch: 1;
-                            label: "\{row.title}: seçenek";
-                            model: KeysState.wheel-items;
-                            current-index <=> row.sub;
-                            enabled: KeysState.ready;
-                            selected(v) => { KeysState.sub-selected(i, v); }
-                        }
-                        if row.kind == 3: ComboBox {
-                            min-width: 0px;
-                            horizontal-stretch: 1;
-                            label: "\{row.title}: seçenek";
-                            model: KeysState.dpi-items;
-                            current-index <=> row.sub;
-                            enabled: KeysState.ready;
-                            selected(v) => { KeysState.sub-selected(i, v); }
-                        }
-                        if row.kind == 5: ComboBox {
-                            min-width: 0px;
-                            horizontal-stretch: 1;
-                            label: "\{row.title}: seçenek";
-                            model: KeysState.media-items;
-                            current-index <=> row.sub;
-                            enabled: KeysState.ready;
-                            selected(v) => { KeysState.sub-selected(i, v); }
-                        }
-                        if row.kind == 6: Text {
-                            text: row.describe;
-                            color: Theme.muted;
-                            font-size: 12px;
+                    // Başlık satırı: kilit simgesi ayrı Icon ile çizilir (Segoe Fluent Icons).
+                    HorizontalLayout {
+                        height: body.card-title-h;
+                        vertical-stretch: 0;
+                        spacing: 8px;
+                        Text {
+                            text: "Tuş atamaları";
+                            color: Theme.fg;
+                            font-family: Theme.font-display;
+                            font-size: Theme.card-title-for(body.tier);
+                            font-weight: 600;
                             vertical-alignment: center;
                             overflow: elide;
+                            horizontal-stretch: 1;
                         }
-                        if row.kind == 4: KeyboardCell {
-                            row-title: row.title;
-                            modifier <=> row.modifier;
-                            key1: row.key1;
-                            key2: row.key2;
-                            cap0: KeysState.capture-row == i && KeysState.capture-slot == 0;
-                            cap1: KeysState.capture-row == i && KeysState.capture-slot == 1;
-                            enabled: KeysState.ready;
-                            narrow: root.narrow;
-                            modifier-selected(v) => { KeysState.modifier-selected(i, v); }
-                            capture-started(slot) => {
-                                KeysState.capture-started(i, slot);
-                                capture-scope.focus();
+                        HorizontalLayout {
+                            horizontal-stretch: 0;
+                            spacing: 6px;
+                            alignment: end;
+                            Icon {
+                                text: "\u{E72E}";
+                                font-size: Theme.icon-for(body.tier);
+                                color: Theme.muted;
+                                accessible-role: none;
                             }
-                            second-cleared => { KeysState.second-cleared(i); }
+                            Text {
+                                text: "En az bir tuş Sol tık olarak kalmalı";
+                                color: Theme.muted;
+                                font-size: Theme.hint-for(body.tier);
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    // Sütun başlıkları (dar: 130 / 140 / esner; geniş: orantılı).
+                    HorizontalLayout {
+                        height: body.wider ? 42px : body.wide ? 36px : 32px;
+                        vertical-stretch: 0;
+                        spacing: root.col-gap;
+                        Text {
+                            width: root.col1-w;
+                            horizontal-stretch: 0;
+                            text: "Tuş";
+                            color: Theme.muted;
+                            font-size: Theme.hint-for(body.tier);
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            width: root.col2-w;
+                            horizontal-stretch: 0;
+                            text: "İşlev";
+                            color: Theme.muted;
+                            font-size: Theme.hint-for(body.tier);
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Seçenek";
+                            color: Theme.muted;
+                            font-size: Theme.hint-for(body.tier);
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        vertical-stretch: 0;
+                        background: Theme.line;
+                    }
+
+                    for row[i] in KeysState.rows: VerticalLayout {
+                        vertical-stretch: body.wide ? 1 : 0;
+                        if i > 0: Rectangle {
+                            height: 1px;
+                            vertical-stretch: 0;
+                            background: Theme.line;
+                        }
+                        HorizontalLayout {
+                            vertical-stretch: 1;
+                            min-height: body.wider ? 74px : body.wide ? 64px : 52px;
+                            padding-top: body.wider ? 12px : body.wide ? 10px : 8px;
+                            padding-bottom: body.wider ? 12px : body.wide ? 10px : 8px;
+                            spacing: root.col-gap;
+
+                            // Sütun 1: tuş adı + kısa açıklama.
+                            VerticalLayout {
+                                width: root.col1-w;
+                                horizontal-stretch: 0;
+                                alignment: center;
+                                spacing: body.wide ? 2px : 0px;
+                                Text {
+                                    text: row.title;
+                                    color: KeysState.ready ? Theme.fg : Theme.muted;
+                                    font-size: Theme.text-for(body.tier);
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                if row.hint != "": Text {
+                                    text: row.hint;
+                                    color: Theme.muted;
+                                    font-size: Theme.hint-for(body.tier);
+                                    overflow: elide;
+                                }
+                            }
+
+                            // Sütun 2: işlev seçici.
+                            VerticalLayout {
+                                width: root.col2-w;
+                                horizontal-stretch: 0;
+                                alignment: center;
+                                ComboBox {
+                                    width: root.col2-w;
+                                    horizontal-stretch: 0;
+                                    tier: body.tier;
+                                    label: "\{row.title}: işlev";
+                                    model: row.other ? KeysState.kind-items-other : KeysState.kind-items;
+                                    current-index <=> row.kind;
+                                    enabled: KeysState.ready;
+                                    selected(v) => { KeysState.kind-selected(i, v); }
+                                }
+                            }
+
+                            // Sütun 3: seçenek seçici ya da klavye yakalama hücresi.
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+
+                                if row.kind == 1: ComboBox {
+                                    min-width: 0px;
+                                    horizontal-stretch: 1;
+                                    tier: body.tier;
+                                    label: "\{row.title}: seçenek";
+                                    model: KeysState.mouse-items;
+                                    current-index <=> row.sub;
+                                    enabled: KeysState.ready;
+                                    selected(v) => { KeysState.sub-selected(i, v); }
+                                }
+                                if row.kind == 2: ComboBox {
+                                    min-width: 0px;
+                                    horizontal-stretch: 1;
+                                    tier: body.tier;
+                                    label: "\{row.title}: seçenek";
+                                    model: KeysState.wheel-items;
+                                    current-index <=> row.sub;
+                                    enabled: KeysState.ready;
+                                    selected(v) => { KeysState.sub-selected(i, v); }
+                                }
+                                if row.kind == 3: ComboBox {
+                                    min-width: 0px;
+                                    horizontal-stretch: 1;
+                                    tier: body.tier;
+                                    label: "\{row.title}: seçenek";
+                                    model: KeysState.dpi-items;
+                                    current-index <=> row.sub;
+                                    enabled: KeysState.ready;
+                                    selected(v) => { KeysState.sub-selected(i, v); }
+                                }
+                                if row.kind == 5: ComboBox {
+                                    min-width: 0px;
+                                    horizontal-stretch: 1;
+                                    tier: body.tier;
+                                    label: "\{row.title}: seçenek";
+                                    model: KeysState.media-items;
+                                    current-index <=> row.sub;
+                                    enabled: KeysState.ready;
+                                    selected(v) => { KeysState.sub-selected(i, v); }
+                                }
+                                if row.kind == 6: Text {
+                                    text: row.describe;
+                                    color: Theme.muted;
+                                    font-size: Theme.hint-for(body.tier);
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                if row.kind == 4: KeyboardCell {
+                                    row-title: row.title;
+                                    modifier <=> row.modifier;
+                                    key1: row.key1;
+                                    key2: row.key2;
+                                    cap0: KeysState.capture-row == i && KeysState.capture-slot == 0;
+                                    cap1: KeysState.capture-row == i && KeysState.capture-slot == 1;
+                                    enabled: KeysState.ready;
+                                    narrow: root.narrow;
+                                    tier: body.tier;
+                                    modifier-selected(v) => { KeysState.modifier-selected(i, v); }
+                                    capture-started(slot) => {
+                                        KeysState.capture-started(i, slot);
+                                        capture-scope.focus();
+                                    }
+                                    second-cleared => { KeysState.second-cleared(i); }
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Sayfa sonu: tuşları fareden yeniden okuma.
-        HorizontalLayout {
-            alignment: start;
-            Button {
+            // Fareden yeniden okuma (dar: sayfa sonu sol; geniş: üst satır sağ).
+            read-btn := Button {
+                x: body.wide ? parent.width - self.preferred-width : 0px;
+                y: body.wide
+                    ? Math.floor((toggle-card.preferred-height - self.preferred-height) / 2 / 1px) * 1px
+                    : parent.bottom-y + body.gap;
+                width: self.preferred-width;
+                height: self.preferred-height;
                 icon: "\u{E72C}";
                 text: KeysState.reading ? "Okunuyor…" : "Tuşları fareden yeniden oku";
                 flat: true;
+                tier: body.tier;
                 enabled: KeysState.ready && ShellState.connected && !KeysState.reading;
                 clicked => { KeysState.read-clicked(); }
             }
