@@ -102,8 +102,8 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     let s = sh.clone();
     g.on_widget_delete(move || edit(&s, EditState::delete_widget));
     let s = sh.clone();
-    g.on_widget_toggle(move |i| {
-        let Some(&kind) = usize::try_from(i).ok().and_then(|i| KINDS.get(i)) else {
+    g.on_chip_clicked(move |i| {
+        let Some(&kind) = usize::try_from(i).ok().and_then(|i| KINDS[..6].get(i)) else {
             return;
         };
         let text = if kind == WidgetKind::Text {
@@ -111,7 +111,38 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         } else {
             String::new()
         };
-        edit(&s, |st| st.toggle_widget(kind, text));
+        edit(&s, |st| st.chip_clicked(kind, text));
+    });
+    let s = sh.clone();
+    g.on_chip_removed(move |i| {
+        let Some(&kind) = usize::try_from(i).ok().and_then(|i| KINDS[..6].get(i)) else {
+            return;
+        };
+        edit(&s, |st| st.remove_widget_kind(kind));
+    });
+    let s = sh.clone();
+    g.on_widget_aligned(move |i| {
+        let align = match i {
+            0 => view::Align::TopLeft,
+            1 => view::Align::TopRight,
+            2 => view::Align::BottomLeft,
+            3 => view::Align::BottomRight,
+            4 => view::Align::Center,
+            _ => return,
+        };
+        let Some((w, h)) = selected_size(&s) else {
+            return;
+        };
+        let (x, y) = view::align_pos(align, w, h);
+        edit(&s, |st| st.place_widget(x, y));
+    });
+    let s = sh.clone();
+    g.on_widget_nudged(move |dx, dy| {
+        let Some((w, h)) = selected_size(&s) else {
+            return;
+        };
+        s.state.borrow_mut().nudge_widget(dx, dy, w, h);
+        redraw(&s);
     });
     let s = sh.clone();
     g.on_widget_resized(move |size| {
@@ -298,6 +329,12 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
     g.set_widget_on(ModelRc::new(VecModel::from(on)));
 
     let widget = st.widget();
+    let selected_kind = widget.map(|(_, w)| w.kind);
+    let sel: Vec<bool> = KINDS[..6]
+        .iter()
+        .map(|&k| selected_kind == Some(k))
+        .collect();
+    g.set_widget_selected(ModelRc::new(VecModel::from(sel)));
     g.set_widget_index(widget.map_or(-1, |(i, _)| i as i32));
     if let Some((_, w)) = widget {
         g.set_widget_kind(KINDS.iter().position(|&k| k == w.kind).unwrap_or(0) as i32);
@@ -513,6 +550,19 @@ fn bounds(sh: &Shell) -> Vec<(i16, i16, u16, u16)> {
         (Some(r), Some(d)) => d.widgets.iter().map(|w| r.bounds(w, &values)).collect(),
         _ => Vec::new(),
     }
+}
+
+/// Seçili parçacığın piksel boyutları (genişlik, yükseklik).
+fn selected_size(sh: &Shell) -> Option<(u16, u16)> {
+    let st = sh.state.borrow();
+    let (_, widget) = st.widget()?;
+    let values = sh.screen.live.borrow();
+    let mut slot = sh.screen.renderer.borrow_mut();
+    if slot.is_none() {
+        *slot = Renderer::new().ok();
+    }
+    let (_, _, w, h) = slot.as_mut()?.bounds(widget, &values);
+    Some((w, h))
 }
 
 fn file_name(path: &str) -> String {
