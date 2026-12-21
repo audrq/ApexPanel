@@ -199,6 +199,116 @@ pub fn status_view(apply: &Apply, connected: bool) -> StatusView {
     }
 }
 
+/// Ekran sayfasının 3 adımlı akış durumu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Steps {
+    /// Adım 1 başlık durumu: 1 vurgulu, 2 bitti, 3 soluk.
+    pub step1: i32,
+    pub step2_enabled: bool,
+    pub show_slots: bool,
+    pub send_enabled: bool,
+}
+
+/// Ekran adımlarının etkinliğini ve yuva görünürlüğünü türetir.
+pub fn screen_steps(ready: bool, has_media: bool, is_gif: bool, stand: bool, busy: bool) -> Steps {
+    Steps {
+        step1: if !ready {
+            3
+        } else if has_media {
+            2
+        } else {
+            1
+        },
+        step2_enabled: ready && has_media && !is_gif,
+        show_slots: !is_gif,
+        send_enabled: ready && has_media && stand && !busy,
+    }
+}
+
+/// Gönder çubuğundaki durum satırını üretmek için gereken girdiler.
+pub struct SendIn<'a> {
+    pub has_media: bool,
+    pub is_gif: bool,
+    pub stand: bool,
+    pub busy: bool,
+    pub erasing: bool,
+    pub progress: u8,
+    pub result: &'a str,
+    pub result_error: bool,
+    pub confirm: &'a str,
+    pub slot: u8,
+    pub slot_filled: bool,
+}
+
+/// Gönder çubuğunun durum metnini ve tonunu (0 uyarı, 1 muted, 2 ok, 3 hata, 4 ilerleme) döndürür.
+pub fn send_line(i: &SendIn) -> (String, i32) {
+    if i.busy {
+        let pct = i.progress.min(100);
+        let text = if i.erasing {
+            format!("Siliniyor… %{pct}")
+        } else {
+            format!("Yükleniyor… %{pct}")
+        };
+        return (text, 4);
+    }
+    if !i.confirm.is_empty() {
+        return (i.confirm.to_string(), 0);
+    }
+    if !i.result.is_empty() {
+        return (i.result.to_string(), if i.result_error { 3 } else { 2 });
+    }
+    if !i.stand {
+        return (
+            "Stand bağlı değil; bağlanınca gönderebilirsiniz.".into(),
+            1,
+        );
+    }
+    if !i.has_media {
+        return ("Önce bir resim seçin.".into(), 1);
+    }
+    if i.is_gif {
+        return (
+            "GIF'in tek bir ekranı var; öncekinin yerine geçer.".into(),
+            1,
+        );
+    }
+    let slot1 = i.slot.saturating_add(1);
+    if i.slot_filled {
+        let loc = slot_locative(slot1);
+        (
+            format!(
+                "⚠ Yuva {slot1}{loc} resmin üzerine yazılır. Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
+            ),
+            0,
+        )
+    } else {
+        (
+            format!(
+                "Yuva {slot1} boş. Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
+            ),
+            1,
+        )
+    }
+}
+
+/// Türkçe yuva bulunma eki (1–2 → 'deki, 3–5 → 'teki).
+pub fn slot_locative(slot1: u8) -> &'static str {
+    match slot1 {
+        1 | 2 => "'deki",
+        _ => "'teki",
+    }
+}
+
+/// Seçilen resmin boyut ve sığdırma özet metni.
+pub fn file_info(w: u32, h: u32, contain: bool) -> String {
+    let fit = if contain {
+        "tamamı sığdırıldı"
+    } else {
+        "ortadan kırpıldı"
+    };
+    format!("{w}×{h} · {fit}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,5 +458,113 @@ mod tests {
                 true
             )
         );
+    }
+
+    fn si<'a>() -> SendIn<'a> {
+        SendIn {
+            has_media: true,
+            is_gif: false,
+            stand: true,
+            busy: false,
+            erasing: false,
+            progress: 0,
+            result: "",
+            result_error: false,
+            confirm: "",
+            slot: 1,
+            slot_filled: true,
+        }
+    }
+
+    #[test]
+    fn screen_steps_rules() {
+        let s = screen_steps(true, false, false, true, false);
+        assert_eq!((s.step1, s.step2_enabled, s.send_enabled), (1, false, false));
+        let p = screen_steps(true, true, false, true, false);
+        assert_eq!(
+            (p.step1, p.step2_enabled, p.show_slots, p.send_enabled),
+            (2, true, true, true)
+        );
+        let g = screen_steps(true, true, true, true, false);
+        assert_eq!((g.step2_enabled, g.show_slots, g.send_enabled), (false, false, true));
+        assert!(!screen_steps(true, true, false, false, false).send_enabled);
+        assert!(!screen_steps(true, true, false, true, true).send_enabled);
+        assert!(!screen_steps(false, true, false, true, false).send_enabled);
+    }
+
+    #[test]
+    fn send_line_priorities() {
+        let b = SendIn {
+            busy: true,
+            progress: 42,
+            ..si()
+        };
+        assert_eq!(send_line(&b), ("Yükleniyor… %42".into(), 4));
+        let er = SendIn {
+            busy: true,
+            erasing: true,
+            progress: 60,
+            ..si()
+        };
+        assert_eq!(send_line(&er), ("Siliniyor… %60".into(), 4));
+        let c = SendIn {
+            confirm: "Bugün 50 yazma oldu.",
+            ..si()
+        };
+        assert_eq!(send_line(&c).1, 0);
+        let ok = SendIn {
+            result: "✓ Gönderildi. Standın tuşuyla resim ekranına geçin.",
+            ..si()
+        };
+        assert_eq!(send_line(&ok).1, 2);
+        let err = SendIn {
+            result: "Gönderilemedi: zaman aşımı",
+            result_error: true,
+            ..si()
+        };
+        assert_eq!(send_line(&err).1, 3);
+        assert_eq!(
+            send_line(&SendIn { stand: false, ..si() }).0,
+            "Stand bağlı değil; bağlanınca gönderebilirsiniz."
+        );
+        assert_eq!(
+            send_line(&SendIn {
+                has_media: false,
+                ..si()
+            })
+            .0,
+            "Önce bir resim seçin."
+        );
+        assert_eq!(
+            send_line(&SendIn {
+                is_gif: true,
+                ..si()
+            })
+            .0,
+            "GIF'in tek bir ekranı var; öncekinin yerine geçer."
+        );
+        assert_eq!(
+            send_line(&si()).0,
+            "⚠ Yuva 2'deki resmin üzerine yazılır. Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
+        );
+        assert_eq!(
+            send_line(&SendIn {
+                slot: 2,
+                slot_filled: false,
+                ..si()
+            })
+            .0,
+            "Yuva 3 boş. Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
+        );
+    }
+
+    #[test]
+    fn locative_and_file_info() {
+        assert_eq!(
+            [1, 2, 3, 4, 5].map(slot_locative),
+            ["'deki", "'deki", "'teki", "'teki", "'teki"]
+        );
+        assert_eq!(file_info(1920, 1080, false), "1920×1080 · ortadan kırpıldı");
+        assert_eq!(file_info(64, 64, true), "64×64 · tamamı sığdırıldı");
     }
 }
