@@ -1023,10 +1023,9 @@ mod tests {
     }
 
     fn init_test_platform() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let _ = slint::platform::set_platform(Box::new(TestPlatform));
-        });
+        // Slint 1.19 `GLOBAL_CONTEXT` iş parçacığına özeldir; her test iş parçacığı kendi
+        // yazılım platformunu kurmalıdır (`AlreadySet` güvenle yoksayılır).
+        let _ = slint::platform::set_platform(Box::new(TestPlatform));
     }
 
     fn pump() {
@@ -1305,5 +1304,242 @@ mod tests {
         press_key(&win, slint::platform::Key::Tab.into());
         assert_eq!(*commits.borrow(), vec![1600, 1650, 160]);
         assert_eq!(stages.row_data(0).unwrap().dpi, 150);
+    }
+
+    #[test]
+    fn slint_screen_chip_hit_areas_and_grid_layout() {
+        use slint::platform::software_renderer::Rgb565Pixel;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::{LogicalPosition, Model, ModelRc, VecModel};
+
+        const W: usize = 1046;
+        const H: usize = 552;
+
+        fn render_frame(buf: &mut [Rgb565Pixel]) {
+            slint::platform::update_timers_and_animations();
+            TEST_WIN.with(|w| {
+                if let Some(win) = w.borrow().as_ref() {
+                    win.draw_if_needed(|renderer| {
+                        renderer.render(buf, W);
+                    });
+                }
+            });
+            slint::platform::update_timers_and_animations();
+        }
+
+        fn diff_bbox(
+            a: &[Rgb565Pixel],
+            b: &[Rgb565Pixel],
+        ) -> Option<(usize, usize, usize, usize)> {
+            let mut min_x = usize::MAX;
+            let mut min_y = usize::MAX;
+            let mut max_x = 0usize;
+            let mut max_y = 0usize;
+            for y in 0..H {
+                let row = y * W;
+                for x in 0..W {
+                    if a[row + x] != b[row + x] {
+                        min_x = min_x.min(x);
+                        min_y = min_y.min(y);
+                        max_x = max_x.max(x);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            (min_x <= max_x).then_some((min_x, min_y, max_x, max_y))
+        }
+
+        fn click_at(win: &AppWindow, buf: &mut [Rgb565Pixel], x: f32, y: f32) {
+            let pos = LogicalPosition::new(x, y);
+            win.window()
+                .dispatch_event(WindowEvent::PointerMoved { position: pos });
+            render_frame(buf);
+            win.window().dispatch_event(WindowEvent::PointerPressed {
+                position: pos,
+                button: PointerEventButton::Left,
+            });
+            win.window().dispatch_event(WindowEvent::PointerReleased {
+                position: pos,
+                button: PointerEventButton::Left,
+            });
+            render_frame(buf);
+        }
+
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        TEST_WIN.with(|w| {
+            if let Some(sw) = w.borrow().as_ref() {
+                sw.set_size(slint::PhysicalSize::new(W as u32, H as u32));
+            }
+        });
+        apply_fonts(&win.global::<Theme>());
+        win.global::<Theme>().set_force_scheme(1);
+        win.show().unwrap();
+
+        let clicked: Rc<RefCell<Vec<i32>>> = Rc::default();
+        let removed: Rc<RefCell<Vec<i32>>> = Rc::default();
+        let c2 = clicked.clone();
+        let r2 = removed.clone();
+        let sg = win.global::<ScreenState>();
+        sg.on_chip_clicked(move |i| c2.borrow_mut().push(i));
+        sg.on_chip_removed(move |i| r2.borrow_mut().push(i));
+
+        win.global::<ShellState>().set_page(4);
+        sg.set_ready(true);
+        sg.set_has_picture(true);
+        sg.set_step2_enabled(true);
+        sg.set_widget_index(-1);
+
+        let on = Rc::new(VecModel::from(vec![false; 6]));
+        let sel = Rc::new(VecModel::from(vec![false; 6]));
+        sg.set_widget_on(ModelRc::from(on.clone()));
+        sg.set_widget_selected(ModelRc::from(sel.clone()));
+
+        let mut buf = vec![Rgb565Pixel(0); W * H];
+        render_frame(&mut buf);
+
+        // 6 çipin her birini sırayla ekleyip gerçek konum/boyutlarını piksel farkından ölç:
+        // 3 sütun × 2 satır, eşit genişlik ve ekleme sırasında kıpırdama yok.
+        let mut bboxes = [(0usize, 0usize, 0usize, 0usize); 6];
+        for (i, slot) in bboxes.iter_mut().enumerate() {
+            let before = buf.clone();
+            on.set_row_data(i, true);
+            render_frame(&mut buf);
+            *slot = diff_bbox(&before, &buf)
+                .unwrap_or_else(|| panic!("çip #{i} eklenince çizim değişmedi"));
+        }
+
+        let widths: Vec<usize> = bboxes.iter().map(|b| b.2 - b.0 + 1).collect();
+        let heights: Vec<usize> = bboxes.iter().map(|b| b.3 - b.1 + 1).collect();
+        let w0 = widths[0];
+        for i in 0..6 {
+            assert!(
+                widths[i].abs_diff(w0) <= 1,
+                "çip #{i} genişliği eşit değil: {widths:?}"
+            );
+            assert_eq!(heights[i], 36, "çip #{i} yüksekliği 36 px olmalı");
+        }
+        // 2 satır × 3 sütun hizası.
+        assert_eq!(bboxes[0].1, bboxes[1].1);
+        assert_eq!(bboxes[1].1, bboxes[2].1);
+        assert_eq!(bboxes[3].1, bboxes[4].1);
+        assert_eq!(bboxes[4].1, bboxes[5].1);
+        assert!(bboxes[3].1 > bboxes[0].3, "2. satır 1. satırın altında olmalı");
+        for col in 0..3 {
+            assert_eq!(
+                bboxes[col].0,
+                bboxes[col + 3].0,
+                "sütun {col} hizalı olmalı"
+            );
+        }
+
+        // Çip 0'ı seçili yap: tüm çipler ekliyken konumu ilk eklendiği hâlle aynı kalmalı
+        // (kenarlık rengi aynı Theme.accent kaldığı için 1 px içerisi değişir).
+        let before_sel = buf.clone();
+        sel.set_row_data(0, true);
+        render_frame(&mut buf);
+        let sel_bbox = diff_bbox(&before_sel, &buf).expect("çip 0 seçilince çizim değişmedi");
+        assert_eq!(
+            (sel_bbox.0 - 1, sel_bbox.1 - 1, sel_bbox.2 + 1, sel_bbox.3 + 1),
+            bboxes[0],
+            "çip 0 ekleme/seçme sırasında yer veya boy değiştirdi"
+        );
+
+        // Çip 1'i çıkarıp tekrar eklemek çip 0'ı veya çip 1'in kendi kutusunu oynatmamalı.
+        let before_rm1 = buf.clone();
+        on.set_row_data(1, false);
+        render_frame(&mut buf);
+        assert_eq!(
+            diff_bbox(&before_rm1, &buf),
+            Some(bboxes[1]),
+            "çip 1 çıkarılınca başka çip veya kendi yeri oynamamalı"
+        );
+
+        let (x0, y0, x1, y1) = bboxes[0];
+        let chip_w = x1 - x0 + 1;
+        let chip_h = y1 - y0 + 1;
+        let x_zone_w = chip_h; // Chip.x-w == Chip.h (36 px >= 32 px)
+        assert!(x_zone_w >= 32);
+        let x_zone_left = x1 + 1 - x_zone_w;
+
+        let zone_cx = x_zone_left as f32 + x_zone_w as f32 / 2.0;
+        let zone_cy = y0 as f32 + chip_h as f32 / 2.0;
+
+        // Seçili çipte (düz accent zemin) sağdaki ✕ simgesinin gerçekten çizildiği pikselleri bul
+        // (yuvarlak çip köşelerini dışlamak için merkez etrafında r<=13 dairesini tara).
+        let fill = buf[(y0 + 3) * W + (x_zone_left + 4)];
+        let mut gx0 = usize::MAX;
+        let mut gy0 = usize::MAX;
+        let mut gx1 = 0usize;
+        let mut gy1 = 0usize;
+        for y in y0..=y1 {
+            for x in x_zone_left..=x1 {
+                let dx = x as f32 + 0.5 - zone_cx;
+                let dy = y as f32 + 0.5 - zone_cy;
+                if dx * dx + dy * dy <= 13.0 * 13.0 && buf[y * W + x] != fill {
+                    gx0 = gx0.min(x);
+                    gy0 = gy0.min(y);
+                    gx1 = gx1.max(x);
+                    gy1 = gy1.max(y);
+                }
+            }
+        }
+        assert!(gx0 <= gx1, "görünen ✕ simgesi pikselleri bulunamadı");
+        let icon_cx = (gx0 + gx1 + 1) as f32 / 2.0;
+        let icon_cy = (gy0 + gy1 + 1) as f32 / 2.0;
+        assert!(
+            (icon_cx - zone_cx).abs() <= 2.5 && (icon_cy - zone_cy).abs() <= 2.5,
+            "✕ simgesi ({icon_cx}, {icon_cy}) alanın merkezinde ({zone_cx}, {zone_cy}) değil"
+        );
+
+        // 1. Görünen ✕ merkezine tıklama: yalnız silme bir kez gelir, seçme gelmez.
+        clicked.borrow_mut().clear();
+        removed.borrow_mut().clear();
+        click_at(&win, &mut buf, icon_cx, icon_cy);
+        assert_eq!(*removed.borrow(), vec![0], "✕ merkezi silme tetiklemeli");
+        assert!(clicked.borrow().is_empty(), "✕ merkezi seçme tetiklememeli");
+
+        // 2. Çipin sol kısmına tıklama: sol uç, orta ve sınıra yakın noktada yalnız seçme gelir.
+        let y_mid = zone_cy;
+        for (name, px) in [
+            ("sol kenar", x0 as f32 + 4.0),
+            ("gövde ortası", (x0 + x_zone_left) as f32 / 2.0),
+            ("sınırın hemen solu", x_zone_left as f32 - 1.5),
+        ] {
+            clicked.borrow_mut().clear();
+            removed.borrow_mut().clear();
+            click_at(&win, &mut buf, px, y_mid);
+            assert_eq!(
+                *clicked.borrow(),
+                vec![0],
+                "{name} ({px}, {y_mid}) seçme tetiklemeli (chip_w={chip_w})"
+            );
+            assert!(
+                removed.borrow().is_empty(),
+                "{name} ({px}, {y_mid}) silme tetiklememeli"
+            );
+        }
+
+        // 3. ✕ alanının dört köşesine yakın noktalar ve sınırın hemen sağı da silmeli.
+        for (name, px, py) in [
+            ("sol üst", x_zone_left as f32 + 2.0, y0 as f32 + 2.0),
+            ("sağ üst", x1 as f32 - 2.0, y0 as f32 + 2.0),
+            ("sol alt", x_zone_left as f32 + 2.0, y1 as f32 - 2.0),
+            ("sağ alt", x1 as f32 - 2.0, y1 as f32 - 2.0),
+            ("sınırın hemen sağı", x_zone_left as f32 + 1.0, y_mid),
+        ] {
+            clicked.borrow_mut().clear();
+            removed.borrow_mut().clear();
+            click_at(&win, &mut buf, px, py);
+            assert_eq!(
+                *removed.borrow(),
+                vec![0],
+                "✕ {name} ({px}, {py}) silme tetiklemeli"
+            );
+            assert!(
+                clicked.borrow().is_empty(),
+                "✕ {name} ({px}, {py}) seçme tetiklememeli"
+            );
+        }
     }
 }
