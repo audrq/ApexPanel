@@ -1064,7 +1064,6 @@ fn center_image(sh: &Shell) {
         return;
     };
     let next = Placement {
-        zoom: 100,
         offset_x: 0,
         offset_y: 0,
         ..p
