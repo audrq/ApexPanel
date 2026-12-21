@@ -140,6 +140,9 @@ pub struct StatusData {
     /// Çakışma yalnızca açık kalmış `iot_driver` sürecinden.
     #[serde(default)]
     pub driver_leftover: bool,
+    /// Alıcı/stand üzerinden bağlı; eski hub'da `None`.
+    #[serde(default)]
+    pub via_receiver: Option<bool>,
 }
 
 #[cfg(test)]
@@ -226,6 +229,17 @@ mod tests {
         let st: StatusData = serde_json::from_str(old).unwrap();
         assert_eq!(st.last_error, None);
         assert!(!st.driver_leftover);
+    }
+
+    #[test]
+    fn status_without_via_receiver_is_compatible() {
+        let old = r#"{"connected":true,"mouse_awake":true,"battery":null,"active_profile":"A","pinned":null,"driver_conflict":false,"dpi_stages":[],"active_stage":0,"config_broken":false}"#;
+        assert_eq!(
+            serde_json::from_str::<StatusData>(old)
+                .unwrap()
+                .via_receiver,
+            None
+        );
     }
 
     #[test]

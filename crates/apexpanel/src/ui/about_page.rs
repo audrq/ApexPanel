@@ -1,7 +1,7 @@
 //! "Yedek ve hakkında" sayfasının Slint ↔ `Shell` bağlantısı: yedek etiketi, yedekten geri
 //! yükleme, sürüm bilgisi ve arka planı başlatma.
 
-use super::{model, AboutState, AppWindow, Shell};
+use super::{model, AboutState, AppWindow, Shell, ShellState};
 use crate::ipc::PipeRequest;
 use slint::ComponentHandle;
 use std::rc::Rc;
@@ -55,11 +55,11 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 }
 
 /// Yedek etiketini ve arka plan durumunu arayüze yazar.
-pub fn refresh(win: &AppWindow, st: &model::EditState, background_running: bool) {
+pub fn refresh(win: &AppWindow, st: &model::EditState) {
     let g = win.global::<AboutState>();
     let label = model::backup_label(st.cfg.backup_path.as_deref());
     if g.get_backup_label().as_str() != label.as_str() {
         g.set_backup_label(label.into());
     }
-    g.set_background_running(background_running);
+    g.set_background_running(win.global::<ShellState>().get_background_running());
 }

@@ -1,8 +1,9 @@
 import { Theme } from "theme.slint";
-import { Button, ErrorText, Tab } from "widgets.slint";
-// Görev 1: kit.slint derlemeye dahil olsun diye (Görev 2 app.slint'i baştan yazar).
-import { Card } from "kit.slint";
 export { Theme }
+import { ShellState } from "state.slint";
+export { ShellState }
+import { Button } from "widgets.slint";
+import { Banner, NavItem, PageBody, PageHeader } from "kit.slint";
 import { MousePage, MouseState, StageRow } from "pages/mouse.slint";
 export { MouseState, StageRow }
 import { KeysPage, KeysState, KeyRow } from "pages/keys.slint";
@@ -18,211 +19,296 @@ export { ScreenState, ScreenThumb }
 
 export component AppWindow inherits Window {
     title: "ApexPanel";
-    preferred-width: 920px;
-    preferred-height: 620px;
+    preferred-width: 960px;
+    preferred-height: 640px;
     min-width: 800px;
-    min-height: 520px;
+    min-height: 540px;
     background: Theme.bg;
     default-font-family: Theme.font-text;
     default-font-size: 13px;
 
-    in property <string> status-text: "Bağlı değil";
-    in property <bool> connected: false;
-    // Başlıktaki ikinci (kırmızımsı) satır: son aygıt/yazma hatası; boşsa görünmez.
-    in property <string> error-text: "";
-    in-out property <int> current-page: 0;
-    // Ortak alt çubuk.
-    in property <bool> dirty: false;
-    in property <bool> saving: false;
-    // Kendiliğinden kayıt: bekliyor ya da sürüyor; durum metni.
-    in-out property <bool> auto-pending: false;
-    in-out property <string> apply-status: "";
-    in property <bool> apply-error: false;
-    // Orijinal yazılım açıkken (ya da arka plan süreci kalmışken) gösterilen uyarı.
-    in property <bool> driver-conflict: false;
-    in property <bool> driver-leftover: false;
-    // Bilgi çubuğu (uyarılar, sonuç iletileri); boşsa görünmez.
-    in property <string> info-text: "";
-    in property <bool> info-error: false;
+    HorizontalLayout {
+        spacing: 0px;
 
-    callback save-clicked();
-    callback revert-clicked();
-    callback info-dismissed();
-    callback kill-helper-clicked();
-
-    property <[string]> pages: ["Fare", "Tuşlar", "Profiller", "Ekran", "Pil ve gösterge", "Yedek ve hakkında"];
-
-    VerticalLayout {
-        // Üst şerit: marka adı, bağlantı/pil rozeti, hata satırı ve sekmeler.
+        // Sol kenar çubuğu (200 px sabit).
         Rectangle {
-            background: Theme.strip;
-            vertical-stretch: 0;
+            width: 200px;
+            horizontal-stretch: 0;
+            background: Theme.side;
+
             VerticalLayout {
-                VerticalLayout {
-                    padding-left: 32px;
-                    padding-right: 32px;
-                    padding-top: 10px;
-                    spacing: 4px;
-                    HorizontalLayout {
-                        height: 28px;
-                        spacing: 16px;
+                padding-top: 12px;
+                padding-bottom: 8px;
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 0px;
+
+                // Marka başlığı.
+                HorizontalLayout {
+                    padding-top: 2px;
+                    padding-bottom: 16px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 7px;
+                        background: #2b2b30;
                         Text {
-                            text: "ApexPanel";
-                            color: Theme.fg;
-                            font-size: 15px;
-                            font-weight: 700;
+                            width: 100%;
+                            height: 100%;
+                            text: "A";
+                            color: #3fbf6f;
+                            font-family: Theme.font-display;
+                            font-size: 19px;
+                            font-weight: 800;
+                            horizontal-alignment: center;
                             vertical-alignment: center;
+                            accessible-role: none;
                         }
-                        Rectangle { horizontal-stretch: 1; }
                         Rectangle {
+                            x: parent.width - 9px;
+                            y: parent.height - 9px;
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 1px;
+                            background: #f5efe9;
+                        }
+                    }
+
+                    Text {
+                        text: "ApexPanel";
+                        color: Theme.fg;
+                        font-family: Theme.font-display;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Sayfa menüsü.
+                VerticalLayout {
+                    spacing: 2px;
+
+                    NavItem {
+                        icon: "\u{E80F}";
+                        text: "Genel bakış";
+                        selected: ShellState.page == 0;
+                        clicked => { ShellState.page = 0; }
+                    }
+                    NavItem {
+                        icon: "\u{E962}";
+                        text: "Fare";
+                        selected: ShellState.page == 1;
+                        clicked => { ShellState.page = 1; }
+                    }
+                    NavItem {
+                        icon: "\u{E765}";
+                        text: "Tuşlar";
+                        selected: ShellState.page == 2;
+                        clicked => { ShellState.page = 2; }
+                    }
+                    NavItem {
+                        icon: "\u{E77B}";
+                        text: "Profiller";
+                        selected: ShellState.page == 3;
+                        clicked => { ShellState.page = 3; }
+                    }
+                    NavItem {
+                        icon: "\u{E7F4}";
+                        text: "Ekran";
+                        selected: ShellState.page == 4;
+                        clicked => { ShellState.page = 4; }
+                    }
+
+                    Rectangle {
+                        height: 17px;
+                        Rectangle {
+                            x: 12px;
+                            y: 8px;
+                            width: parent.width - 24px;
+                            height: 1px;
+                            background: Theme.line;
+                        }
+                    }
+
+                    NavItem {
+                        icon: "\u{E7ED}";
+                        text: "Bildirimler";
+                        selected: ShellState.page == 5;
+                        clicked => { ShellState.page = 5; }
+                    }
+                    NavItem {
+                        icon: "\u{E713}";
+                        text: "Uygulama";
+                        selected: ShellState.page == 6;
+                        clicked => { ShellState.page = 6; }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                // Bağlantı kutusu.
+                Rectangle {
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    border-radius: 8px;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 10px;
+
+                        VerticalLayout {
                             horizontal-stretch: 0;
-                            border-radius: 14px;
-                            border-width: 1px;
-                            border-color: Theme.line;
-                            background: Theme.field;
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 14px;
-                                spacing: 8px;
-                                Rectangle {
-                                    width: 8px;
-                                    height: 8px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 4px;
-                                    background: root.connected ? Theme.ok : Theme.muted.with-alpha(0.6);
-                                }
-                                Text {
-                                    text: root.status-text;
-                                    color: Theme.fg;
-                                    font-size: 12px;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: ShellState.connected ? Theme.ok : Theme.muted;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 0px;
+                            Text {
+                                text: ShellState.conn-title;
+                                color: Theme.fg;
+                                font-size: 13px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: ShellState.conn-detail;
+                                color: Theme.muted;
+                                font-size: 12px;
+                                wrap: word-wrap;
                             }
                         }
                     }
-                    if root.error-text != "": ErrorText {
-                        text: root.error-text;
-                        horizontal-alignment: right;
-                        wrap: no-wrap;
+                }
+
+                // Sürüm etiketi.
+                HorizontalLayout {
+                    padding-top: 8px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: "Sürüm " + ShellState.version;
+                        color: Theme.muted;
+                        font-size: 12px;
                         overflow: elide;
                     }
-                    HorizontalLayout {
-                        spacing: 22px;
-                        alignment: start;
-                        for name[i] in root.pages: Tab {
-                            text: name;
-                            active: root.current-page == i;
-                            clicked => { root.current-page = i; }
-                        }
-                    }
                 }
-                Rectangle {
-                    height: 1px;
-                    background: Theme.line;
-                }
+            }
+
+            // Kenar çubuğu sağ ayırıcı çizgisi.
+            Rectangle {
+                x: parent.width - 1px;
+                y: 0;
+                width: 1px;
+                height: 100%;
+                background: Theme.line;
             }
         }
 
-        // Orijinal yazılım uyarısı.
-        if root.driver-conflict: Rectangle {
-            background: Theme.danger.with-alpha(0.16);
-            vertical-stretch: 0;
-            HorizontalLayout {
-                padding: 8px;
-                padding-left: 32px;
-                padding-right: 32px;
-                spacing: 12px;
-                Text {
-                    text: root.driver-leftover
-                        ? "Orijinal yazılımın arka plan süreci (iot_driver) açık kalmış; fare bu yüzden görünmüyor."
-                        : "Orijinal sürücü çalışıyor — yazma durduruldu. Devam etmek için önce onu kapatın.";
-                    color: Theme.fg;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
-                if root.driver-leftover: Button {
+        // Sağ içerik alanı: üst bantlar, seçili sayfa ve 32 px alt durum satırı.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+
+            // Orijinal Ajazz yazılımı / iot_driver çakışma bandı.
+            if ShellState.driver-conflict: Banner {
+                kind: 1;
+                text: ShellState.driver-leftover
+                    ? "Orijinal Ajazz programının arka plan süreci (iot_driver) açık kalmış; fare bu yüzden görünmüyor."
+                    : "Orijinal Ajazz programı çalışıyor — yazma durduruldu. Devam etmek için önce onu kapatın.";
+                if ShellState.driver-leftover: Button {
                     text: "Süreci kapat";
-                    clicked => { root.kill-helper-clicked(); }
+                    clicked => { ShellState.kill-helper-clicked(); }
                 }
             }
-        }
 
-        // Seçili sayfa.
-        Rectangle {
-            vertical-stretch: 1;
-            if root.current-page == 0: MousePage { }
-            if root.current-page == 1: KeysPage { }
-            if root.current-page == 2: ProfilesPage { }
-            if root.current-page == 3: ScreenPage { connected: root.connected; }
-            if root.current-page == 4: BatteryPage { }
-            if root.current-page == 5: AboutPage { }
-        }
-
-        // Bilgi çubuğu.
-        if root.info-text != "": Rectangle {
-            background: root.info-error ? Theme.danger.with-alpha(0.16) : Theme.selected;
-            vertical-stretch: 0;
-            HorizontalLayout {
-                padding: 6px;
-                padding-left: 32px;
-                padding-right: 32px;
-                spacing: 12px;
-                Text {
-                    text: root.info-text;
-                    color: Theme.fg;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
+            // Bilgi / hata bandı (ShellState: 1 bilgi, 2 hata -> Banner: 0 bilgi, 2 hata).
+            if ShellState.banner-kind > 0: Banner {
+                kind: ShellState.banner-kind == 2 ? 2 : 0;
+                text: ShellState.banner-text;
+                if ShellState.banner-retry: Button {
+                    text: "Yeniden dene";
+                    clicked => { ShellState.retry-clicked(); }
                 }
                 Button {
                     text: "Kapat";
-                    clicked => { root.info-dismissed(); }
+                    flat: true;
+                    clicked => { ShellState.banner-dismissed(); }
                 }
             }
-        }
 
-        // Ortak alt şerit.
-        Rectangle {
-            height: 57px;
-            background: Theme.strip;
+            // Seçili sayfa.
             Rectangle {
-                y: 0;
-                height: 1px;
-                background: Theme.line;
-            }
-            HorizontalLayout {
-                padding-top: 13px;
-                padding-bottom: 12px;
-                padding-left: 32px;
-                padding-right: 32px;
-                spacing: 10px;
-                Text {
-                    text: root.apply-status;
-                    color: root.apply-error ? Theme.danger : Theme.muted;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    horizontal-alignment: right;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                // Yalnızca kendiliğinden kaydedilemeyen (ekran ayarı, hata) durumda görünür.
-                if root.dirty && !root.auto-pending && !root.saving: Button {
-                    text: "Geri al";
-                    clicked => {
-                        root.apply-status = "";
-                        root.revert-clicked();
+                vertical-stretch: 1;
+                if ShellState.page == 0: PageBody {
+                    PageHeader {
+                        title: "Genel bakış";
+                        subtitle: ShellState.conn-title;
                     }
                 }
-                if root.dirty && !root.auto-pending && !root.saving: Button {
-                    text: "Kaydet";
-                    primary: true;
-                    clicked => { root.save-clicked(); }
+                if ShellState.page == 1: MousePage { }
+                if ShellState.page == 2: KeysPage { }
+                if ShellState.page == 3: ProfilesPage { }
+                if ShellState.page == 4: ScreenPage { connected: ShellState.stand; }
+                if ShellState.page == 5: BatteryPage { }
+                if ShellState.page == 6: AboutPage { }
+            }
+
+            // 32 px durum satırı.
+            Rectangle {
+                height: 32px;
+                vertical-stretch: 0;
+
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 8px;
+
+                    Text {
+                        text: ShellState.status-text;
+                        color: ShellState.status-kind == 2 ? Theme.danger
+                            : ShellState.status-kind == 1 ? Theme.ok : Theme.muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if ShellState.status-actions && ShellState.status-save: Button {
+                        text: "Kaydet";
+                        flat: true;
+                        clicked => { ShellState.save-clicked(); }
+                    }
+                    if ShellState.status-actions && !ShellState.status-save: Button {
+                        text: "Yeniden dene";
+                        flat: true;
+                        clicked => { ShellState.retry-clicked(); }
+                    }
+                    if ShellState.status-actions: Button {
+                        text: "Geri al";
+                        flat: true;
+                        clicked => { ShellState.revert-clicked(); }
+                    }
                 }
             }
         }
     }
+
+    // Pencere kökü örtü yeri: onay/gelişmiş pencereleri (`DialogOverlay`) buraya eklenir,
+    // böylece kenar çubuğu dahil tüm pencereyi örter.
 }

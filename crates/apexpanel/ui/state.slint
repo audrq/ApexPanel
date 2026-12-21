@@ -1,0 +1,36 @@
+// Ana pencere iskeletinin ortak durumu: sayfa, bağlantı kutusu, üst bant ve alt durum satırı.
+// Rust (`src/ui/mod.rs`) doldurur.
+export global ShellState {
+    // 0 Genel bakış, 1 Fare, 2 Tuşlar, 3 Profiller, 4 Ekran, 5 Bildirimler, 6 Uygulama
+    in-out property <int> page: 0;
+    // Fare bağlı ve yazılabilir: canlı eylemler bununla etkin.
+    in property <bool> connected: false;
+    // Alıcı/stand bağlı.
+    in property <bool> stand: false;
+    in property <bool> background-running: false;
+    // Kaydedilmemiş değişiklik var (ekran tasarımı ya da bekleyen düzenleme).
+    in property <bool> dirty: false;
+    // Kenar çubuğu bağlantı kutusu: 1. ve 2. satır.
+    in property <string> conn-title: "Bağlı değil";
+    in property <string> conn-detail: "Arka plan hizmeti çalışmıyor";
+    in property <string> version;
+    in property <string> active-profile;
+    in property <bool> driver-conflict: false;
+    in property <bool> driver-leftover: false;
+    // Üst bilgi/hata bandı: 0 yok, 1 bilgi, 2 hata.
+    in property <string> banner-text;
+    in property <int> banner-kind: 0;
+    in property <bool> banner-retry: false;
+    // Alt durum satırı: 0 muted, 1 ok, 2 hata.
+    in property <string> status-text;
+    in property <int> status-kind: 0;
+    in property <bool> status-actions: false;
+    // true iken durum satırında "Kaydet" + "Geri al", false iken "Yeniden dene" + "Geri al".
+    in property <bool> status-save: false;
+
+    callback save-clicked();
+    callback retry-clicked();
+    callback revert-clicked();
+    callback banner-dismissed();
+    callback kill-helper-clicked();
+}

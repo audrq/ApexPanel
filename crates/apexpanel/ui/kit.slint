@@ -524,8 +524,8 @@ export component ClickCard inherits Rectangle {
     if fs.has-focus && root.enabled: FocusRing { border-radius: 8px; }
 }
 
-// Onay penceresi: sayfanın üstünde `#000000a0` örtü + ortada kart (iç 20). Çocuklar gövde ve
-// sağa dizili düğmeler; örtü altındaki sayfaya tıklamayı geçirmez.
+// Onay penceresi: pencere kökünde konumlanır; `#000000a0` örtü + ortada kart (iç 20). Çocuklar
+// gövde ve sağa dizili düğmeler; örtü altındaki pencereye tıklamayı geçirmez.
 export component DialogOverlay inherits Rectangle {
     in property <string> title;
     in property <length> card-width: 420px;
@@ -588,6 +588,8 @@ export component NavItem inherits Rectangle {
     forward-focus: fs;
     accessible-role: tab;
     accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
     accessible-action-default => { touch.clicked(); }
 
     if root.selected: Rectangle {

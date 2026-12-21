@@ -3,7 +3,12 @@ import { Palette } from "std-widgets.slint";
 
 export global Theme {
     // 0: sistemi izle, 1: açık, 2: koyu. Yalnız geliştirme (`--tema=`) için; normalde 0.
+    // `Palette.color-scheme` de güncellenir ki std `ScrollView` aynı temayı izlesin.
     in property <int> force-scheme: 0;
+    changed force-scheme => {
+        Palette.color-scheme = force-scheme == 2 ? ColorScheme.dark
+            : force-scheme == 1 ? ColorScheme.light : ColorScheme.unknown;
+    }
     out property <bool> dark: force-scheme == 2 || (force-scheme == 0 && Palette.color-scheme == ColorScheme.dark);
 
     out property <color> bg: dark ? #1f1c1a : #faf8f5;
