@@ -299,8 +299,11 @@ export component Chip inherits Rectangle {
         : root.solid ? Theme.on-accent
         : root.style == ChipStyle.overlay && root.added ? Theme.accent : Theme.fg;
     property <length> h: root.tier >= 2 ? 44px : root.tier == 1 ? 40px : 36px;
+    property <length> pad-x: root.tier >= 2 ? 18px : root.tier == 1 ? 16px : 14px;
     property <length> dot-sz: root.tier >= 2 ? 10px : root.tier == 1 ? 9px : 8px;
-    property <length> x-sz: root.tier >= 2 ? 24px : root.tier == 1 ? 22px : 20px;
+    // ✕ tıklama alanı: çipin sağ ucunda tam yükseklik × en az 32 px (köşe yarıçapıyla eşmerkezli).
+    property <length> x-w: root.h;
+    property <length> x-circle: root.tier >= 2 ? 28px : root.tier == 1 ? 26px : 24px;
 
     height: root.h;
     border-radius: root.h / 2;
@@ -308,7 +311,7 @@ export component Chip inherits Rectangle {
     border-color: root.solid ? Theme.accent : root.on ? Theme.accent : Theme.line2;
     background: root.solid ? Theme.accent
         : root.on ? Theme.selected
-        : body.has-hover && root.enabled ? Theme.selected
+        : body.has-hover && root.enabled && root.style != ChipStyle.removable ? Theme.selected
         : root.style == ChipStyle.overlay ? Theme.field : Theme.surface;
     forward-focus: fs;
     accessible-role: button;
@@ -317,54 +320,90 @@ export component Chip inherits Rectangle {
     accessible-action-default => { body.clicked(); }
 
     HorizontalLayout {
-        padding-left: root.tier >= 2 ? 18px : root.tier == 1 ? 16px : 14px;
-        padding-right: root.removable ? (root.tier >= 2 ? 10px : 8px) : (root.tier >= 2 ? 18px : root.tier == 1 ? 16px : 14px);
-        spacing: root.tier >= 2 ? 10px : 8px;
-        if root.live-dot: Rectangle {
-            width: root.dot-sz;
-            height: root.dot-sz;
-            y: (parent.height - self.height) / 2;
-            border-radius: root.dot-sz / 2;
-            background: Theme.ok;
+        spacing: 0px;
+
+        // Gövde alanı: ✕ ile çakışmaz, arada ölü bölge bırakmaz.
+        Rectangle {
+            horizontal-stretch: 1;
+
+            HorizontalLayout {
+                padding-left: root.pad-x;
+                padding-right: root.removable ? 2px : root.pad-x;
+                spacing: root.tier >= 2 ? 10px : 8px;
+                if root.live-dot: VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    Rectangle {
+                        width: root.dot-sz;
+                        height: root.dot-sz;
+                        border-radius: root.dot-sz / 2;
+                        background: Theme.ok;
+                    }
+                }
+                Text {
+                    text: root.text;
+                    color: root.ink;
+                    font-size: Theme.text-for(root.tier);
+                    font-weight: root.on ? 600 : 400;
+                    horizontal-alignment: root.removable || root.live-dot ? left : center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    accessible-role: none;
+                }
+            }
+
+            body := TouchArea {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+                enabled: root.enabled;
+                clicked => { root.clicked(); }
+            }
         }
-        Text {
-            text: root.text;
-            color: root.ink;
-            font-size: Theme.text-for(root.tier);
-            font-weight: root.on ? 600 : 400;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
+
+        // Sağ uçtaki ✕ alanı: tam çip yüksekliği × x-w; simge ve yuvarlak vurgu tam merkezde.
         if root.removable: Rectangle {
-            width: root.x-sz;
-            height: root.x-sz;
-            y: (parent.height - self.height) / 2;
-            border-radius: root.x-sz / 2;
-            background: x-touch.has-hover && root.enabled ? Theme.hover : transparent;
+            width: root.x-w;
+            horizontal-stretch: 0;
             accessible-role: button;
             accessible-enabled: root.enabled;
             accessible-label: root.text + " kaldır";
             accessible-action-default => { root.removed(); }
-            Icon {
+
+            Rectangle {
+                width: root.x-circle;
+                height: root.x-circle;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: self.width / 2;
+                background: x-touch.has-hover && root.enabled
+                    ? (root.solid ? Theme.on-accent.with-alpha(0.20) : Theme.fg.with-alpha(0.08))
+                    : transparent;
+
+                Icon {
+                    width: 100%;
+                    height: 100%;
+                    text: "\u{E711}";
+                    font-size: Theme.icon-for(root.tier);
+                    color: !root.enabled ? Theme.muted.with-alpha(0.6)
+                        : root.solid ? Theme.on-accent
+                        : x-touch.has-hover ? Theme.fg : Theme.muted;
+                    accessible-role: none;
+                }
+            }
+
+            x-touch := TouchArea {
+                x: 0px;
+                y: 0px;
                 width: 100%;
                 height: 100%;
-                text: "\u{E711}";
-                font-size: Theme.icon-for(root.tier);
-                color: root.solid ? Theme.on-accent : Theme.muted;
-                accessible-role: none;
-            }
-            x-touch := TouchArea {
                 enabled: root.enabled;
-                mouse-cursor: MouseCursor.pointer;
+                mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
                 clicked => { root.removed(); }
             }
         }
-    }
-    body := TouchArea {
-        // Çip gövdesi ✕ alanını kapsamaz; ✕ kendi TouchArea'sına sahiptir.
-        width: root.removable ? parent.width - (root.x-sz + (root.tier >= 2 ? 10px : 8px)) : parent.width;
-        enabled: root.enabled;
-        clicked => { root.clicked(); }
     }
     fs := FocusScope {
         x: 0;
