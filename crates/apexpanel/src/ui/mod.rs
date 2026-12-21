@@ -274,7 +274,11 @@ impl Shell {
         );
         mouse_page::refresh(&win, &names, &st.selected, st.profile());
         keys_page::refresh(&win, &names, &st.selected, st.profile());
-        profiles_page::refresh(&win, &st, &self.active_profile.borrow());
+        let active = self.active_profile.borrow();
+        profiles_page::refresh(&win, &st, &active);
+        let strip = view::profile_strip(&st.selected, &active).unwrap_or_default();
+        win.global::<ShellState>().set_strip_text(strip.into());
+        drop(active);
         // Profil yokken (fare henüz bağlanmadı) config boştur; kaydetmek yeni profilleri silerdi.
         let ready = self.loaded.get() && !st.cfg.profiles.is_empty();
         screen_page::refresh(self, &win, &st, ready);
@@ -472,7 +476,10 @@ impl Shell {
             *self.active_profile.borrow_mut() = active;
             if let Some(w) = self.win.upgrade() {
                 let st = self.state.borrow();
-                profiles_page::refresh(&w, &st, &self.active_profile.borrow());
+                let act = self.active_profile.borrow();
+                profiles_page::refresh(&w, &st, &act);
+                let strip = view::profile_strip(&st.selected, &act).unwrap_or_default();
+                w.global::<ShellState>().set_strip_text(strip.into());
             }
         }
         if let Ok(status) = &r {
@@ -661,6 +668,13 @@ impl Shell {
                 *sh.banner.borrow_mut() = (String::new(), false, false);
             }
             sh.show_banner();
+        });
+        let sh = self.clone();
+        s.on_strip_activate(move || {
+            let sel = sh.state.borrow().selected.clone();
+            if !sel.is_empty() {
+                profiles_page::apply_profile(&sh, sel);
+            }
         });
     }
 }

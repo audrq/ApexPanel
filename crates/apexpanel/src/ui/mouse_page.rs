@@ -1,7 +1,7 @@
 //! "Fare" sayfasının Slint ↔ `EditState` bağlantısı. Sonraki sayfalar (profiller, pil, tuşlar)
 //! aynı kalıbı ayrı dosyalarda izler: `install` geri çağrıları bağlar, `refresh` durumu arayüze yazar.
 
-use super::{model, AppWindow, MouseState, Shell, StageRow};
+use super::{model, view, AppWindow, MouseState, Shell, StageRow};
 use crate::config::{Profile, SLEEP_MAX_S};
 use crate::ipc::PipeRequest;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -61,6 +61,12 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_stage_changed(move |i, v| {
         change(&s, |p| {
             model::set_stage(p, i.max(0) as usize, v.max(0) as u32)
+        });
+    });
+    let s = sh.clone();
+    g.on_stage_slid(move |i, pos| {
+        change(&s, |p| {
+            model::set_stage(p, i.max(0) as usize, view::slider_to_dpi(pos))
         });
     });
     let s = sh.clone();
@@ -176,7 +182,7 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
         for (i, &d) in stages.iter().enumerate() {
             let row = StageRow {
                 dpi: d as i32,
-                dpi_f: d as f32,
+                pos: view::dpi_to_slider(d),
             };
             if i >= vm.row_count() {
                 vm.push(row);
