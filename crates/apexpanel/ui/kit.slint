@@ -145,7 +145,7 @@ export component PageHeader {
 
 // Sayfa gövdesi: sol/sağ 24, üst 20, en çok 760 px genişlik, sola yaslı, kartlar arası 12.
 // `scroll: false` ise içerik görünür alana sığdırılır (Ekran sayfası kendi kaydırmasını yapar).
-export component PageBody {
+export component PageBody inherits Rectangle {
     in property <bool> scroll: true;
 
     sv := ScrollView {
