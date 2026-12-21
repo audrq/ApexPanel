@@ -4,7 +4,7 @@
 
 use crate::config::Profile;
 use crate::ipc::{PipeRequest, PipeResponse};
-use apex_screen::Fit;
+use apex_screen::{Fit, GifQuality};
 use std::sync::mpsc;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -27,7 +27,14 @@ pub enum ScreenJob {
     /// Çizilmiş 128×128 RGB görüntü, katman 0..=4.
     Layer { layer: u8, rgb: Vec<u8> },
     /// GIF dosyasını işçi okur.
-    Gif { path: String, fit: Fit },
+    Gif {
+        path: String,
+        fit: Fit,
+        quality: GifQuality,
+        zoom: u16,
+        offset_x: i16,
+        offset_y: i16,
+    },
     /// Ekran belleğinin tümünü sil (~55 sn).
     Erase,
 }

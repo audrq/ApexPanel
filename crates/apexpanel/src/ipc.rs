@@ -2,11 +2,15 @@
 //! satır UTF-8 JSON + `\n`; alan adları `config.toml` gibi kebab-case, komutlar snake_case.
 
 use crate::config::Config;
-use apex_screen::Fit;
+use apex_screen::{Fit, GifQuality};
 use serde::{Deserialize, Serialize};
 
 /// Boru adı; tek örnek, sırayla bir istemci.
 pub const PIPE_NAME: &str = r"\\.\pipe\ApexPanel";
+
+fn gif_zoom_default() -> u16 {
+    100
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -39,6 +43,16 @@ pub enum PipeRequest {
         path: String,
         #[serde(default)]
         fit: Fit,
+        /// Kare seçimi (akıcılık); eski istemci göndermezse tüm kareler.
+        #[serde(default)]
+        quality: GifQuality,
+        /// Yakınlaştırma yüzdesi (100..=800; hub kırpar).
+        #[serde(default = "gif_zoom_default")]
+        zoom: u16,
+        #[serde(default)]
+        offset_x: i16,
+        #[serde(default)]
+        offset_y: i16,
         #[serde(default)]
         force_same: bool,
         #[serde(default)]
@@ -194,11 +208,32 @@ mod tests {
             serde_json::to_string(&PipeRequest::ScreenSendGif {
                 path: "a.gif".into(),
                 fit: Fit::Cover,
+                quality: GifQuality::Balanced,
+                zoom: 150,
+                offset_x: -12,
+                offset_y: 8,
                 force_same: true,
                 wear_ok: false
             })
             .unwrap(),
-            r#"{"cmd":"screen_send_gif","path":"a.gif","fit":"cover","force_same":true,"wear_ok":false}"#
+            r#"{"cmd":"screen_send_gif","path":"a.gif","fit":"cover","quality":"balanced","zoom":150,"offset_x":-12,"offset_y":8,"force_same":true,"wear_ok":false}"#
+        );
+        // Yeni alanları olmayan eski istemci isteği varsayılanlarla çözülür.
+        assert_eq!(
+            serde_json::from_str::<PipeRequest>(
+                r#"{"cmd":"screen_send_gif","path":"a.gif","fit":"cover"}"#
+            )
+            .unwrap(),
+            PipeRequest::ScreenSendGif {
+                path: "a.gif".into(),
+                fit: Fit::Cover,
+                quality: GifQuality::Full,
+                zoom: 100,
+                offset_x: 0,
+                offset_y: 0,
+                force_same: false,
+                wear_ok: false
+            }
         );
         assert_eq!(
             serde_json::from_str::<PipeRequest>(r#"{"cmd":"screen_status"}"#).unwrap(),

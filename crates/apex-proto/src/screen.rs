@@ -13,8 +13,15 @@ pub const CHUNK: usize = 56;
 /// 37 paketleri arasındaki en az bekleme (ms). Alıcı cevap vermez; hızlı gelen paketleri
 /// sessizce kaçırır. Cihazda (2026-12-14, `screen-tune`): 1 ms'de görüntü parçalandı, 2 ms en
 /// küçük düzgün değerdi; 3 ms bir adımlık pay bırakır (GIF gibi uzun aktarımlar tek karelik
-/// sınamadan daha çok paket gönderir).
+/// sınamadan daha çok paket gönderir). Bu sabit eski kullanıcılar için durur; ApexPanel
+/// yüklemesi aşağıdaki başlangıç/bitiş hedefli tempoyu kullanır.
 pub const CHUNK_GAP_MS: u64 = 3;
+/// 37 paketlerinin başlangıçları arası hedef (µs). 2026-12-21 ölçümü: ort. 3,477 ms.
+pub const CHUNK_START_US: u64 = 3_000;
+/// Bir 37 paketinin gönderimi bittikten sonra en az bekleme (µs).
+pub const CHUNK_END_US: u64 = 2_000;
+/// Kalan bekleme bu sürenin altındaysa uyku yerine kısa spin (µs).
+pub const CHUNK_SPIN_US: u64 = 300;
 /// Tek resim katmanı sayısı.
 pub const LAYERS: u8 = 5;
 pub const MAX_FRAMES: u8 = 194;

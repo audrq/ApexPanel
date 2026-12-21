@@ -18,7 +18,7 @@ Orijinal Ajazz programının yerine geçer: arka planda yaklaşık 2 MB bellekle
 - **Fare**: Hassasiyet düzeyleri ve tepki ayarları.
 - **Tuşlar**: Altı tuşun işlevi ve klavye atamaları.
 - **Profiller**: Profil düzenleme ve oyuna göre geçiş.
-- **Ekran**: Şarj standının ekranına resim ya da GIF gönderme.
+- **Ekran**: Şarj standının ekranına resim ya da GIF gönderme; resmi kaydırma ve yakınlaştırma, üstüne bilgi ekleme, GIF akıcılığı seçimi ve standdaki 5 yuva + GIF görünümü.
 - **Bildirimler**: Pil uyarıları ve DPI göstergesi.
 - **Uygulama**: Başlatma, arka plan hizmeti, yedekten geri yükleme ve kaldırma.
 - Tepsi simgesi: pil uyarısı ve DPI göstergesi arka planda çalışır; ayar penceresi tepsi simgesine sol tıkla ya da sağ tık menüsündeki Ayarlar… ile açılır.

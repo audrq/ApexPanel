@@ -10,12 +10,12 @@ use super::mouse::MouseLink;
 use apex_hid::{guard, HidError, Transport};
 use apex_proto::screen::{
     clock_packet, content_rect, data_packets, encode_pixels, erase_ok, erase_packet,
-    prepare_packet, prepare_ready, ClockTime, FrameHeader, Rect, CHUNK, CHUNK_GAP_MS, LAYERS,
-    MAX_FRAMES, SCREEN_H, SCREEN_W,
+    prepare_packet, prepare_ready, ClockTime, FrameHeader, Rect, CHUNK, CHUNK_END_US,
+    CHUNK_SPIN_US, CHUNK_START_US, LAYERS, MAX_FRAMES, SCREEN_H, SCREEN_W,
 };
 use apex_proto::{Packet, SafetyMode};
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const RGB_LEN: usize = SCREEN_W as usize * SCREEN_H as usize * 3;
 const READY_TRIES: u32 = 3;
@@ -24,10 +24,95 @@ const READY_INTERVAL: Duration = Duration::from_millis(100);
 const PREPARE_DELAY: Duration = Duration::from_millis(100);
 /// 172 (silme) cevabını okumadan önceki bekleme.
 const ERASE_DELAY: Duration = Duration::from_millis(150);
-const CHUNK_GAP: Duration = Duration::from_millis(CHUNK_GAP_MS);
 const AFTER_UPLOAD: Duration = Duration::from_millis(500);
 /// İptal ve sürücü denetiminin paket aralığı (her karenin başında da yapılır).
 const CHECK_EVERY: usize = 64;
+
+/// Paket temposu için monotonik zaman kaynağı; testlerde sahte saatle değiştirilir.
+trait UploadPacing {
+    /// Başlangıçtan bu yana geçen mikrosaniye.
+    fn now_us(&self) -> u64;
+    /// Hedef ana kadar bekler (uyur, son 300 µs'yi spin_loop ile geçirir).
+    fn wait_until_us(&self, target_us: u64);
+}
+
+struct RealPacing {
+    start: Instant,
+}
+
+impl RealPacing {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+        }
+    }
+}
+
+impl UploadPacing for RealPacing {
+    fn now_us(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
+    fn wait_until_us(&self, target_us: u64) {
+        loop {
+            let now = self.now_us();
+            if now >= target_us {
+                break;
+            }
+            let remaining = target_us - now;
+            if remaining > CHUNK_SPIN_US {
+                std::thread::sleep(Duration::from_micros(remaining));
+            } else {
+                while self.now_us() < target_us {
+                    std::hint::spin_loop();
+                }
+                break;
+            }
+        }
+    }
+}
+
+/// Sonraki 37 paketinin hedef başlangıcı (µs): önceki başlangıç + 3000 ile önceki bitiş +
+/// 2000'in büyüğü. Geride kalınan süre sonraki hedefe taşınmaz (telafi yok).
+fn next_packet_target_us(prev_start_us: u64, prev_end_us: u64) -> u64 {
+    (prev_start_us + CHUNK_START_US).max(prev_end_us + CHUNK_END_US)
+}
+
+fn wait_us(target_us: u64, now_us: u64) -> u64 {
+    target_us.saturating_sub(now_us)
+}
+
+#[cfg(windows)]
+struct YuksekCozunurluk;
+
+#[cfg(windows)]
+impl YuksekCozunurluk {
+    fn basla() -> Self {
+        use windows_sys::Win32::Media::timeBeginPeriod;
+        // SAFETY: yalnızca süreç zamanlayıcı çözünürlüğünü 1 ms'ye çeker.
+        let _ = unsafe { timeBeginPeriod(1) };
+        YuksekCozunurluk
+    }
+}
+
+#[cfg(windows)]
+impl Drop for YuksekCozunurluk {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Media::timeEndPeriod;
+        // SAFETY: `basla`daki çağrının karşılığı.
+        let _ = unsafe { timeEndPeriod(1) };
+    }
+}
+
+#[cfg(not(windows))]
+struct YuksekCozunurluk;
+
+#[cfg(not(windows))]
+impl YuksekCozunurluk {
+    fn basla() -> Self {
+        YuksekCozunurluk
+    }
+}
 
 pub trait ScreenLink {
     /// 165 gönderir ve cevabını okur.
@@ -130,6 +215,7 @@ fn union(a: Rect, b: Rect) -> Rect {
 /// Tek karede `layer` katmanına (0..=4), çok karede GIF olarak yükler (`layer` kullanılmaz).
 /// `abort` 165'ten önce, her karede, her 64 pakette ve bitişte sorulur; `progress` yüzde alır,
 /// 100 yalnızca başarıda. Hata halinde kalan paketler gönderilmez, yükleme sürdürülmez.
+/// Paketler arasında başlangıçlar 3000 µs, bitişten sonra en az 2000 µs hedeflenir.
 pub fn upload(
     link: &dyn ScreenLink,
     layer: u8,
@@ -137,6 +223,27 @@ pub fn upload(
     abort: &dyn Fn() -> Option<UploadError>,
     pause: &dyn Fn(Duration),
     progress: &mut dyn FnMut(u8),
+) -> Result<(), UploadError> {
+    let _yuksek = YuksekCozunurluk::basla();
+    upload_with(
+        link,
+        layer,
+        frames,
+        abort,
+        pause,
+        progress,
+        &RealPacing::new(),
+    )
+}
+
+fn upload_with(
+    link: &dyn ScreenLink,
+    layer: u8,
+    frames: &[Frame],
+    abort: &dyn Fn() -> Option<UploadError>,
+    pause: &dyn Fn(Duration),
+    progress: &mut dyn FnMut(u8),
+    pacing: &dyn UploadPacing,
 ) -> Result<(), UploadError> {
     let count = match u8::try_from(frames.len()) {
         Ok(n) if (1..=MAX_FRAMES).contains(&n) => n,
@@ -186,6 +293,7 @@ pub fn upload(
     pause(READY_INTERVAL);
 
     let (mut sent, mut shown) = (0, 0);
+    let mut previous: Option<(u64, u64)> = None;
     for (i, frame) in (0..count).zip(frames) {
         let data = encode_pixels(&frame.rgb, rect);
         let total = usize::from(count) * data.len().div_ceil(CHUNK);
@@ -194,8 +302,16 @@ pub fn upload(
             if n % CHECK_EVERY == 0 {
                 check()?;
             }
-            pause(CHUNK_GAP);
+            if let Some((prev_start, prev_end)) = previous {
+                let target = next_packet_target_us(prev_start, prev_end);
+                if wait_us(target, pacing.now_us()) > 0 {
+                    pacing.wait_until_us(target);
+                }
+            }
+            let start_us = pacing.now_us();
             link.data(p)?;
+            let end_us = pacing.now_us();
+            previous = Some((start_us, end_us));
             sent += 1;
             let percent = (sent * 100 / total).min(99) as u8;
             if percent > shown {
@@ -238,6 +354,7 @@ mod tests {
     use super::*;
     use crate::device::mouse::fake::FakeMouse;
     use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     #[derive(Default)]
     struct Fake {
@@ -251,6 +368,12 @@ mod tests {
         fail_after: Cell<Option<usize>>,
         /// Silme cevabı onaylasın mı.
         erase_ok: bool,
+        /// Sahte saat (testte ilerletilir).
+        clock: RefCell<Option<Rc<Cell<u64>>>>,
+        /// Her 37 paketinin gönderimi bu kadar µs sürer.
+        send_us: Cell<u64>,
+        /// 37 paketlerinin (başlangıç, bitiş) anları.
+        times: RefCell<Vec<(u64, u64)>>,
     }
 
     impl Fake {
@@ -280,6 +403,11 @@ mod tests {
                 .is_some_and(|n| self.sent.borrow().len() >= n)
             {
                 return Err(HidError::NotFound);
+            }
+            if let Some(clock) = self.clock.borrow().clone() {
+                let start = clock.get();
+                clock.set(start.saturating_add(self.send_us.get()));
+                self.times.borrow_mut().push((start, clock.get()));
             }
             self.sent.borrow_mut().push(*p);
             Ok(())
@@ -318,7 +446,28 @@ mod tests {
     struct Run {
         result: Result<(), UploadError>,
         pauses: Vec<u64>,
+        waits: Vec<u64>,
         progress: Vec<u8>,
+    }
+
+    struct FakePace {
+        clock: Rc<Cell<u64>>,
+        waits: RefCell<Vec<u64>>,
+    }
+
+    impl UploadPacing for FakePace {
+        fn now_us(&self) -> u64 {
+            self.clock.get()
+        }
+
+        fn wait_until_us(&self, target_us: u64) {
+            let now = self.clock.get();
+            let wait = target_us.saturating_sub(now);
+            if wait > 0 {
+                self.waits.borrow_mut().push(wait);
+                self.clock.set(target_us);
+            }
+        }
     }
 
     fn run_with(
@@ -327,19 +476,32 @@ mod tests {
         frames: &[Frame],
         abort: &dyn Fn() -> Option<UploadError>,
     ) -> Run {
+        let clock = Rc::new(Cell::new(0u64));
+        *link.clock.borrow_mut() = Some(clock.clone());
+        link.times.borrow_mut().clear();
+        let pace = FakePace {
+            clock: clock.clone(),
+            waits: RefCell::new(Vec::new()),
+        };
         let pauses = RefCell::new(Vec::new());
         let mut progress = Vec::new();
-        let result = upload(
+        let result = upload_with(
             link,
             layer,
             frames,
             abort,
-            &|d| pauses.borrow_mut().push(d.as_millis() as u64),
+            &|d| {
+                pauses.borrow_mut().push(d.as_millis() as u64);
+                let add = u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
+                clock.set(clock.get().saturating_add(add));
+            },
             &mut |p| progress.push(p),
+            &pace,
         );
         Run {
             result,
             pauses: pauses.into_inner(),
+            waits: pace.waits.into_inner(),
             progress,
         }
     }
@@ -362,12 +524,54 @@ mod tests {
         assert!(sent[..3].iter().all(|p| p.cmd() == 165));
         assert_eq!(&sent[0].0[1..3], &[2, 1], "index=katman, count=1");
         assert_eq!(&sent[3].0[1..7], &[2, 1, 0, 0, 0, 56]);
-        // Hazır olana kadar 100 ms, hazır olunca 100 ms, paket arası 1 ms, sonda 500 ms.
-        assert_eq!(&r.pauses[..4], &[100, 100, 100, 3]);
-        assert_eq!(r.pauses.iter().filter(|&&p| p == 3).count(), 586);
-        assert_eq!(r.pauses.last(), Some(&500));
+        // Hazır olana kadar 100 ms, hazır olunca 100 ms, sonda 500 ms; paket arası
+        // sabit uyku yok (hedefli tempo sahte saatle).
+        assert_eq!(&r.pauses, &[100, 100, 100, 500]);
+        assert_eq!(r.waits.len(), 585);
+        assert!(r.waits.iter().all(|&w| w == CHUNK_START_US));
         assert_eq!(r.progress.last(), Some(&100));
         assert!(r.progress.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn pacing_keeps_start_and_end_gaps_with_fake_clock() {
+        for send_us in [0u64, 500, 1_500, 2_000, 3_000, 5_000] {
+            let link = Fake::ready();
+            link.send_us.set(send_us);
+            let r = run(&link, 0, &[full_frame()]);
+            assert_eq!(r.result, Ok(()), "send_us={send_us}");
+            let times = link.times.borrow();
+            assert_eq!(times.len(), 586, "send_us={send_us}");
+            for pair in times.windows(2) {
+                let (start1, end1) = pair[0];
+                let (start2, end2) = pair[1];
+                assert!(end1 >= start1 && end2 >= start2);
+                assert!(
+                    start2 - start1 >= CHUNK_START_US,
+                    "başlangıç aralığı {} < {} (send_us={send_us})",
+                    start2 - start1,
+                    CHUNK_START_US
+                );
+                assert!(
+                    start2 - end1 >= CHUNK_END_US,
+                    "bitiş sonrası {} < {} (send_us={send_us})",
+                    start2 - end1,
+                    CHUNK_END_US
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn next_target_uses_start_and_end_without_catch_up() {
+        assert_eq!(next_packet_target_us(1_000, 1_500), 4_000);
+        assert_eq!(wait_us(4_000, 1_600), 2_400);
+        // Gönderim uzunsa bitiş + en az bekleme baskın gelir.
+        assert_eq!(next_packet_target_us(1_000, 2_500), 4_500);
+        assert_eq!(wait_us(4_500, 2_600), 1_900);
+        // Geç kalınca bekleme yok; sonraki hedef geç başlangıçtan kurulur.
+        assert_eq!(wait_us(9_000, 10_000), 0);
+        assert_eq!(next_packet_target_us(10_000, 10_400), 13_000);
     }
 
     #[test]

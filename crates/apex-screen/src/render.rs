@@ -6,6 +6,7 @@
 
 use crate::design::{Design, Fit, Values, Widget, WidgetKind};
 use crate::load::load_image;
+use crate::place;
 use fontdue::{Font, FontSettings};
 use image::RgbaImage;
 use std::collections::HashMap;
@@ -29,10 +30,6 @@ pub struct Renderer {
 
 fn clamped_size(size: u8) -> u16 {
     size.clamp(8, 96) as u16
-}
-
-fn clamped_zoom(zoom: u16) -> u16 {
-    zoom.clamp(100, 800)
 }
 
 fn blend_pixel(rgb: &mut [u8], x: i32, y: i32, fg: [u8; 4]) {
@@ -83,12 +80,15 @@ fn fill_rect(rgb: &mut [u8], x: i32, y: i32, w: i32, h: i32, color: [u8; 3]) {
     }
 }
 
-/// Resmi verilen alana sığdırma biçimine göre ölçekleyip çizer;
-/// ekran dışında kalan kısım kırpılır.
+/// Kaynak RGBA'yı hedef RGB arabelleğine, verilen alana fit/zoom/offset ile çizer;
+/// ekran dışında kalan kısım kırpılır. Tasarım arka planı, parçacık resimleri ve GIF
+/// kareleri aynı formülü kullanır.
 #[allow(clippy::too_many_arguments)]
-fn draw_scaled_image(
+pub fn draw_image(
     rgb: &mut [u8],
-    img: &RgbaImage,
+    pixels: &[u8],
+    src_w: u32,
+    src_h: u32,
     area_x: i32,
     area_y: i32,
     area_w: i32,
@@ -98,32 +98,29 @@ fn draw_scaled_image(
     offset_x: i32,
     offset_y: i32,
 ) {
-    let src_w = img.width() as i64;
-    let src_h = img.height() as i64;
-    if src_w <= 0 || src_h <= 0 || area_w <= 0 || area_h <= 0 {
+    if src_w == 0 || src_h == 0 || area_w <= 0 || area_h <= 0 {
         return;
     }
-    let zoom = clamped_zoom(zoom_percent) as f64 / 100.0;
-    let (scale_x, scale_y) = match fit {
-        Fit::Stretch => (area_w as f64 / src_w as f64, area_h as f64 / src_h as f64),
-        Fit::Contain => {
-            let s = (area_w as f64 / src_w as f64).min(area_h as f64 / src_h as f64);
-            (s, s)
-        }
-        Fit::Cover => {
-            let s = (area_w as f64 / src_w as f64).max(area_h as f64 / src_h as f64);
-            (s, s)
-        }
+    let needed = (src_w as usize)
+        .checked_mul(src_h as usize)
+        .and_then(|n| n.checked_mul(4));
+    let Some(needed) = needed else {
+        return;
     };
-    let scaled_w = ((src_w as f64 * scale_x * zoom).round() as i64).max(1);
-    let scaled_h = ((src_h as f64 * scale_y * zoom).round() as i64).max(1);
-    let origin_x = area_x as i64 + (area_w as i64 - scaled_w) / 2 + offset_x as i64;
-    let origin_y = area_y as i64 + (area_h as i64 - scaled_h) / 2 + offset_y as i64;
+    if pixels.len() < needed {
+        return;
+    }
+    let src_w = i64::from(src_w);
+    let src_h = i64::from(src_h);
+    let (scaled_w, scaled_h) =
+        place::scaled_size_in(area_w, area_h, src_w, src_h, fit, zoom_percent);
+    let origin_x = i64::from(area_x) + (i64::from(area_w) - scaled_w) / 2 + i64::from(offset_x);
+    let origin_y = i64::from(area_y) + (i64::from(area_h) - scaled_h) / 2 + i64::from(offset_y);
 
     let x0 = origin_x.max(0);
-    let x1 = (origin_x + scaled_w).min(SCREEN_W as i64);
+    let x1 = (origin_x + scaled_w).min(i64::from(SCREEN_W));
     let y0 = origin_y.max(0);
-    let y1 = (origin_y + scaled_h).min(SCREEN_H as i64);
+    let y1 = (origin_y + scaled_h).min(i64::from(SCREEN_H));
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -137,24 +134,93 @@ fn draw_scaled_image(
             if !(0..src_w).contains(&sx) {
                 continue;
             }
-            let p = img.get_pixel(sx as u32, sy as u32);
-            blend_pixel(rgb, dx as i32, dy as i32, [p[0], p[1], p[2], p[3]]);
+            let si = ((sy as usize) * (src_w as usize) + sx as usize) * 4;
+            blend_pixel(
+                rgb,
+                dx as i32,
+                dy as i32,
+                [pixels[si], pixels[si + 1], pixels[si + 2], pixels[si + 3]],
+            );
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_scaled_image(
+    rgb: &mut [u8],
+    img: &RgbaImage,
+    area_x: i32,
+    area_y: i32,
+    area_w: i32,
+    area_h: i32,
+    fit: Fit,
+    zoom_percent: u16,
+    offset_x: i32,
+    offset_y: i32,
+) {
+    draw_image(
+        rgb,
+        img.as_raw(),
+        img.width(),
+        img.height(),
+        area_x,
+        area_y,
+        area_w,
+        area_h,
+        fit,
+        zoom_percent,
+        offset_x,
+        offset_y,
+    );
+}
+
+/// Kaynak resmi 128×128 ekrana (verilen arka plan rengi üzerine) fit/zoom/offset ile çizer.
+pub fn render_placed(
+    img: &RgbaImage,
+    background: [u8; 3],
+    fit: Fit,
+    zoom_percent: u16,
+    offset_x: i16,
+    offset_y: i16,
+) -> Vec<u8> {
+    let mut rgb = vec![0u8; (SCREEN_W * SCREEN_H * 3) as usize];
+    fill_rect(&mut rgb, 0, 0, SCREEN_W, SCREEN_H, background);
+    draw_scaled_image(
+        &mut rgb,
+        img,
+        0,
+        0,
+        SCREEN_W,
+        SCREEN_H,
+        fit,
+        zoom_percent,
+        i32::from(offset_x),
+        i32::from(offset_y),
+    );
+    rgb
+}
+
 /// Önbellekte tutulan resim en fazla bu kenar uzunluğundadır (128 piksel × en yüksek
 /// yakınlaştırma 800%); büyük fotoğraflar belleği şişirmesin.
-const CACHE_EDGE: u32 = 1024;
+pub const CACHE_EDGE: u32 = 1024;
 
-fn shrink(img: RgbaImage) -> RgbaImage {
-    let (w, h) = img.dimensions();
+/// `shrink` ile elde edilecek küçültülmüş boyutlar (aynı oran, en uzun kenar ≤ 1024).
+pub fn cached_dimensions(w: u32, h: u32) -> (u32, u32) {
     let edge = w.max(h);
     if edge <= CACHE_EDGE {
-        return img;
+        return (w, h);
     }
     let nw = (w as u64 * CACHE_EDGE as u64 / edge as u64).max(1) as u32;
     let nh = (h as u64 * CACHE_EDGE as u64 / edge as u64).max(1) as u32;
+    (nw, nh)
+}
+
+pub(crate) fn shrink(img: RgbaImage) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let (nw, nh) = cached_dimensions(w, h);
+    if (nw, nh) == (w, h) {
+        return img;
+    }
     image::imageops::thumbnail(&img, nw, nh)
 }
 

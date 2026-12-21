@@ -309,11 +309,10 @@ pub struct Steps {
     /// Adım 1 başlık durumu: 1 vurgulu, 2 bitti, 3 soluk.
     pub step1: i32,
     pub step2_enabled: bool,
-    pub show_slots: bool,
     pub send_enabled: bool,
 }
 
-/// Ekran adımlarının etkinliğini ve yuva görünürlüğünü türetir.
+/// Ekran adımlarının etkinliğini türetir.
 pub fn screen_steps(ready: bool, has_media: bool, is_gif: bool, stand: bool, busy: bool) -> Steps {
     Steps {
         step1: if !ready {
@@ -323,10 +322,37 @@ pub fn screen_steps(ready: bool, has_media: bool, is_gif: bool, stand: bool, bus
         } else {
             1
         },
-        step2_enabled: ready && has_media && !is_gif,
-        show_slots: !is_gif,
+        step2_enabled: ready && has_media && !is_gif && !busy,
         send_enabled: ready && has_media && stand && !busy,
     }
+}
+
+/// Süre metni: 60 sn altı "yaklaşık N saniye", üstü en yakın yarım dakikaya yuvarlanır
+/// ("yaklaşık 3,5 dakika").
+pub fn duration_text(ms: u64) -> String {
+    if ms < 60_000 {
+        let secs = ((ms + 500) / 1000).max(1);
+        format!("yaklaşık {secs} saniye")
+    } else {
+        let halves = (ms + 15_000) / 30_000;
+        let whole = halves / 2;
+        if halves.is_multiple_of(2) {
+            format!("yaklaşık {whole} dakika")
+        } else {
+            format!("yaklaşık {whole},5 dakika")
+        }
+    }
+}
+
+/// Gönderim sürerken kalan süre (ms): geçen gerçek süre ve yüzdeden. %3'ten önce,
+/// %100'de ya da başlangıç bilinmiyorsa `None`.
+pub fn remaining_ms(elapsed_ms: u64, percent: u8) -> Option<u64> {
+    if !(3..100).contains(&percent) {
+        return None;
+    }
+    let pct = u128::from(percent);
+    let rem = u128::from(elapsed_ms) * (100 - pct) / pct;
+    Some(rem.min(u128::from(u64::MAX)) as u64)
 }
 
 /// Gönder çubuğundaki durum satırını üretmek için gereken girdiler.
@@ -337,6 +363,8 @@ pub struct SendIn<'a> {
     pub busy: bool,
     pub erasing: bool,
     pub progress: u8,
+    /// Gönderimde kalan süre (ms); başlangıç bilinmiyorsa ya da %3 altındaysa `None`.
+    pub remaining_ms: Option<u64>,
     pub result: &'a str,
     pub result_error: bool,
     pub confirm: &'a str,
@@ -350,6 +378,8 @@ pub fn send_line(i: &SendIn) -> (String, i32) {
         let pct = i.progress.min(100);
         let text = if i.erasing {
             format!("Siliniyor… %{pct}")
+        } else if let Some(ms) = i.remaining_ms {
+            format!("Yükleniyor… %{pct} · {} kaldı", duration_text(ms))
         } else {
             format!("Yükleniyor… %{pct}")
         };
@@ -791,12 +821,42 @@ mod tests {
             busy: false,
             erasing: false,
             progress: 0,
+            remaining_ms: None,
             result: "",
             result_error: false,
             confirm: "",
             slot: 1,
             slot_filled: true,
         }
+    }
+
+    #[test]
+    fn duration_text_units_and_rounding() {
+        assert_eq!(duration_text(0), "yaklaşık 1 saniye");
+        assert_eq!(duration_text(45_000), "yaklaşık 45 saniye");
+        assert_eq!(duration_text(59_000), "yaklaşık 59 saniye");
+        assert_eq!(duration_text(59_600), "yaklaşık 60 saniye");
+        assert_eq!(duration_text(60_000), "yaklaşık 1 dakika");
+        assert_eq!(duration_text(90_000), "yaklaşık 1,5 dakika");
+        assert_eq!(duration_text(120_000), "yaklaşık 2 dakika");
+        // 218,5 sn = 3,64 dk → en yakın yarım dakika 3,5.
+        assert_eq!(duration_text(218_500), "yaklaşık 3,5 dakika");
+        // 437 sn = 7,28 dk → 7,5.
+        assert_eq!(duration_text(437_000), "yaklaşık 7,5 dakika");
+        // Yeni tempo: 190 tam ekran kare 387,463 sn; 95 kare 193,731 sn.
+        assert_eq!(duration_text(387_463), "yaklaşık 6,5 dakika");
+        assert_eq!(duration_text(193_731), "yaklaşık 3 dakika");
+        assert_eq!(duration_text(449_000), "yaklaşık 7,5 dakika");
+        assert_eq!(duration_text(466_000), "yaklaşık 8 dakika");
+    }
+
+    #[test]
+    fn remaining_time_uses_percentage_and_threshold() {
+        assert_eq!(remaining_ms(10_000, 0), None);
+        assert_eq!(remaining_ms(10_000, 2), None);
+        assert_eq!(remaining_ms(10_000, 3), Some(323_333));
+        assert_eq!(remaining_ms(10_000, 50), Some(10_000));
+        assert_eq!(remaining_ms(10_000, 100), None);
     }
 
     #[test]
@@ -808,16 +868,15 @@ mod tests {
         );
         let p = screen_steps(true, true, false, true, false);
         assert_eq!(
-            (p.step1, p.step2_enabled, p.show_slots, p.send_enabled),
-            (2, true, true, true)
+            (p.step1, p.step2_enabled, p.send_enabled),
+            (2, true, true)
         );
         let g = screen_steps(true, true, true, true, false);
-        assert_eq!(
-            (g.step2_enabled, g.show_slots, g.send_enabled),
-            (false, false, true)
-        );
+        assert_eq!((g.step2_enabled, g.send_enabled), (false, true));
         assert!(!screen_steps(true, true, false, false, false).send_enabled);
         assert!(!screen_steps(true, true, false, true, true).send_enabled);
+        let busy = screen_steps(true, true, false, true, true);
+        assert!(!busy.step2_enabled, "gönderim sürerken adım 2 kilitli");
         assert!(!screen_steps(false, true, false, true, false).send_enabled);
     }
 
@@ -829,6 +888,16 @@ mod tests {
             ..si()
         };
         assert_eq!(send_line(&b), ("Yükleniyor… %42".into(), 4));
+        let with_rem = SendIn {
+            busy: true,
+            progress: 23,
+            remaining_ms: Some(180_000),
+            ..si()
+        };
+        assert_eq!(
+            send_line(&with_rem),
+            ("Yükleniyor… %23 · yaklaşık 3 dakika kaldı".into(), 4)
+        );
         let er = SendIn {
             busy: true,
             erasing: true,

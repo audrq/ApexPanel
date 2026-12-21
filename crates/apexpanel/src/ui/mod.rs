@@ -16,6 +16,7 @@ mod overview_page;
 mod profiles_page;
 mod screen_page;
 mod view;
+mod winsize;
 
 use crate::ipc::{PipeRequest, PipeResponse, StatusData, PIPE_NAME};
 use bridge::Bridge;
@@ -30,9 +31,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::null;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateMutexW, GetCurrentProcess, OpenMutexW, TerminateProcess, SYNCHRONIZATION_SYNCHRONIZE,
 };
 
 slint::include_modules!();
@@ -94,6 +97,8 @@ pub struct Shell {
     save_gen: Cell<u64>,
     /// Arka plan parçasının çalışıp çalışmadığı (son durum cevabına göre).
     background_running: Cell<bool>,
+    /// Son durum sorgusu hatayla sonuçlandı mı (Ok'a dönüşte ekran durumunu hemen eşitlemek için).
+    status_failed: Cell<bool>,
     /// Farede şu an etkin profil (son durum cevabına göre; arka plan yokken boş).
     active_profile: RefCell<String>,
     pending: RefCell<HashMap<u64, Done>>,
@@ -502,6 +507,7 @@ impl Shell {
     /// Pencere kapandı: bekleyen değişikliği gönderir ve süren kaydın bitmesini bekler. Olay
     /// döngüsü durduğu için cevap köprü iş parçacığından doğrudan alınır.
     fn flush(&self) {
+        reset_exit_deadline(std::time::Instant::now());
         self.apply_pending_spin();
         let pending = self
             .state
@@ -525,6 +531,16 @@ impl Shell {
 
     fn handle_status(self: &Rc<Self>, r: Result<StatusData, ClientError>) {
         let running = r.is_ok();
+        let recovered = match &r {
+            Ok(_) => self.status_failed.replace(false),
+            Err(_) => {
+                self.status_failed.set(true);
+                false
+            }
+        };
+        if recovered {
+            screen_page::begin_status_sync(self);
+        }
         let cv = view::conn_view(&r);
         // Fare bağlı değilken ya da çakışma varken etkin profil işareti gösterilmez.
         let active = r
@@ -559,7 +575,7 @@ impl Shell {
         if let Some(w) = self.win.upgrade() {
             let s = w.global::<ShellState>();
             s.set_connected(cv.connected);
-            s.set_stand(cv.stand);
+            s.set_stand(cv.stand && !screen_page::awaiting_status(self));
             s.set_background_running(running);
             s.set_conn_title(cv.title.as_str().into());
             s.set_conn_detail(cv.detail.as_str().into());
@@ -590,8 +606,12 @@ impl Shell {
                 w.global::<ShellState>().set_strip_text(strip.into());
             }
         }
-        if let Ok(status) = &r {
-            screen_page::on_status(self, status);
+        match &r {
+            Ok(status) => screen_page::on_status(self, status, recovered),
+            Err(e) if screen_page::is_connection_loss(e) => {
+                screen_page::on_status_unavailable(self);
+            }
+            Err(_) => screen_page::sync_send(self),
         }
         if running {
             self.load_config();
@@ -820,6 +840,87 @@ impl Shell {
     }
 }
 
+/// Kapanıştan sonra bekçinin flush'a tanıdığı ek süre.
+pub(crate) const WATCHDOG_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+/// Pencere kapandıktan sonra kaydın bitmesi için tanınan toplam süre (hub ile ortak).
+pub(crate) const SHUTDOWN_WAIT: std::time::Duration = FLUSH_WAIT.saturating_add(WATCHDOG_GRACE);
+static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
+static WATCHDOG_CODE: AtomicI32 = AtomicI32::new(0);
+static WATCHDOG_DEADLINE: OnceLock<Mutex<std::time::Instant>> = OnceLock::new();
+
+fn watchdog_deadline(now: std::time::Instant) -> std::time::Instant {
+    now + SHUTDOWN_WAIT
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WatchdogStep {
+    Sleep(std::time::Duration),
+    Extend,
+    Terminate,
+}
+
+fn watchdog_step(
+    now: std::time::Instant,
+    deadline: std::time::Instant,
+    modal_open: bool,
+) -> WatchdogStep {
+    if now < deadline {
+        WatchdogStep::Sleep(deadline - now)
+    } else if modal_open {
+        WatchdogStep::Extend
+    } else {
+        WatchdogStep::Terminate
+    }
+}
+
+/// Bekçinin sonlanma zamanını `now + SHUTDOWN_WAIT` olacak biçimde ileri taşır.
+fn reset_exit_deadline(now: std::time::Instant) {
+    let deadline = watchdog_deadline(now);
+    let lock = WATCHDOG_DEADLINE.get_or_init(|| Mutex::new(deadline));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if deadline > *guard {
+        *guard = deadline;
+    }
+}
+
+/// Pencere kapandıktan (close-requested ya da `run()` dönüşü) sonra sürecin
+/// `SHUTDOWN_WAIT` içinde bitmesini garanti eder; takılırsa zorla sonlandırır.
+/// Olay döngüsü dönünce ve flush başlayınca süre yeniden başlar; modal dosya iletişim
+/// kutusu açıkken süre dolsa da süreç öldürülmez (kaydedilmemiş ayar kaybolmasın).
+pub(crate) fn start_exit_watchdog(code: i32) {
+    WATCHDOG_CODE.store(code, Ordering::SeqCst);
+    reset_exit_deadline(std::time::Instant::now());
+    if WATCHDOG_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("apexpanel-bekci".into())
+        .spawn(move || loop {
+            let now = std::time::Instant::now();
+            let deadline = {
+                let lock =
+                    WATCHDOG_DEADLINE.get_or_init(|| Mutex::new(watchdog_deadline(now)));
+                *lock.lock().unwrap_or_else(|e| e.into_inner())
+            };
+            match watchdog_step(now, deadline, filedlg::modal_open()) {
+                WatchdogStep::Sleep(wait) => std::thread::sleep(wait),
+                WatchdogStep::Extend => reset_exit_deadline(std::time::Instant::now()),
+                WatchdogStep::Terminate => {
+                    terminate_process(WATCHDOG_CODE.load(Ordering::SeqCst));
+                }
+            }
+        });
+}
+
+/// DLL ayrılma kilidine takılmamak için süreci doğrudan sonlandırır.
+fn terminate_process(code: i32) -> ! {
+    // SAFETY: GetCurrentProcess sözde tutamaç döndürür; TerminateProcess süreci sonlandırır.
+    unsafe {
+        TerminateProcess(GetCurrentProcess(), code as u32);
+    }
+    std::process::exit(code);
+}
+
 /// Ayar penceresini çalıştırır; çıkış kodunu döndürür.
 pub fn run() -> i32 {
     let name = wide(AYAR_KILIDI);
@@ -841,6 +942,7 @@ pub fn run() -> i32 {
 
     apply_fonts(&pencere.global::<Theme>());
     pencere_simgesi(&pencere);
+    winsize::apply(&pencere);
 
     let shell = Rc::new(Shell {
         win: pencere.as_weak(),
@@ -857,6 +959,7 @@ pub fn run() -> i32 {
         saving: Cell::new(false),
         save_gen: Cell::new(0),
         background_running: Cell::new(false),
+        status_failed: Cell::new(false),
         active_profile: RefCell::new(String::new()),
         pending: RefCell::new(HashMap::new()),
         next_id: Cell::new(0),
@@ -909,12 +1012,22 @@ pub fn run() -> i32 {
     });
     shell.load_config();
 
+    // Bu pencerede kapatma iptal edilmez: close-requested hem event loop'u bitirir hem
+    // bekçiyi başlatır; pencere yalnızca gizlenip süreç takılı kalmaz.
+    pencere.window().on_close_requested(|| {
+        start_exit_watchdog(0);
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
+
     let ok = pencere.run().is_ok();
+    let code = i32::from(!ok);
+    start_exit_watchdog(code);
     shell.flush();
     // Pencere kapanınca süreç hemen biter: köprüyü beklemek (süren bir boru isteği 120 sn'ye kadar
-    // sürebilir) süreci ve tek örnek kilidini görünmez biçimde açık tutardı. Çıkışta işletim sistemi
-    // iş parçacığını, boruyu ve mutex'i serbest bırakır.
-    std::process::exit(i32::from(!ok));
+    // sürebilir) süreci ve tek örnek kilidini görünmez biçimde açık tutardı. Flush tamamlandıktan
+    // sonra DLL ayrılma kilidine takılmamak için doğrudan sonlandırılır.
+    terminate_process(code);
 }
 
 /// Yazı tipi ailelerini sistemde olana göre seçer: (gövde, başlık, simge).
@@ -976,6 +1089,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exit_watchdog_restarts_and_defers_while_modal_dialog_open() {
+        let t0 = std::time::Instant::now();
+        let d0 = watchdog_deadline(t0);
+        assert_eq!(d0, t0 + SHUTDOWN_WAIT);
+        assert!(SHUTDOWN_WAIT >= FLUSH_WAIT + WATCHDOG_GRACE);
+        let t1 = t0 + FLUSH_WAIT;
+        let d1 = watchdog_deadline(t1);
+        assert!(d1 > d0, "flush başlayınca süre yeniden başlamalı");
+        assert_eq!(
+            watchdog_step(t0, d0, true),
+            WatchdogStep::Sleep(d0 - t0)
+        );
+        assert_eq!(watchdog_step(d0, d0, true), WatchdogStep::Extend);
+        assert_eq!(watchdog_step(d0, d0, false), WatchdogStep::Terminate);
+    }
+
+    #[test]
     fn font_families_fall_back_when_files_missing() {
         let dir = std::env::temp_dir().join(format!("apx-fonts-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1023,10 +1153,9 @@ mod tests {
     }
 
     fn init_test_platform() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let _ = slint::platform::set_platform(Box::new(TestPlatform));
-        });
+        // Slint 1.19 `GLOBAL_CONTEXT` iş parçacığına özeldir; her test iş parçacığı kendi
+        // yazılım platformunu kurmalıdır (`AlreadySet` güvenle yoksayılır).
+        let _ = slint::platform::set_platform(Box::new(TestPlatform));
     }
 
     fn pump() {
@@ -1305,5 +1434,555 @@ mod tests {
         press_key(&win, slint::platform::Key::Tab.into());
         assert_eq!(*commits.borrow(), vec![1600, 1650, 160]);
         assert_eq!(stages.row_data(0).unwrap().dpi, 150);
+    }
+
+    #[test]
+    fn screen_erase_buttons_disabled_while_gif_computing() {
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        win.show().unwrap();
+        pump();
+        let page = win.global::<ShellState>();
+        let g = win.global::<ScreenState>();
+        page.set_page(4);
+        g.set_ready(true);
+        page.set_stand(true);
+        g.set_gif_computing(true);
+
+        let erased = Rc::new(Cell::new(false));
+        let e2 = erased.clone();
+        g.on_erase(move || e2.set(true));
+        // Silme onayındaki "Sil" düğmesi gif hesaplanırken tetiklenmemeli.
+        for n in 0..10 {
+            g.set_overlay(2);
+            pump();
+            for _ in 0..n {
+                press_key(&win, slint::platform::Key::Tab.into());
+            }
+            press_key(&win, slint::platform::Key::Space.into());
+            assert!(!erased.get(), "gif hesaplanırken Sil tetiklendi (Tab#{n})");
+        }
+        // Gelişmiş'teki "Sil…" düğmesi de silme onayına geçirmemeli.
+        for n in 0..20 {
+            g.set_overlay(1);
+            pump();
+            for _ in 0..n {
+                press_key(&win, slint::platform::Key::Tab.into());
+            }
+            press_key(&win, slint::platform::Key::Space.into());
+            assert_ne!(
+                g.get_overlay(),
+                2,
+                "gif hesaplanırken Sil… açıldı (Tab#{n})"
+            );
+        }
+    }
+
+    #[test]
+    fn slint_screen_chip_hit_areas_and_grid_layout() {
+        use slint::platform::software_renderer::Rgb565Pixel;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::{LogicalPosition, Model, ModelRc, VecModel};
+
+        const W: usize = 1046;
+        const H: usize = 552;
+
+        fn render_frame(buf: &mut [Rgb565Pixel]) {
+            slint::platform::update_timers_and_animations();
+            TEST_WIN.with(|w| {
+                if let Some(win) = w.borrow().as_ref() {
+                    win.draw_if_needed(|renderer| {
+                        renderer.render(buf, W);
+                    });
+                }
+            });
+            slint::platform::update_timers_and_animations();
+        }
+
+        fn diff_bbox(
+            a: &[Rgb565Pixel],
+            b: &[Rgb565Pixel],
+        ) -> Option<(usize, usize, usize, usize)> {
+            let mut min_x = usize::MAX;
+            let mut min_y = usize::MAX;
+            let mut max_x = 0usize;
+            let mut max_y = 0usize;
+            for y in 0..H {
+                let row = y * W;
+                for x in 0..W {
+                    if a[row + x] != b[row + x] {
+                        min_x = min_x.min(x);
+                        min_y = min_y.min(y);
+                        max_x = max_x.max(x);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            (min_x <= max_x).then_some((min_x, min_y, max_x, max_y))
+        }
+
+        fn click_at(win: &AppWindow, buf: &mut [Rgb565Pixel], x: f32, y: f32) {
+            let pos = LogicalPosition::new(x, y);
+            win.window()
+                .dispatch_event(WindowEvent::PointerMoved { position: pos });
+            render_frame(buf);
+            win.window().dispatch_event(WindowEvent::PointerPressed {
+                position: pos,
+                button: PointerEventButton::Left,
+            });
+            win.window().dispatch_event(WindowEvent::PointerReleased {
+                position: pos,
+                button: PointerEventButton::Left,
+            });
+            render_frame(buf);
+        }
+
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        TEST_WIN.with(|w| {
+            if let Some(sw) = w.borrow().as_ref() {
+                sw.set_size(slint::PhysicalSize::new(W as u32, H as u32));
+            }
+        });
+        apply_fonts(&win.global::<Theme>());
+        win.global::<Theme>().set_force_scheme(1);
+        win.show().unwrap();
+
+        let clicked: Rc<RefCell<Vec<i32>>> = Rc::default();
+        let removed: Rc<RefCell<Vec<i32>>> = Rc::default();
+        let c2 = clicked.clone();
+        let r2 = removed.clone();
+        let sg = win.global::<ScreenState>();
+        sg.on_chip_clicked(move |i| c2.borrow_mut().push(i));
+        sg.on_chip_removed(move |i| r2.borrow_mut().push(i));
+
+        win.global::<ShellState>().set_page(4);
+        sg.set_ready(true);
+        sg.set_has_picture(true);
+        sg.set_step2_enabled(true);
+        sg.set_widget_index(-1);
+
+        let on = Rc::new(VecModel::from(vec![false; 6]));
+        let sel = Rc::new(VecModel::from(vec![false; 6]));
+        sg.set_widget_on(ModelRc::from(on.clone()));
+        sg.set_widget_selected(ModelRc::from(sel.clone()));
+
+        let mut buf = vec![Rgb565Pixel(0); W * H];
+        render_frame(&mut buf);
+
+        // 6 çipin her birini sırayla ekleyip gerçek konum/boyutlarını piksel farkından ölç:
+        // 3 sütun × 2 satır, eşit genişlik ve ekleme sırasında kıpırdama yok.
+        let mut bboxes = [(0usize, 0usize, 0usize, 0usize); 6];
+        for (i, slot) in bboxes.iter_mut().enumerate() {
+            let before = buf.clone();
+            on.set_row_data(i, true);
+            render_frame(&mut buf);
+            *slot = diff_bbox(&before, &buf)
+                .unwrap_or_else(|| panic!("çip #{i} eklenince çizim değişmedi"));
+        }
+
+        let widths: Vec<usize> = bboxes.iter().map(|b| b.2 - b.0 + 1).collect();
+        let heights: Vec<usize> = bboxes.iter().map(|b| b.3 - b.1 + 1).collect();
+        let w0 = widths[0];
+        for i in 0..6 {
+            assert!(
+                widths[i].abs_diff(w0) <= 1,
+                "çip #{i} genişliği eşit değil: {widths:?}"
+            );
+            assert_eq!(heights[i], 36, "çip #{i} yüksekliği 36 px olmalı");
+        }
+        // 2 satır × 3 sütun hizası.
+        assert_eq!(bboxes[0].1, bboxes[1].1);
+        assert_eq!(bboxes[1].1, bboxes[2].1);
+        assert_eq!(bboxes[3].1, bboxes[4].1);
+        assert_eq!(bboxes[4].1, bboxes[5].1);
+        assert!(bboxes[3].1 > bboxes[0].3, "2. satır 1. satırın altında olmalı");
+        for col in 0..3 {
+            assert_eq!(
+                bboxes[col].0,
+                bboxes[col + 3].0,
+                "sütun {col} hizalı olmalı"
+            );
+        }
+
+        // Çip 0'ı seçili yap: tüm çipler ekliyken konumu ilk eklendiği hâlle aynı kalmalı
+        // (kenarlık rengi aynı Theme.accent kaldığı için 1 px içerisi değişir).
+        let before_sel = buf.clone();
+        sel.set_row_data(0, true);
+        render_frame(&mut buf);
+        let sel_bbox = diff_bbox(&before_sel, &buf).expect("çip 0 seçilince çizim değişmedi");
+        assert_eq!(
+            (sel_bbox.0 - 1, sel_bbox.1 - 1, sel_bbox.2 + 1, sel_bbox.3 + 1),
+            bboxes[0],
+            "çip 0 ekleme/seçme sırasında yer veya boy değiştirdi"
+        );
+
+        // Çip 1'i çıkarıp tekrar eklemek çip 0'ı veya çip 1'in kendi kutusunu oynatmamalı.
+        let before_rm1 = buf.clone();
+        on.set_row_data(1, false);
+        render_frame(&mut buf);
+        assert_eq!(
+            diff_bbox(&before_rm1, &buf),
+            Some(bboxes[1]),
+            "çip 1 çıkarılınca başka çip veya kendi yeri oynamamalı"
+        );
+
+        let (x0, y0, x1, y1) = bboxes[0];
+        let chip_w = x1 - x0 + 1;
+        let chip_h = y1 - y0 + 1;
+        let x_zone_w = chip_h; // Chip.x-w == Chip.h (36 px >= 32 px)
+        assert!(x_zone_w >= 32);
+        let x_zone_left = x1 + 1 - x_zone_w;
+
+        let zone_cx = x_zone_left as f32 + x_zone_w as f32 / 2.0;
+        let zone_cy = y0 as f32 + chip_h as f32 / 2.0;
+
+        // Seçili çipte (düz accent zemin) sağdaki ✕ simgesinin gerçekten çizildiği pikselleri bul
+        // (yuvarlak çip köşelerini dışlamak için merkez etrafında r<=13 dairesini tara).
+        let fill = buf[(y0 + 3) * W + (x_zone_left + 4)];
+        let mut gx0 = usize::MAX;
+        let mut gy0 = usize::MAX;
+        let mut gx1 = 0usize;
+        let mut gy1 = 0usize;
+        for y in y0..=y1 {
+            for x in x_zone_left..=x1 {
+                let dx = x as f32 + 0.5 - zone_cx;
+                let dy = y as f32 + 0.5 - zone_cy;
+                if dx * dx + dy * dy <= 13.0 * 13.0 && buf[y * W + x] != fill {
+                    gx0 = gx0.min(x);
+                    gy0 = gy0.min(y);
+                    gx1 = gx1.max(x);
+                    gy1 = gy1.max(y);
+                }
+            }
+        }
+        assert!(gx0 <= gx1, "görünen ✕ simgesi pikselleri bulunamadı");
+        let icon_cx = (gx0 + gx1 + 1) as f32 / 2.0;
+        let icon_cy = (gy0 + gy1 + 1) as f32 / 2.0;
+        assert!(
+            (icon_cx - zone_cx).abs() <= 2.5 && (icon_cy - zone_cy).abs() <= 2.5,
+            "✕ simgesi ({icon_cx}, {icon_cy}) alanın merkezinde ({zone_cx}, {zone_cy}) değil"
+        );
+
+        // 1. Görünen ✕ merkezine tıklama: yalnız silme bir kez gelir, seçme gelmez.
+        clicked.borrow_mut().clear();
+        removed.borrow_mut().clear();
+        click_at(&win, &mut buf, icon_cx, icon_cy);
+        assert_eq!(*removed.borrow(), vec![0], "✕ merkezi silme tetiklemeli");
+        assert!(clicked.borrow().is_empty(), "✕ merkezi seçme tetiklememeli");
+
+        // 2. Çipin sol kısmına tıklama: sol uç, orta ve sınıra yakın noktada yalnız seçme gelir.
+        let y_mid = zone_cy;
+        for (name, px) in [
+            ("sol kenar", x0 as f32 + 4.0),
+            ("gövde ortası", (x0 + x_zone_left) as f32 / 2.0),
+            ("sınırın hemen solu", x_zone_left as f32 - 1.5),
+        ] {
+            clicked.borrow_mut().clear();
+            removed.borrow_mut().clear();
+            click_at(&win, &mut buf, px, y_mid);
+            assert_eq!(
+                *clicked.borrow(),
+                vec![0],
+                "{name} ({px}, {y_mid}) seçme tetiklemeli (chip_w={chip_w})"
+            );
+            assert!(
+                removed.borrow().is_empty(),
+                "{name} ({px}, {y_mid}) silme tetiklememeli"
+            );
+        }
+
+        // 3. ✕ alanının dört köşesine yakın noktalar ve sınırın hemen sağı da silmeli.
+        for (name, px, py) in [
+            ("sol üst", x_zone_left as f32 + 2.0, y0 as f32 + 2.0),
+            ("sağ üst", x1 as f32 - 2.0, y0 as f32 + 2.0),
+            ("sol alt", x_zone_left as f32 + 2.0, y1 as f32 - 2.0),
+            ("sağ alt", x1 as f32 - 2.0, y1 as f32 - 2.0),
+            ("sınırın hemen sağı", x_zone_left as f32 + 1.0, y_mid),
+        ] {
+            clicked.borrow_mut().clear();
+            removed.borrow_mut().clear();
+            click_at(&win, &mut buf, px, py);
+            assert_eq!(
+                *removed.borrow(),
+                vec![0],
+                "✕ {name} ({px}, {py}) silme tetiklemeli"
+            );
+            assert!(
+                clicked.borrow().is_empty(),
+                "✕ {name} ({px}, {py}) seçme tetiklememeli"
+            );
+        }
+    }
+
+    #[test]
+    fn slint_screen_zoom_slider_layout_and_no_overflow() {
+        use slint::platform::software_renderer::Rgb565Pixel;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::{Image, LogicalPosition, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
+
+        const W: usize = 1046;
+        const H: usize = 552;
+
+        fn render_frame(buf: &mut [Rgb565Pixel]) {
+            slint::platform::update_timers_and_animations();
+            TEST_WIN.with(|w| {
+                if let Some(win) = w.borrow().as_ref() {
+                    win.draw_if_needed(|renderer| {
+                        renderer.render(buf, W);
+                    });
+                }
+            });
+            slint::platform::update_timers_and_animations();
+        }
+
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        TEST_WIN.with(|w| {
+            if let Some(sw) = w.borrow().as_ref() {
+                sw.set_size(slint::PhysicalSize::new(W as u32, H as u32));
+            }
+        });
+        apply_fonts(&win.global::<Theme>());
+        win.global::<Theme>().set_force_scheme(1);
+        win.show().unwrap();
+
+        let shell = win.global::<ShellState>();
+        shell.set_page(4);
+        shell.set_stand(true);
+        shell.set_connected(true);
+        shell.set_status_text("".into());
+
+        let sg = win.global::<ScreenState>();
+        sg.set_ready(true);
+        sg.set_has_picture(true);
+        sg.set_step2_enabled(true);
+        sg.set_widget_index(-1);
+        sg.set_widget_on(ModelRc::from(Rc::new(VecModel::from(vec![false; 6]))));
+        sg.set_widget_selected(ModelRc::from(Rc::new(VecModel::from(vec![false; 6]))));
+        let thumbs: Vec<ScreenThumb> = (0..6)
+            .map(|i| ScreenThumb {
+                label: format!("Y{i}").into(),
+                image: Image::default(),
+                present: false,
+            })
+            .collect();
+        sg.set_thumbs(ModelRc::from(Rc::new(VecModel::from(thumbs))));
+        // Beyaz 128×128 örnek resim: siyah dış çerçeve (#000000) netçe seçilir.
+        let pic = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&vec![255u8; 128 * 128 * 3], 128, 128);
+        sg.set_picture(Image::from_rgb8(pic));
+        sg.set_picture_zoom(100.0);
+        sg.set_send_tone(1);
+        sg.set_send_text("Yuva 1 boş.".into());
+        sg.set_confirm_text("".into());
+
+        let zoom_cb: Rc<RefCell<Vec<f32>>> = Rc::default();
+        let z2 = zoom_cb.clone();
+        sg.on_picture_zoom_set(move |v| z2.borrow_mut().push(v));
+
+        let mut buf_100 = vec![Rgb565Pixel(0); W * H];
+        render_frame(&mut buf_100);
+
+        // Siyah önizleme çerçevesinin (#000000) sınırlarını ölç (sol sütun x=200..520, y=50..360).
+        let black = Rgb565Pixel(0);
+        let (mut fx0, mut fy0, mut fx1, mut fy1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+        for y in 50..360 {
+            for x in 200..520 {
+                if buf_100[y * W + x] == black {
+                    fx0 = fx0.min(x);
+                    fy0 = fy0.min(y);
+                    fx1 = fx1.max(x);
+                    fy1 = fy1.max(y);
+                }
+            }
+        }
+        assert!(fx0 < fx1 && fy0 < fy1, "önizleme çerçevesi bulunamadı");
+        let frame_w = fx1 - fx0 + 1;
+        let frame_h = fy1 - fy0 + 1;
+        assert_eq!(frame_w, frame_h, "önizleme çerçevesi kare olmalı");
+        assert_eq!(frame_w, 240, "1046×552'de 224 px önizleme + 2×8 px çerçeve = 240 px");
+
+        // %100 ve %400 arasında yakınlaştırma satırındaki (çerçevenin altındaki) piksel farkını ölç.
+        // `ReusedBuffer` yalnız kirli bölgeyi yeniden boyar; önceki arabellek kopyalanıp sürdürülür.
+        sg.set_picture_zoom(400.0);
+        let mut buf_400 = buf_100.clone();
+        render_frame(&mut buf_400);
+
+        let scan_y0 = fy1 + 1;
+        let scan_y1 = (fy1 + 96).min(H - 1);
+        let mut changed_cols = vec![false; W];
+        let mut diff_y0 = usize::MAX;
+        let mut diff_y1 = 0usize;
+        for y in scan_y0..=scan_y1 {
+            for x in 200..600 {
+                if buf_100[y * W + x] != buf_400[y * W + x] {
+                    changed_cols[x] = true;
+                    diff_y0 = diff_y0.min(y);
+                    diff_y1 = diff_y1.max(y);
+                }
+            }
+        }
+        assert!(diff_y0 < diff_y1, "%100 → %400 arasında yakınlaştırma satırı değişmedi");
+
+        // Değişen sütunları bitişik aralıklara böl: ilk aralık Slider, sonraki yüzde rakamı.
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut x = 200;
+        while x < 600 {
+            if changed_cols[x] {
+                let start = x;
+                while x + 1 < 600 && changed_cols[x + 1] {
+                    x += 1;
+                }
+                runs.push((start, x));
+            }
+            x += 1;
+        }
+        assert!(
+            runs.len() >= 2,
+            "Slider ile yüzde yazısı birbirinden ayrık olmalı (runs={runs:?})"
+        );
+
+        let (slider_x0, slider_x1) = runs[0];
+        let slider_w = slider_x1 - slider_x0 + 1;
+        assert!(
+            slider_w >= 110,
+            "Slider genişliği en az 110 px olmalı, ölçülen={slider_w} ({slider_x0}..={slider_x1})"
+        );
+        assert!(
+            slider_x0 >= fx0 && slider_x1 <= fx1,
+            "Slider ({slider_x0}..={slider_x1}) önizleme genişliği ({fx0}..={fx1}) içinde kalmalı"
+        );
+
+        // Slider topuzunun (%400'de en sağda) yüzde yazısıyla çakışmadığını doğrula:
+        // topuzun hemen sağında saf zemin (Theme.bg) boşluğu olmalı ve yüzde yazısı onun sağında kalmalı.
+        let bg = buf_400[(fy1 + 2) * W + fx0];
+        let row_y0 = diff_y0;
+        let row_y1 = diff_y1;
+        let col_is_bg = |buf: &[Rgb565Pixel], cx: usize| {
+            (row_y0..=row_y1).all(|y| buf[y * W + cx] == bg)
+        };
+        let mut gap_cols = 0usize;
+        let mut cx = slider_x1 + 1;
+        while cx <= fx1 && col_is_bg(&buf_400, cx) {
+            gap_cols += 1;
+            cx += 1;
+        }
+        assert!(
+            gap_cols >= 4,
+            "Slider topuzu (%400) ile yüzde yazısı arasında boşluk yok (gap={gap_cols} px, slider_x1={slider_x1})"
+        );
+        let pct_x0 = cx;
+        let mut pct_x1 = 0usize;
+        for col in pct_x0..=fx1 {
+            if !col_is_bg(&buf_400, col) {
+                pct_x1 = col;
+            }
+        }
+        assert!(
+            pct_x0 > slider_x1 && pct_x1 >= pct_x0 && pct_x1 <= fx1,
+            "yüzde yazısı ({pct_x0}..={pct_x1}) topuzun sağında ve çerçeve ({fx0}..={fx1}) içinde olmalı"
+        );
+        // %100 ile %400 arasında sol etiket ("Yakınlaştır") hiç oynamamalı.
+        for (col, &changed) in changed_cols.iter().enumerate().take(slider_x0).skip(fx0) {
+            assert!(!changed, "Yakınlaştır etiketi x={col} konumunda oynadı");
+        }
+
+        // Üstteki satır ("Doldur | Tamamı" + düz "Ortala" düğmesi) önizleme çerçevesine ortalı olmalı.
+        // Düz düğmenin sağında 6 px saydam iç boşluk olduğu için görünen sağ piksel 6 px içeride biter.
+        let mut row_a_x0 = usize::MAX;
+        let mut row_a_x1 = 0usize;
+        for y in (fy1 + 1)..row_y0 {
+            for col in fx0..=fx1 {
+                if buf_400[y * W + col] != bg {
+                    row_a_x0 = row_a_x0.min(col);
+                    row_a_x1 = row_a_x1.max(col);
+                }
+            }
+        }
+        assert!(row_a_x0 < row_a_x1, "Doldur/Tamamı + Ortala satırı bulunamadı");
+        let left_margin = row_a_x0 - fx0;
+        let right_margin = (fx1 - row_a_x1).saturating_sub(6);
+        assert!(
+            left_margin.abs_diff(right_margin) <= 2,
+            "Doldur/Tamamı + Ortala satırı ortalı değil (sol={left_margin}, sağ={right_margin})"
+        );
+
+        // Slider ortasına tıklama yakınlaştırmayı ~%250'ye getirmeli.
+        let mid_x = (slider_x0 + slider_x1) as f32 / 2.0;
+        let mid_y = (row_y0 + row_y1) as f32 / 2.0;
+        let pos = LogicalPosition::new(mid_x, mid_y);
+        win.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: pos });
+        win.window().dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        win.window().dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        let mut buf_click = buf_400.clone();
+        render_frame(&mut buf_click);
+        let got_zoom = sg.get_picture_zoom();
+        assert!(
+            (230.0..=270.0).contains(&got_zoom),
+            "Slider ortasına tıklama ~%250 vermeli, gelen={got_zoom}"
+        );
+        assert!(!zoom_cb.borrow().is_empty());
+
+        // Alt kartın tüm durumlarında (normal, GIF gönderimi, onay, 2 satırlık hata)
+        // sayfa 520 px sınırını (32 px durum satırı y=520..552) taşmamalı ve yakınlaştırma
+        // satırıyla çakışmamalı.
+        let check_no_overflow = |label: &str, buf: &[Rgb565Pixel]| {
+            for y in 520..H {
+                for x in 200..W {
+                    assert_eq!(
+                        buf[y * W + x],
+                        bg,
+                        "{label}: alt kart y={y}, x={x} noktasında durum satırına taştı"
+                    );
+                }
+            }
+            let has_gap_below_zoom = ((row_y1 + 1)..(row_y1 + 16).min(520))
+                .any(|y| (fx0..=fx1).all(|x| buf[y * W + x] == bg));
+            assert!(
+                has_gap_below_zoom,
+                "{label}: yakınlaştırma satırı (y={row_y1}) ile alt kart arasında boşluk kalmadı"
+            );
+        };
+        check_no_overflow("normal", &buf_400);
+
+        // GIF gönderilirken (ilerleme çubuğu satırı).
+        sg.set_show_gif(true);
+        sg.set_gif_chosen(true);
+        sg.set_busy(true);
+        sg.set_progress(0.5);
+        sg.set_send_tone(4);
+        sg.set_send_text("Yükleniyor… %50 · yaklaşık 15 saniye kaldı".into());
+        let mut buf_state = buf_click.clone();
+        render_frame(&mut buf_state);
+        check_no_overflow("gif-sending", &buf_state);
+
+        // Onay durumu (32 px "Yine de gönder" + "Vazgeç" düğmeleri).
+        sg.set_show_gif(false);
+        sg.set_busy(false);
+        sg.set_send_tone(0);
+        let confirm_msg =
+            "Bu içerik zaten gönderilmişti, yazılmadı (bugün 12 yazma). Yine de gönderilsin mi?";
+        sg.set_confirm_text(confirm_msg.into());
+        sg.set_send_text(confirm_msg.into());
+        render_frame(&mut buf_state);
+        check_no_overflow("confirm", &buf_state);
+
+        // Uzun 2 satırlık hata durumu.
+        sg.set_confirm_text("".into());
+        sg.set_send_tone(3);
+        sg.set_send_text(
+            "Gönderilemedi: stand yanıt vermedi, lütfen USB bağlantısını kontrol edip tekrar \
+             deneyin (hata kodu 0x05 — iki satıra sarılan uzun hata iletisi)."
+                .into(),
+        );
+        render_frame(&mut buf_state);
+        check_no_overflow("long-error", &buf_state);
     }
 }

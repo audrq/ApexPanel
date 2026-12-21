@@ -7,9 +7,20 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-    SetForegroundWindow, ShowWindow, SW_RESTORE, WM_CLOSE,
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
+    IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE, WM_CLOSE,
 };
+
+/// Üst düzey pencerenin görünürlük ve yanıt durumu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowState {
+    /// Görünür pencere yok (kapalı ya da gizlenmiş).
+    None,
+    /// Pencere görünür ve yanıt veriyor.
+    Visible,
+    /// Pencere görünür ama yanıt vermiyor (`IsHungAppWindow`).
+    Hung,
+}
 
 struct Search {
     title: Vec<u16>,
@@ -98,9 +109,18 @@ pub fn close_windows(title: &str) {
     find(title, None, true, true);
 }
 
-/// Bu exe'nin `title` başlıklı (gizli de olsa) bir penceresi var mı?
-pub fn window_exists(title: &str) -> bool {
-    !find(title, None, true, false).is_null()
+/// Bu exe'nin `title` başlıklı görünür bir penceresi varsa yanıt durumunu döndürür.
+pub fn window_state(title: &str, pid: Option<u32>) -> WindowState {
+    let found = find(title, pid, false, false);
+    if found.is_null() {
+        return WindowState::None;
+    }
+    // SAFETY: tutamaç az önce bulundu; arada kapandıysa IsHungAppWindow 0 döner.
+    if unsafe { IsHungAppWindow(found) } != 0 {
+        WindowState::Hung
+    } else {
+        WindowState::Visible
+    }
 }
 
 fn find(title: &str, pid: Option<u32>, hidden: bool, close: bool) -> HWND {
