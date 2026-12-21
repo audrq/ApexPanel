@@ -326,6 +326,34 @@ pub fn file_info(w: u32, h: u32, contain: bool) -> String {
     format!("{w}×{h} · {fit}")
 }
 
+/// Önizleme tuvalinde (128×128) hızlı hizalama konumu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Center,
+}
+
+/// Öğeyi 128×128 tuvalde 4 px kenar payıyla hizalar.
+pub fn align_pos(a: Align, w: u16, h: u16) -> (i16, i16) {
+    const SIZE: i32 = 128;
+    const MARGIN: i32 = 4;
+    let (w, h) = (i32::from(w), i32::from(h));
+    let (x, y) = match a {
+        Align::TopLeft => (MARGIN, MARGIN),
+        Align::TopRight => (SIZE - MARGIN - w, MARGIN),
+        Align::BottomLeft => (MARGIN, SIZE - MARGIN - h),
+        Align::BottomRight => (SIZE - MARGIN - w, SIZE - MARGIN - h),
+        Align::Center => ((SIZE - w) / 2, (SIZE - h) / 2),
+    };
+    (
+        x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+        y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,5 +667,14 @@ mod tests {
         );
         assert_eq!(file_info(1920, 1080, false), "1920×1080 · ortadan kırpıldı");
         assert_eq!(file_info(64, 64, true), "64×64 · tamamı sığdırıldı");
+    }
+
+    #[test]
+    fn align_positions() {
+        assert_eq!(align_pos(Align::TopLeft, 30, 12), (4, 4));
+        assert_eq!(align_pos(Align::TopRight, 30, 12), (94, 4));
+        assert_eq!(align_pos(Align::BottomLeft, 30, 12), (4, 112));
+        assert_eq!(align_pos(Align::BottomRight, 30, 12), (94, 112));
+        assert_eq!(align_pos(Align::Center, 30, 12), (49, 58));
     }
 }

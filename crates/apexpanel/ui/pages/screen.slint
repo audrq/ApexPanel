@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
-import { Button, Hint, Icon, Label, ProgressBar, Segmented, SpinBox, TextField, Toggle } from "../widgets.slint";
-import { Card as KitCard, ClickCard, DialogOverlay, LoadingNote, PageHeader, Pill, SettingRow as KitRow, StepHeader } from "../kit.slint";
+import { Button, FocusRing, Hint, Icon, Label, ProgressBar, Segmented, SpinBox, TextField, Toggle } from "../widgets.slint";
+import { Card as KitCard, Chip, ChipStyle, ClickCard, DialogOverlay, LoadingNote, PageHeader, Pill, SettingRow as KitRow, StepHeader } from "../kit.slint";
 import { Theme } from "../theme.slint";
 import { ShellState } from "../state.slint";
 
@@ -68,9 +68,13 @@ export global ScreenState {
     callback canvas-dragged(float, float);
     callback canvas-released();
 
-    callback widget-toggle(int);
-    // Ekli öğeler, düğme sırasıyla.
+    // Ekli ve seçili bilgi çipleri (6 öğe sırasıyla).
     in property <[bool]> widget-on;
+    in property <[bool]> widget-selected;
+    callback chip-clicked(int);
+    callback chip-removed(int);
+    callback widget-aligned(int);
+    callback widget-nudged(int, int);
     callback widget-delete();
     callback widget-resized(int);
     callback widget-color(int, int, int);
@@ -90,16 +94,19 @@ export global ScreenState {
     callback gif-send();
 }
 
-// Öğe renk kareleri (Görev 8'de Adım 2 yenilenirken yerini korur).
+// Seçili öğe için 7 renk karesi (maket paleti).
 component Swatches inherits HorizontalLayout {
     callback picked(int, int, int);
     spacing: 4px;
     alignment: start;
     for c in [
-        { r: 255, g: 255, b: 255 }, { r: 0, g: 0, b: 0 }, { r: 128, g: 128, b: 128 },
-        { r: 230, g: 50, b: 50 }, { r: 250, g: 140, b: 0 }, { r: 250, g: 220, b: 0 },
-        { r: 40, g: 200, b: 80 }, { r: 0, g: 200, b: 220 }, { r: 50, g: 110, b: 250 },
-        { r: 180, g: 70, b: 230 },
+        { name: "Beyaz", r: 255, g: 255, b: 255 },
+        { name: "Siyah", r: 0, g: 0, b: 0 },
+        { name: "Kırmızı", r: 230, g: 50, b: 50 },
+        { name: "Turuncu", r: 250, g: 140, b: 0 },
+        { name: "Sarı", r: 250, g: 220, b: 0 },
+        { name: "Yeşil", r: 40, g: 200, b: 80 },
+        { name: "Mavi", r: 50, g: 104, b: 250 },
     ]: Rectangle {
         width: 20px;
         height: 20px;
@@ -107,9 +114,94 @@ component Swatches inherits HorizontalLayout {
         border-width: 1px;
         border-color: Theme.muted;
         background: rgb(c.r, c.g, c.b);
+        forward-focus: sw-fs;
+        accessible-role: button;
+        accessible-label: c.name;
+        accessible-action-default => { root.picked(c.r, c.g, c.b); }
+
         TouchArea {
             mouse-cursor: MouseCursor.pointer;
             clicked => { root.picked(c.r, c.g, c.b); }
+        }
+        sw-fs := FocusScope {
+            x: 0;
+            width: 0px;
+            key-pressed(event) => {
+                if (event.text == Key.Space || event.text == Key.Return) {
+                    root.picked(c.r, c.g, c.b);
+                    return accept;
+                }
+                reject
+            }
+        }
+        if sw-fs.has-focus: FocusRing { border-radius: 4px; }
+    }
+}
+
+// Hızlı hizala düğmeleri: dört köşe + ortala (0 ↖, 1 ↗, 2 ↙, 3 ↘, 4 ✛).
+component AlignBar inherits Rectangle {
+    callback aligned(int);
+
+    height: 30px;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.line2;
+    background: Theme.field;
+
+    HorizontalLayout {
+        padding: 1px;
+        spacing: 0px;
+        for item in [
+            { i: 0, sym: "\u{2196}", tip: "Sol üst" },
+            { i: 1, sym: "\u{2197}", tip: "Sağ üst" },
+            { i: 2, sym: "\u{2199}", tip: "Sol alt" },
+            { i: 3, sym: "\u{2198}", tip: "Sağ alt" },
+            { i: 4, sym: "\u{271B}", tip: "Ortala" },
+        ]: Rectangle {
+            width: 28px;
+            height: 28px;
+            border-radius: Theme.radius - 1px;
+            background: at.pressed ? Theme.line : at.has-hover ? Theme.selected : transparent;
+            forward-focus: afs;
+            accessible-role: button;
+            accessible-label: item.tip;
+            accessible-action-default => { root.aligned(item.i); }
+
+            if item.i > 0: Rectangle {
+                x: 0;
+                y: 5px;
+                width: 1px;
+                height: parent.height - 10px;
+                background: Theme.line;
+            }
+            Text {
+                width: 100%;
+                height: 100%;
+                text: item.sym;
+                font-family: "Segoe UI Symbol";
+                font-size: 14px;
+                color: Theme.fg;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            at := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.aligned(item.i); }
+            }
+            afs := FocusScope {
+                x: 0;
+                width: 0px;
+                key-pressed(event) => {
+                    if (event.text == Key.Space || event.text == Key.Return) {
+                        root.aligned(item.i);
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            if afs.has-focus: FocusRing { border-radius: Theme.radius - 1px; }
         }
     }
 }
@@ -186,6 +278,25 @@ export component ScreenPage inherits Rectangle {
     property <length> bezel: self.short ? 8px : 12px;
     property <float> scale: self.preview / 128px;
     property <bool> has-media: ScreenState.show-gif ? ScreenState.gif-chosen : ScreenState.has-picture;
+    property <[string]> widget-names: ["Pil %", "Pil çubuğu", "DPI", "Profil", "Tarih", "Yazı", "Resim"];
+    property <string> selected-widget-name: ScreenState.widget-kind >= 0 && ScreenState.widget-kind < 7
+        ? self.widget-names[ScreenState.widget-kind] : "";
+
+    // Seçim yapılınca ya da düzenleme kutusu büyüyünce kayan alanda görünür kalır.
+    property <int> sel-widget: ScreenState.widget-index;
+    property <length> steps-h: steps-sv.content-height;
+    changed sel-widget => {
+        if (self.sel-widget >= 0 && ScreenState.step2-enabled
+            && steps-sv.content-height > steps-sv.visible-height) {
+            steps-sv.content-y = steps-sv.visible-height - steps-sv.content-height;
+        }
+    }
+    changed steps-h => {
+        if (ScreenState.step2-enabled && ScreenState.widget-index >= 0
+            && steps-sv.content-height > steps-sv.visible-height) {
+            steps-sv.content-y = steps-sv.visible-height - steps-sv.content-height;
+        }
+    }
 
     // Gelişmiş / silme onayı pencere örtüsünü `PopupWindow` ile yönetir.
     property <int> overlay-state: ScreenState.overlay;
@@ -252,6 +363,8 @@ export component ScreenPage inherits Rectangle {
                     height: root.preview + root.bezel * 2;
                     background: #000000;
                     border-radius: 8px;
+                    border-width: preview-fs.has-focus ? 2px : 0px;
+                    border-color: Theme.accent;
 
                     Rectangle {
                         x: root.bezel;
@@ -306,22 +419,51 @@ export component ScreenPage inherits Rectangle {
                             }
                         }
 
-                        TouchArea {
+                        preview-fs := FocusScope {
+                            width: 100%;
+                            height: 100%;
                             enabled: ScreenState.ready && root.has-media && !ScreenState.show-gif;
-                            mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.default;
-                            pointer-event(e) => {
-                                if (e.button == PointerEventButton.left) {
-                                    if (e.kind == PointerEventKind.down) {
-                                        ScreenState.canvas-pressed(self.mouse-x / 1px / root.scale, self.mouse-y / 1px / root.scale);
-                                    } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
-                                        ScreenState.canvas-released();
+                            key-pressed(event) => {
+                                if (!ScreenState.has-selection) {
+                                    return reject;
+                                }
+                                if (event.text == Key.LeftArrow) {
+                                    ScreenState.widget-nudged(-1, 0);
+                                    return accept;
+                                }
+                                if (event.text == Key.RightArrow) {
+                                    ScreenState.widget-nudged(1, 0);
+                                    return accept;
+                                }
+                                if (event.text == Key.UpArrow) {
+                                    ScreenState.widget-nudged(0, -1);
+                                    return accept;
+                                }
+                                if (event.text == Key.DownArrow) {
+                                    ScreenState.widget-nudged(0, 1);
+                                    return accept;
+                                }
+                                reject
+                            }
+
+                            TouchArea {
+                                enabled: parent.enabled;
+                                mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.default;
+                                pointer-event(e) => {
+                                    if (e.button == PointerEventButton.left) {
+                                        if (e.kind == PointerEventKind.down) {
+                                            preview-fs.focus();
+                                            ScreenState.canvas-pressed(self.mouse-x / 1px / root.scale, self.mouse-y / 1px / root.scale);
+                                        } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                                            ScreenState.canvas-released();
+                                        }
                                     }
                                 }
-                            }
-                            moved => {
-                                if (self.pressed) {
-                                    ScreenState.canvas-dragged((self.mouse-x - self.pressed-x) / 1px / root.scale,
-                                        (self.mouse-y - self.pressed-y) / 1px / root.scale);
+                                moved => {
+                                    if (self.pressed) {
+                                        ScreenState.canvas-dragged((self.mouse-x - self.pressed-x) / 1px / root.scale,
+                                            (self.mouse-y - self.pressed-y) / 1px / root.scale);
+                                    }
                                 }
                             }
                         }
@@ -431,7 +573,7 @@ export component ScreenPage inherits Rectangle {
                         }
                     }
 
-                    // Adım 2 yer tutucusu: mevcut öğe düğmeleri ve düzenleme kutusu (Görev 8 yeniler).
+                    // Adım 2: Üstüne bilgi ekle (6 bilgi çipi + seçili öğe düzenleme kutusu).
                     KitCard {
                         inner: 16px;
                         inner-y: root.short ? 8px : 12px;
@@ -450,30 +592,105 @@ export component ScreenPage inherits Rectangle {
 
                             if !ScreenState.show-gif: VerticalLayout {
                                 spacing: 8px;
-                                HorizontalLayout {
+
+                                Hint {
+                                    text: "Önizlemede sürükleyerek taşıyın. Her öğe bir kez eklenir.";
+                                    color: Theme.muted.with-alpha(ScreenState.step2-enabled ? 1.0 : 0.55);
+                                }
+
+                                // 800×640 dar sütunda taşma olmasın diye 2'li, genişte 3'lü satırlar.
+                                if steps-sv.visible-width >= 340px: VerticalLayout {
                                     spacing: 8px;
-                                    alignment: start;
-                                    for item in [
-                                        { i: 0, name: "Pil %" },
-                                        { i: 1, name: "Pil çubuğu" },
-                                        { i: 2, name: "DPI" },
-                                    ]: Button {
-                                        text: (ScreenState.widget-on[item.i] ? "✓ " : "+ ") + item.name;
-                                        enabled: ScreenState.step2-enabled;
-                                        clicked => { ScreenState.widget-toggle(item.i); }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        for item in [
+                                            { i: 0, name: "Pil %" },
+                                            { i: 1, name: "Pil çubuğu" },
+                                            { i: 2, name: "DPI" },
+                                        ]: Chip {
+                                            text: item.name;
+                                            style: ChipStyle.overlay;
+                                            added: ScreenState.widget-on[item.i];
+                                            selected: ScreenState.widget-selected[item.i];
+                                            removable: ScreenState.widget-on[item.i];
+                                            enabled: ScreenState.step2-enabled;
+                                            clicked => { ScreenState.chip-clicked(item.i); }
+                                            removed => { ScreenState.chip-removed(item.i); }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        for item in [
+                                            { i: 3, name: "Profil" },
+                                            { i: 4, name: "Tarih" },
+                                            { i: 5, name: "Yazı" },
+                                        ]: Chip {
+                                            text: item.name;
+                                            style: ChipStyle.overlay;
+                                            added: ScreenState.widget-on[item.i];
+                                            selected: ScreenState.widget-selected[item.i];
+                                            removable: ScreenState.widget-on[item.i];
+                                            enabled: ScreenState.step2-enabled;
+                                            clicked => { ScreenState.chip-clicked(item.i); }
+                                            removed => { ScreenState.chip-removed(item.i); }
+                                        }
                                     }
                                 }
-                                HorizontalLayout {
+
+                                if steps-sv.visible-width < 340px: VerticalLayout {
                                     spacing: 8px;
-                                    alignment: start;
-                                    for item in [
-                                        { i: 3, name: "Profil" },
-                                        { i: 4, name: "Tarih" },
-                                        { i: 5, name: "Yazı" },
-                                    ]: Button {
-                                        text: (ScreenState.widget-on[item.i] ? "✓ " : "+ ") + item.name;
-                                        enabled: ScreenState.step2-enabled;
-                                        clicked => { ScreenState.widget-toggle(item.i); }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        for item in [
+                                            { i: 0, name: "Pil %" },
+                                            { i: 1, name: "Pil çubuğu" },
+                                        ]: Chip {
+                                            text: item.name;
+                                            style: ChipStyle.overlay;
+                                            added: ScreenState.widget-on[item.i];
+                                            selected: ScreenState.widget-selected[item.i];
+                                            removable: ScreenState.widget-on[item.i];
+                                            enabled: ScreenState.step2-enabled;
+                                            clicked => { ScreenState.chip-clicked(item.i); }
+                                            removed => { ScreenState.chip-removed(item.i); }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        for item in [
+                                            { i: 2, name: "DPI" },
+                                            { i: 3, name: "Profil" },
+                                        ]: Chip {
+                                            text: item.name;
+                                            style: ChipStyle.overlay;
+                                            added: ScreenState.widget-on[item.i];
+                                            selected: ScreenState.widget-selected[item.i];
+                                            removable: ScreenState.widget-on[item.i];
+                                            enabled: ScreenState.step2-enabled;
+                                            clicked => { ScreenState.chip-clicked(item.i); }
+                                            removed => { ScreenState.chip-removed(item.i); }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        for item in [
+                                            { i: 4, name: "Tarih" },
+                                            { i: 5, name: "Yazı" },
+                                        ]: Chip {
+                                            text: item.name;
+                                            style: ChipStyle.overlay;
+                                            added: ScreenState.widget-on[item.i];
+                                            selected: ScreenState.widget-selected[item.i];
+                                            removable: ScreenState.widget-on[item.i];
+                                            enabled: ScreenState.step2-enabled;
+                                            clicked => { ScreenState.chip-clicked(item.i); }
+                                            removed => { ScreenState.chip-removed(item.i); }
+                                        }
                                     }
                                 }
 
@@ -482,24 +699,107 @@ export component ScreenPage inherits Rectangle {
                                     border-width: 1px;
                                     border-color: Theme.line;
                                     background: Theme.bg;
+
                                     VerticalLayout {
-                                        padding: 12px;
+                                        padding: 10px;
                                         spacing: 8px;
-                                        if ScreenState.widget-kind == 5: TextField {
-                                            text <=> ScreenState.widget-text;
-                                            placeholder-text: "Yazılacak metin";
-                                            edited(t) => { ScreenState.widget-text-edited(t); }
-                                        }
-                                        HorizontalLayout {
+
+                                        // Satır 1: Seçili öğe · ad · Boyut [SpinBox] · 7 renk karesi.
+                                        if steps-sv.visible-width >= 470px: HorizontalLayout {
                                             spacing: 8px;
-                                            Label { text: "Boyut"; }
+                                            alignment: start;
+                                            Text {
+                                                text: "Seçili öğe";
+                                                color: Theme.muted;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: root.selected-widget-name;
+                                                color: Theme.fg;
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                            Text {
+                                                text: "Boyut";
+                                                color: Theme.muted;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                            }
                                             SpinBox {
                                                 label: "Boyut";
                                                 minimum: 8;
                                                 maximum: 96;
+                                                width: 76px;
                                                 horizontal-stretch: 0;
                                                 value <=> ScreenState.widget-size;
                                                 edited => { ScreenState.widget-resized(ScreenState.widget-size); }
+                                            }
+                                            if ScreenState.widget-kind != 6: VerticalLayout {
+                                                alignment: center;
+                                                Swatches {
+                                                    picked(r, g, b) => { ScreenState.widget-color(r, g, b); }
+                                                }
+                                            }
+                                        }
+
+                                        if steps-sv.visible-width < 470px: VerticalLayout {
+                                            spacing: 8px;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Text {
+                                                    text: "Seçili öğe";
+                                                    color: Theme.muted;
+                                                    font-size: 12px;
+                                                    vertical-alignment: center;
+                                                    horizontal-stretch: 0;
+                                                }
+                                                Text {
+                                                    text: root.selected-widget-name;
+                                                    color: Theme.fg;
+                                                    font-size: 13px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                    horizontal-stretch: 1;
+                                                }
+                                                Text {
+                                                    text: "Boyut";
+                                                    color: Theme.muted;
+                                                    font-size: 12px;
+                                                    vertical-alignment: center;
+                                                    horizontal-stretch: 0;
+                                                }
+                                                SpinBox {
+                                                    label: "Boyut";
+                                                    minimum: 8;
+                                                    maximum: 96;
+                                                    width: 76px;
+                                                    horizontal-stretch: 0;
+                                                    value <=> ScreenState.widget-size;
+                                                    edited => { ScreenState.widget-resized(ScreenState.widget-size); }
+                                                }
+                                            }
+                                            if ScreenState.widget-kind != 6: Swatches {
+                                                picked(r, g, b) => { ScreenState.widget-color(r, g, b); }
+                                            }
+                                        }
+
+                                        // Satır 2: Konum · ↖ ↗ ↙ ↘ ✛ · Kaldır + ok tuşları ipucu.
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: "Konum";
+                                                color: Theme.muted;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 0;
+                                            }
+                                            AlignBar {
+                                                aligned(i) => { ScreenState.widget-aligned(i); }
                                             }
                                             Rectangle { horizontal-stretch: 1; }
                                             Button {
@@ -508,8 +808,16 @@ export component ScreenPage inherits Rectangle {
                                                 clicked => { ScreenState.widget-delete(); }
                                             }
                                         }
-                                        if ScreenState.widget-kind != 6: Swatches {
-                                            picked(r, g, b) => { ScreenState.widget-color(r, g, b); }
+
+                                        Hint {
+                                            text: "Önizlemede sürükleyin ya da ok tuşlarıyla 1 px oynatın.";
+                                        }
+
+                                        // Satır 3: Yazı seçiliyken tam genişlik metin kutusu.
+                                        if ScreenState.widget-kind == 5: TextField {
+                                            text <=> ScreenState.widget-text;
+                                            placeholder-text: "Yazılacak metin";
+                                            edited(t) => { ScreenState.widget-text-edited(t); }
                                         }
                                     }
                                 }
