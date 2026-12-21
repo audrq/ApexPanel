@@ -127,12 +127,19 @@ pub fn project_source_rect(
     let (mut min_x, mut min_y) = (area_w, area_h);
     let (mut max_x, mut max_y) = (0i64, 0i64);
     let mut any = false;
-    for dy in 0..area_h {
+    let x0 = origin_x.max(0);
+    let x1 = (origin_x + scaled_w).min(area_w);
+    let y0 = origin_y.max(0);
+    let y1 = (origin_y + scaled_h).min(area_h);
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    for dy in y0..y1 {
         let sy = (dy - origin_y) * i64::from(src_h) / scaled_h;
         if sy < top || sy >= bottom {
             continue;
         }
-        for dx in 0..area_w {
+        for dx in x0..x1 {
             let sx = (dx - origin_x) * i64::from(src_w) / scaled_w;
             if sx >= left && sx < right {
                 min_x = min_x.min(dx);
@@ -222,8 +229,15 @@ mod tests {
             bottom: 1,
         };
         let small = project_source_rect(full, 2, 1, Fit::Contain, 100, 0, 0).unwrap();
-        assert_eq!((small.left, small.right), (0, 128));
-        assert!(small.top <= 32 && small.bottom >= 96);
+        assert_eq!(
+            small,
+            Rect {
+                left: 0,
+                top: 32,
+                right: 128,
+                bottom: 96,
+            }
+        );
         // %200'de 256×128'e büyür ve ekranı tamamen doldurur.
         let large = project_source_rect(full, 2, 1, Fit::Contain, 200, 0, 0).unwrap();
         assert_eq!(large, Rect::FULL);
@@ -231,6 +245,61 @@ mod tests {
         assert_eq!(
             project_source_rect(full, 2, 1, Fit::Cover, 100, 30_000, 0),
             None
+        );
+    }
+
+    #[test]
+    fn source_rect_clips_to_drawn_pixels() {
+        let full = Rect {
+            left: 0,
+            top: 0,
+            right: 64,
+            bottom: 64,
+        };
+        // 64×64 kaynak %100'de 128×128'e büyür; (1,0) kaydırmada ekranda x=1..128 çizilir.
+        let r = project_source_rect(full, 64, 64, Fit::Contain, 100, 1, 0).unwrap();
+        assert_eq!(
+            r,
+            Rect {
+                left: 1,
+                top: 0,
+                right: 128,
+                bottom: 128,
+            }
+        );
+        // Dikeyde de siyah kenar pikselleri kaynak içeriği sayılmaz.
+        let r = project_source_rect(
+            Rect {
+                left: 0,
+                top: 0,
+                right: 64,
+                bottom: 1,
+            },
+            64,
+            64,
+            Fit::Contain,
+            100,
+            0,
+            1,
+        )
+        .unwrap();
+        assert_eq!(r.top, 1);
+        // Kaynak kenarından yalnız sol yarı: görünen kısım çizilen alanla başlar.
+        let half = Rect {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        };
+        let r = project_source_rect(half, 2, 1, Fit::Contain, 100, 1, 0).unwrap();
+        assert_eq!(
+            r,
+            Rect {
+                left: 1,
+                top: 32,
+                right: 65,
+                bottom: 96,
+            }
         );
     }
 
