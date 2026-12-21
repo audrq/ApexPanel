@@ -1,4 +1,5 @@
-import { Button, Card, CardTitle, Hint, Label, Page } from "../widgets.slint";
+import { Button, Card, CardTitle, Hint, Label, Page, Toggle } from "../widgets.slint";
+import { SettingRow as KitRow } from "../kit.slint";
 import { Theme } from "../theme.slint";
 
 // "Yedek ve hakkında" sayfasının durumu. Rust (`ui/about_page.rs`) doldurur.
@@ -9,13 +10,25 @@ export global AboutState {
     // Sayfa içi geri yükleme onayı.
     in-out property <bool> restore-confirm: false;
     in property <bool> restoring: false;
+    in-out property <bool> autostart: true;
 
     callback restore-confirmed();
     callback start-background-clicked();
+    callback autostart-toggled(bool);
 }
 
 export component AboutPage inherits Rectangle {
     Page {
+        KitRow {
+            label: "Windows açılınca başlat";
+            top-line: false;
+            Toggle {
+                label: "Windows açılınca başlat";
+                checked <=> AboutState.autostart;
+                toggled => { AboutState.autostart-toggled(self.checked); }
+            }
+        }
+
         HorizontalLayout {
             spacing: 16px;
 
