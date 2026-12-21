@@ -1,6 +1,5 @@
-//! "Pil ve gösterge" sayfasının Slint ↔ `EditState` bağlantısı: pil bildirimi ve eşikleri, DPI
-//! göstergesi ve açılışta başlatma. Düzenlemeler yerel config'i değiştirir ve `dirty` yapar;
-//! kayıt kendiliğinden olur.
+//! "Bildirimler" sayfasının Slint ↔ `EditState` bağlantısı: pil bildirimi ve eşikleri, DPI
+//! göstergesi. Düzenlemeler yerel config'i değiştirir ve `dirty` yapar; kayıt kendiliğinden olur.
 
 use super::{model, AppWindow, BatteryState, Shell};
 use crate::config::OsdPosition;
@@ -60,12 +59,6 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             s.refresh_all();
         }
     });
-
-    let s = sh.clone();
-    g.on_autostart_toggled(move |on| {
-        s.state.borrow_mut().set_autostart(on);
-        s.refresh_all();
-    });
 }
 
 /// Durumu arayüze yazar; `ready` config henüz alınmadıysa denetimleri kapatır.
@@ -90,5 +83,4 @@ pub fn refresh(win: &AppWindow, st: &model::EditState, ready: bool) {
             .position(|&p| p == cfg.osd.position)
             .map_or(0, |i| i as i32),
     );
-    g.set_autostart(cfg.autostart);
 }
