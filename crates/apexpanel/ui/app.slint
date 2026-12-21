@@ -3,7 +3,9 @@ export { Theme }
 import { ShellState } from "state.slint";
 export { ShellState }
 import { Button } from "widgets.slint";
-import { Banner, NavItem, PageBody, PageHeader } from "kit.slint";
+import { Banner, NavItem } from "kit.slint";
+import { OverviewPage, OverviewState, OverviewProfile } from "pages/overview.slint";
+export { OverviewState, OverviewProfile }
 import { MousePage, MouseState, StageRow } from "pages/mouse.slint";
 export { MouseState, StageRow }
 import { KeysPage, KeysState, KeyRow } from "pages/keys.slint";
@@ -255,12 +257,7 @@ export component AppWindow inherits Window {
             // Seçili sayfa.
             Rectangle {
                 vertical-stretch: 1;
-                if ShellState.page == 0: PageBody {
-                    PageHeader {
-                        title: "Genel bakış";
-                        subtitle: ShellState.conn-title;
-                    }
-                }
+                if ShellState.page == 0: OverviewPage { }
                 if ShellState.page == 1: MousePage { }
                 if ShellState.page == 2: KeysPage { }
                 if ShellState.page == 3: ProfilesPage { }
