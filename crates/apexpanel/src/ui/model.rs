@@ -356,14 +356,55 @@ impl EditState {
         });
     }
 
-    /// Her türden en çok bir parçacık: yoksa ekler, varsa (eski kopyalarıyla) kaldırır.
-    pub fn toggle_widget(&mut self, kind: WidgetKind, text: String) {
-        if self.has_widget(kind) {
-            self.edit_design(|d| d.widgets.retain(|w| w.kind != kind));
-            self.screen_widget = None;
+    /// Bilgi çipine tıklandı: eklenmemişse ekler ve seçer; eklenmişse yalnız seçer.
+    pub fn chip_clicked(&mut self, kind: WidgetKind, text: String) {
+        if let Some(i) = self
+            .design()
+            .and_then(|d| d.widgets.iter().position(|w| w.kind == kind))
+        {
+            self.screen_widget = Some(i);
         } else {
             self.add_widget(kind, text);
         }
+    }
+
+    /// Verilen türdeki öğeyi (varsa eski kopyalarıyla) kaldırır; seçiliyse seçim kalkar.
+    pub fn remove_widget_kind(&mut self, kind: WidgetKind) {
+        let next_sel = self.widget().and_then(|(sel, w)| {
+            if w.kind == kind {
+                return None;
+            }
+            let before = self
+                .design()?
+                .widgets
+                .iter()
+                .take(sel)
+                .filter(|x| x.kind == kind)
+                .count();
+            Some(sel - before)
+        });
+        self.edit_design(|d| d.widgets.retain(|w| w.kind != kind));
+        self.screen_widget = next_sel;
+    }
+
+    /// Seçili öğeyi verilen ekran koordinatına yerleştirir.
+    pub fn place_widget(&mut self, x: i16, y: i16) {
+        self.edit_widget(|w| {
+            w.x = x;
+            w.y = y;
+        });
+    }
+
+    /// Seçili öğeyi (`dx`, `dy`) ekran pikseli oynatır; sürüklemeyle aynı görünürlük sınırını korur.
+    pub fn nudge_widget(&mut self, dx: i32, dy: i32, w: u16, h: u16) {
+        let Some((_, wg)) = self.widget() else { return };
+        let drag = Drag::Move {
+            x: wg.x,
+            y: wg.y,
+            w,
+            h,
+        };
+        self.screen_drag(drag, dx, dy);
     }
 
     pub fn has_widget(&self, kind: WidgetKind) -> bool {
@@ -1234,15 +1275,44 @@ mod tests {
     }
 
     #[test]
-    fn toggle_widget_keeps_one_of_each_kind() {
+    fn chip_click_adds_then_selects_never_removes() {
         let mut st = EditState::new(Config::default());
-        st.toggle_widget(WidgetKind::Dpi, String::new());
-        st.toggle_widget(WidgetKind::Date, String::new());
+        st.chip_clicked(WidgetKind::Dpi, String::new());
+        assert!(st.has_widget(WidgetKind::Dpi));
+        st.chip_clicked(WidgetKind::Date, String::new());
+        st.chip_clicked(WidgetKind::Dpi, String::new());
         assert!(st.has_widget(WidgetKind::Dpi) && st.has_widget(WidgetKind::Date));
-        st.toggle_widget(WidgetKind::Dpi, String::new());
+        assert_eq!(st.widget().map(|(_, w)| w.kind), Some(WidgetKind::Dpi));
+        assert_eq!(
+            st.design()
+                .unwrap()
+                .widgets
+                .iter()
+                .filter(|w| w.kind == WidgetKind::Dpi)
+                .count(),
+            1
+        );
+        st.remove_widget_kind(WidgetKind::Dpi);
         assert!(!st.has_widget(WidgetKind::Dpi));
-        assert_eq!(st.design().unwrap().widgets.len(), 1);
-        assert_eq!(st.widget(), None);
+        assert!(st.widget().is_none());
+        // Başka bir öğe seçiliyken önündeki silinirse seçim korunur.
+        st.chip_clicked(WidgetKind::Dpi, String::new());
+        assert_eq!(st.widget().map(|(_, w)| w.kind), Some(WidgetKind::Dpi));
+        st.remove_widget_kind(WidgetKind::Date);
+        assert_eq!(st.widget().map(|(_, w)| w.kind), Some(WidgetKind::Dpi));
+    }
+
+    #[test]
+    fn nudge_moves_one_pixel_and_stays_visible() {
+        let mut st = EditState::new(Config::default());
+        st.chip_clicked(WidgetKind::Dpi, String::new());
+        st.place_widget(10, 10);
+        st.nudge_widget(1, -1, 30, 12);
+        assert_eq!(st.widget().map(|(_, w)| (w.x, w.y)), Some((11, 9)));
+        st.place_widget(127, 127);
+        st.nudge_widget(50, 50, 30, 12);
+        let (_, w) = st.widget().unwrap();
+        assert!(w.x < 128 && w.y < 128);
     }
 
     #[test]
