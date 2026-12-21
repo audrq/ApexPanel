@@ -148,40 +148,23 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_pin_clicked(move || {
-        if unsaved_blocks(&s) {
-            // Toggle gerçek durumu göstermeye döner.
-            s.refresh_all();
-            return;
-        }
         if let Some(sel) = selected_name(&s) {
             send_pin(&s, Some(sel));
         } else {
+            // Seçim yoksa toggle'ın gösterdiği durum gerçek duruma döner.
             s.refresh_all();
         }
     });
     let s = sh.clone();
     g.on_unpin_clicked(move || {
-        if unsaved_blocks(&s) {
-            s.refresh_all();
-            return;
-        }
         send_pin(&s, None);
     });
 
     let s = sh.clone();
     g.on_apply_clicked(move || {
-        if unsaved_blocks(&s) {
-            return;
+        if let Some(sel) = selected_name(&s) {
+            apply_profile(&s, sel);
         }
-        let Some(sel) = selected_name(&s) else { return };
-        let name = sel.clone();
-        s.request(
-            PipeRequest::ApplyProfile { name: sel },
-            move |sh, res| match Shell::ok_data(res) {
-                Ok(_) => sh.info(format!("\"{name}\" profili uygulandı."), false),
-                Err(e) => sh.info(format!("Profil uygulanamadı: {e}"), true),
-            },
-        );
     });
 
     let s = sh.clone();
@@ -226,14 +209,43 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_switch_delay_changed(move |v| {
+        s.clear_spin_if(&model::SpinTarget::SwitchDelay);
         s.state.borrow_mut().set_switch_delay(v.max(0) as u32);
         s.refresh_all();
     });
+    let s = sh.clone();
+    g.on_switch_delay_draft(move |text| {
+        s.set_spin_draft(
+            model::SpinTarget::SwitchDelay,
+            text.as_str(),
+            model::SWITCH_DELAY_RANGE.0 as i32,
+            model::SWITCH_DELAY_RANGE.1 as i32,
+        );
+    });
+}
+
+/// Seçili ya da adı verilen profili hemen fareye uygular; kaydedilmemiş değişiklik varsa engeller.
+pub(super) fn apply_profile(sh: &Rc<Shell>, name: String) {
+    if unsaved_blocks(sh) || name.is_empty() {
+        return;
+    }
+    let label = name.clone();
+    sh.request(
+        PipeRequest::ApplyProfile { name },
+        move |sh, res| match Shell::ok_data(res) {
+            Ok(_) => sh.info(format!("\"{label}\" profili uygulandı."), false),
+            Err(e) => sh.info(format!("Profil uygulanamadı: {e}"), true),
+        },
+    );
 }
 
 /// `pin` isteğini gönderir; başarıda yerel ve kaydedilmiş config'in sabit profili güncellenir
-/// (hub zaten kaydetti, `dirty` değişmez). Başarısızlıkta toggle gerçek duruma döner.
-fn send_pin(sh: &Rc<Shell>, name: Option<String>) {
+/// (hub zaten kaydetti, `dirty` değişmez). Başarısızlıkta ya da kirli durumda toggle geri döner.
+pub(super) fn send_pin(sh: &Rc<Shell>, name: Option<String>) {
+    if unsaved_blocks(sh) {
+        sh.refresh_all();
+        return;
+    }
     let sent = name.clone();
     sh.request(
         PipeRequest::Pin { name },
@@ -315,7 +327,11 @@ pub fn refresh(win: &AppWindow, st: &model::EditState, active_profile: &str) {
     g.set_selected_is_pinned(
         sel.is_some() && cfg.pinned_profile.as_deref() == Some(st.selected.as_str()),
     );
+    g.set_selected_on_mouse(
+        sel.is_some() && !active_profile.is_empty() && active_profile == st.selected,
+    );
     g.set_default_name(cfg.default_profile.as_str().into());
+    g.set_default_hint(super::view::default_hint(&cfg.default_profile).into());
 
     let games: Vec<GameRow> = cfg
         .games

@@ -1,6 +1,5 @@
-//! "Pil ve gösterge" sayfasının Slint ↔ `EditState` bağlantısı: pil bildirimi ve eşikleri, DPI
-//! göstergesi ve açılışta başlatma. Düzenlemeler yerel config'i değiştirir ve `dirty` yapar;
-//! kayıt kendiliğinden olur.
+//! "Bildirimler" sayfasının Slint ↔ `EditState` bağlantısı: pil bildirimi ve eşikleri, DPI
+//! göstergesi. Düzenlemeler yerel config'i değiştirir ve `dirty` yapar; kayıt kendiliğinden olur.
 
 use super::{model, AppWindow, BatteryState, Shell};
 use crate::config::OsdPosition;
@@ -26,6 +25,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_threshold_added(move |v| {
+        s.clear_pending_threshold();
         let pct = v.clamp(1, 100) as u8;
         // `borrow_mut` sonucu eşleşme boyunca yaşamasın: kollar `refresh_all` ile tekrar ödünç alır.
         let res = s.state.borrow_mut().add_threshold(pct);
@@ -36,6 +36,10 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             }
             Err(e) => s.info(e, true),
         }
+    });
+    let s = sh.clone();
+    g.on_new_threshold_draft(move |text| {
+        s.set_pending_threshold(text.as_str());
     });
     let s = sh.clone();
     g.on_threshold_removed(move |v| {
@@ -50,8 +54,18 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
     let s = sh.clone();
     g.on_osd_duration_changed(move |v| {
+        s.clear_spin_if(&model::SpinTarget::OsdDuration);
         s.state.borrow_mut().set_osd_duration(v.max(0) as u32);
         s.refresh_all();
+    });
+    let s = sh.clone();
+    g.on_osd_duration_draft(move |text| {
+        s.set_spin_draft(
+            model::SpinTarget::OsdDuration,
+            text.as_str(),
+            model::OSD_DURATION_RANGE.0 as i32,
+            model::OSD_DURATION_RANGE.1 as i32,
+        );
     });
     let s = sh.clone();
     g.on_osd_position_selected(move |i| {
@@ -59,12 +73,6 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             s.state.borrow_mut().set_osd_position(position);
             s.refresh_all();
         }
-    });
-
-    let s = sh.clone();
-    g.on_autostart_toggled(move |on| {
-        s.state.borrow_mut().set_autostart(on);
-        s.refresh_all();
     });
 }
 
@@ -90,5 +98,4 @@ pub fn refresh(win: &AppWindow, st: &model::EditState, ready: bool) {
             .position(|&p| p == cfg.osd.position)
             .map_or(0, |i| i as i32),
     );
-    g.set_autostart(cfg.autostart);
 }

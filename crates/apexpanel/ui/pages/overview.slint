@@ -1,0 +1,470 @@
+// "Genel bakış" sayfası (tasarım §4.1, maket). 2×2 eşit kart düzeni: Pil, Hassasiyet,
+// Profil ve Bağlantı. Bağlı değilken yalnız canlı eylemler pasif olur.
+import { Theme } from "../theme.slint";
+import { ShellState } from "../state.slint";
+import { Button, FocusRing, ProgressBar, Toggle } from "../widgets.slint";
+import { Card, LoadingNote, PageBody, PageHeader, Pill, RadioDot, SettingRow } from "../kit.slint";
+
+export struct OverviewProfile {
+    name: string,
+    is-default: bool,
+    on-mouse: bool,
+}
+
+export global OverviewState {
+    in property <bool> ready: false;
+    in property <string> subtitle: "Arka plan hizmeti çalışmıyor. Uygulama sayfasından başlatın.";
+    in property <string> battery-text: "—";
+    in property <float> battery-frac: 0;
+    // 0 ok, 1 warn (≤%20), 2 danger (≤%10).
+    in property <int> battery-level: 0;
+    in property <string> link-text: "—";
+    in property <string> dpi-text: "—";
+    in property <[int]> stages;
+    // -1 bilinmiyor ya da bağlı değil.
+    in property <int> active-stage: -1;
+    // En çok 5 profil.
+    in property <[OverviewProfile]> profiles;
+    in property <int> profile-total: 0;
+    // Etkin profil sabitli mi; iki yönlü bağlı ki başarısızlıkta geri dönsün.
+    in-out property <bool> pinned: false;
+    in property <string> stand-line: "Bağlı değil";
+    in property <string> background-line: "Çalışmıyor";
+    in property <bool> original-running: false;
+
+    callback stage-clicked(int);
+    callback profile-clicked(string);
+    callback pin-toggled(bool);
+}
+
+// Hassasiyet kartındaki 48 px DPI düzey düğmesi.
+component StageButton inherits Rectangle {
+    in property <int> number;
+    in property <int> dpi;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 48px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.line : root.active ? Theme.accent : Theme.line2;
+    background: !root.enabled ? transparent
+        : root.active ? Theme.selected
+        : touch.has-hover ? Theme.selected : Theme.field;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: "Düzey " + root.number + ", " + root.dpi + " DPI";
+    accessible-action-default => { touch.clicked(); }
+
+    VerticalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        alignment: center;
+        spacing: 0px;
+        Text {
+            text: "Düzey " + root.number;
+            color: !root.enabled ? Theme.muted.with-alpha(0.5)
+                : root.active ? Theme.accent : Theme.muted;
+            font-size: 12px;
+            horizontal-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Text {
+            text: root.dpi;
+            color: !root.enabled ? Theme.muted.with-alpha(0.6)
+                : root.active ? Theme.accent : Theme.fg;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus && root.enabled: FocusRing { }
+}
+
+// Profil kartındaki 32 px hızlı geçiş satırı.
+component ProfileListRow inherits Rectangle {
+    in property <string> name;
+    in property <bool> is-default;
+    in property <bool> on-mouse;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius;
+    background: root.on-mouse ? Theme.selected
+        : row-touch.has-hover && root.enabled ? Theme.hover : transparent;
+
+    row-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            RadioDot {
+                checked: root.on-mouse;
+                enabled: root.enabled;
+                clicked => { root.clicked(); }
+            }
+        }
+        Text {
+            text: root.name;
+            color: root.enabled ? Theme.fg : Theme.muted.with-alpha(0.6);
+            font-size: 13px;
+            font-weight: root.on-mouse ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.on-mouse: VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Pill {
+                text: "Şu an farede";
+                tone: 1;
+                dot: true;
+            }
+        }
+        if !root.on-mouse && root.is-default: VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Pill {
+                text: "Varsayılan";
+                tone: 0;
+                dot: false;
+            }
+        }
+    }
+}
+
+// Bağlantı kartındaki 40 px durum satırı.
+component ConnRow {
+    in property <color> dot-color;
+    in property <string> label;
+    in property <string> sublabel;
+    in property <string> value;
+    in property <color> value-color: Theme.muted;
+    in property <string> action-text;
+    in property <bool> top-line: true;
+    callback action-clicked();
+
+    VerticalLayout {
+        if root.top-line: Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+        HorizontalLayout {
+            min-height: 40px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 8px;
+
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.dot-color;
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text {
+                    text: root.label;
+                    color: Theme.fg;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+                if root.sublabel != "": Text {
+                    text: root.sublabel;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+            if root.value != "": Text {
+                text: root.value;
+                color: root.value-color;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                overflow: elide;
+                horizontal-stretch: 0;
+            }
+            if root.action-text != "": VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Button {
+                    text: root.action-text;
+                    flat: true;
+                    clicked => { root.action-clicked(); }
+                }
+            }
+        }
+    }
+}
+
+export component OverviewPage inherits Rectangle {
+    PageBody {
+        PageHeader {
+            title: "Genel bakış";
+            subtitle: OverviewState.subtitle;
+        }
+
+        if !OverviewState.ready: LoadingNote { }
+
+        // Üst satır: Pil + Hassasiyet (eşit genişlikte iki sütun).
+        HorizontalLayout {
+            spacing: 12px;
+
+            Card {
+                title: "Pil";
+                note: OverviewState.link-text;
+                preferred-width: 0px;
+                min-width: 0px;
+                horizontal-stretch: 1;
+
+                VerticalLayout {
+                    padding-bottom: 16px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text {
+                        text: OverviewState.battery-text;
+                        color: Theme.fg;
+                        font-family: Theme.font-display;
+                        font-size: 32px;
+                        font-weight: 600;
+                        height: 36px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    ProgressBar {
+                        progress: OverviewState.battery-frac;
+                        bar-height: 8px;
+                        fill: OverviewState.battery-level == 2 ? Theme.danger
+                            : OverviewState.battery-level == 1 ? Theme.warn : Theme.ok;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "%20 ve %10'da uyarı verilir.";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 0;
+                            alignment: center;
+                            Button {
+                                text: "Değiştir";
+                                flat: true;
+                                clicked => { ShellState.select-page(5); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Card {
+                title: "Hassasiyet";
+                preferred-width: 0px;
+                min-width: 0px;
+                horizontal-stretch: 1;
+
+                VerticalLayout {
+                    padding-bottom: 16px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text {
+                        text: OverviewState.dpi-text;
+                        color: Theme.fg;
+                        font-family: Theme.font-display;
+                        font-size: 32px;
+                        font-weight: 600;
+                        height: 36px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    // En çok 8 düzey, 4 sütunlu ızgara (en çok 2 satır).
+                    if OverviewState.stages.length > 0: VerticalLayout {
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for col in [0, 1, 2, 3]: Rectangle {
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                height: 48px;
+                                if col < OverviewState.stages.length: StageButton {
+                                    width: 100%;
+                                    height: 100%;
+                                    number: col + 1;
+                                    dpi: OverviewState.stages[col];
+                                    active: OverviewState.active-stage == col;
+                                    enabled: ShellState.connected;
+                                    clicked => { OverviewState.stage-clicked(col); }
+                                }
+                            }
+                        }
+
+                        if OverviewState.stages.length > 4: HorizontalLayout {
+                            spacing: 8px;
+                            for col in [4, 5, 6, 7]: Rectangle {
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                height: 48px;
+                                if col < OverviewState.stages.length: StageButton {
+                                    width: 100%;
+                                    height: 100%;
+                                    number: col + 1;
+                                    dpi: OverviewState.stages[col];
+                                    active: OverviewState.active-stage == col;
+                                    enabled: ShellState.connected;
+                                    clicked => { OverviewState.stage-clicked(col); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Alt satır: Profil + Bağlantı (eşit genişlikte iki sütun).
+        HorizontalLayout {
+            spacing: 12px;
+
+            Card {
+                title: "Profil";
+                preferred-width: 0px;
+                min-width: 0px;
+                horizontal-stretch: 1;
+
+                VerticalLayout {
+                    padding-bottom: 4px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    if OverviewState.profiles.length > 0: VerticalLayout {
+                        spacing: 4px;
+                        for p in OverviewState.profiles: ProfileListRow {
+                            name: p.name;
+                            is-default: p.is-default;
+                            on-mouse: p.on-mouse;
+                            enabled: ShellState.connected;
+                            clicked => { OverviewState.profile-clicked(p.name); }
+                        }
+                    }
+
+                    if OverviewState.profile-total > 5: HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: "Tüm profiller (" + OverviewState.profile-total + ") →";
+                            flat: true;
+                            clicked => { ShellState.select-page(3); }
+                        }
+                    }
+
+                    SettingRow {
+                        label: "Bu profile sabitle";
+                        help: "Açıkken oyunlara bakılmaz.";
+                        enabled: ShellState.connected && OverviewState.ready && ShellState.active-profile != "";
+                        top-line: true;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                label: "Bu profile sabitle";
+                                checked <=> OverviewState.pinned;
+                                enabled: ShellState.connected && OverviewState.ready && ShellState.active-profile != "";
+                                toggled => { OverviewState.pin-toggled(self.checked); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Card {
+                title: "Bağlantı";
+                preferred-width: 0px;
+                min-width: 0px;
+                horizontal-stretch: 1;
+
+                VerticalLayout {
+                    padding-bottom: 12px;
+                    spacing: 0px;
+                    alignment: start;
+
+                    ConnRow {
+                        top-line: false;
+                        dot-color: ShellState.connected ? Theme.ok : Theme.muted;
+                        label: "Fare";
+                        value: OverviewState.link-text == "—" || OverviewState.link-text == ""
+                            ? ShellState.conn-title
+                            : ShellState.conn-title + " · " + OverviewState.link-text;
+                    }
+
+                    ConnRow {
+                        dot-color: ShellState.stand ? Theme.ok : Theme.muted;
+                        label: "Stand ekranı";
+                        sublabel: OverviewState.stand-line;
+                        action-text: "Ekranı değiştir →";
+                        action-clicked => { ShellState.select-page(4); }
+                    }
+
+                    ConnRow {
+                        dot-color: ShellState.background-running ? Theme.ok : Theme.muted;
+                        label: "Arka plan";
+                        value: OverviewState.background-line;
+                    }
+
+                    ConnRow {
+                        dot-color: OverviewState.original-running ? Theme.danger : Theme.muted;
+                        label: "Orijinal Ajazz programı";
+                        value: OverviewState.original-running ? "Çalışıyor" : "Kapalı";
+                        value-color: OverviewState.original-running ? Theme.danger : Theme.muted;
+                    }
+                }
+            }
+        }
+    }
+}

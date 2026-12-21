@@ -1,18 +1,17 @@
 //! Ayar penceresinin düzenleme durumu (Slint'siz, birim testli): yerel `Config` kopyası, düzenlenen
 //! profil ve "kaydedilmedi" bayrağı; DPI kademesi düzenleme yardımcıları.
 
-use super::client::ClientError;
 use crate::config::{Config, GameBinding, OsdPosition, Profile, ScreenCfg, MAX_STAGES};
-use crate::ipc::StatusData;
 use crate::logic::screen_policy::MIN_AUTO_MINUTES;
 use apex_screen::{Design, Widget, WidgetKind};
 
-const DPI_MIN: u32 = 50;
-const DPI_MAX: u32 = 42000;
+pub(super) const DPI_MIN: u32 = 50;
+pub(super) const DPI_MAX: u32 = 42000;
 const NEW_STAGE_STEP: u32 = 400;
 /// Pil eşiği sayısı üst sınırı.
 pub const MAX_THRESHOLDS: usize = 4;
-const OSD_DURATION_RANGE: (u32, u32) = (500, 5000);
+pub(super) const OSD_DURATION_RANGE: (u32, u32) = (500, 5000);
+pub(super) const WIDGET_SIZE_RANGE: (i32, i32) = (8, 96);
 
 /// Pencerenin düzenlediği durum. Sayfalar `cfg` üzerinde değişiklik yapar ve `dirty` işaretler;
 /// Kayıt cevabı `apply_auto_saved` ya da `apply_saved` ile işlenir, "Geri al" `revert` çağırır.
@@ -358,14 +357,55 @@ impl EditState {
         });
     }
 
-    /// Her türden en çok bir parçacık: yoksa ekler, varsa (eski kopyalarıyla) kaldırır.
-    pub fn toggle_widget(&mut self, kind: WidgetKind, text: String) {
-        if self.has_widget(kind) {
-            self.edit_design(|d| d.widgets.retain(|w| w.kind != kind));
-            self.screen_widget = None;
+    /// Bilgi çipine tıklandı: eklenmemişse ekler ve seçer; eklenmişse yalnız seçer.
+    pub fn chip_clicked(&mut self, kind: WidgetKind, text: String) {
+        if let Some(i) = self
+            .design()
+            .and_then(|d| d.widgets.iter().position(|w| w.kind == kind))
+        {
+            self.screen_widget = Some(i);
         } else {
             self.add_widget(kind, text);
         }
+    }
+
+    /// Verilen türdeki öğeyi (varsa eski kopyalarıyla) kaldırır; seçiliyse seçim kalkar.
+    pub fn remove_widget_kind(&mut self, kind: WidgetKind) {
+        let next_sel = self.widget().and_then(|(sel, w)| {
+            if w.kind == kind {
+                return None;
+            }
+            let before = self
+                .design()?
+                .widgets
+                .iter()
+                .take(sel)
+                .filter(|x| x.kind == kind)
+                .count();
+            Some(sel - before)
+        });
+        self.edit_design(|d| d.widgets.retain(|w| w.kind != kind));
+        self.screen_widget = next_sel;
+    }
+
+    /// Seçili öğeyi verilen ekran koordinatına yerleştirir.
+    pub fn place_widget(&mut self, x: i16, y: i16) {
+        self.edit_widget(|w| {
+            w.x = x;
+            w.y = y;
+        });
+    }
+
+    /// Seçili öğeyi (`dx`, `dy`) ekran pikseli oynatır; sürüklemeyle aynı görünürlük sınırını korur.
+    pub fn nudge_widget(&mut self, dx: i32, dy: i32, w: u16, h: u16) {
+        let Some((_, wg)) = self.widget() else { return };
+        let drag = Drag::Move {
+            x: wg.x,
+            y: wg.y,
+            w,
+            h,
+        };
+        self.screen_drag(drag, dx, dy);
     }
 
     pub fn has_widget(&self, kind: WidgetKind) -> bool {
@@ -661,17 +701,25 @@ pub fn set_osd_duration(cfg: &mut Config, ms: u32) {
     cfg.osd.duration_ms = ms.clamp(OSD_DURATION_RANGE.0, OSD_DURATION_RANGE.1);
 }
 
-/// Yedek etiketi: `backup-YYYYMMDD-HHMMSS.json` adlı dosyada "13.12.2026 23:19" gibi tarih,
-/// diğer adlarda yalnızca dosya adı; yedek yoksa "Henüz yedek alınmadı".
+/// Yedek etiketi: `backup-YYYYMMDD-HHMMSS.json` adlı dosyada "14 Ara 2026, 21:07" gibi tarih,
+/// diğer adlarda (veya geçersiz ayda) yalnızca dosya adı; yedek yoksa "Henüz yedek alınmadı".
 pub fn backup_label(path: Option<&str>) -> String {
+    const MONTHS: [&str; 12] = [
+        "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara",
+    ];
     let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
         return "Henüz yedek alınmadı".into();
     };
     let name = file_name(path);
-    match backup_stamp(name) {
-        Some((yil, ay, gun, saat, dakika)) => {
-            format!("{gun:02}.{ay:02}.{yil:04} {saat:02}:{dakika:02}")
-        }
+    match backup_stamp(name).and_then(|(year, month, day, hour, minute)| {
+        let month_name = month
+            .checked_sub(1)
+            .and_then(|i| MONTHS.get(i as usize).copied())?;
+        Some(format!(
+            "{day:02} {month_name} {year:04}, {hour:02}:{minute:02}"
+        ))
+    }) {
+        Some(formatted) => formatted,
         None => name.to_string(),
     }
 }
@@ -680,54 +728,18 @@ pub fn backup_label(path: Option<&str>) -> String {
 /// uymuyorsa `None`.
 fn backup_stamp(name: &str) -> Option<(u32, u32, u32, u32, u32)> {
     let rest = name.strip_prefix("backup-")?.strip_suffix(".json")?;
-    let (tarih, saat) = rest.split_once('-')?;
+    let (date, time) = rest.split_once('-')?;
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    if tarih.len() != 8 || saat.len() != 6 || !digits(tarih) || !digits(saat) {
+    if date.len() != 8 || time.len() != 6 || !digits(date) || !digits(time) {
         return None;
     }
     Some((
-        tarih[0..4].parse().ok()?,
-        tarih[4..6].parse().ok()?,
-        tarih[6..8].parse().ok()?,
-        saat[0..2].parse().ok()?,
-        saat[2..4].parse().ok()?,
+        date[0..4].parse().ok()?,
+        date[4..6].parse().ok()?,
+        date[6..8].parse().ok()?,
+        time[0..2].parse().ok()?,
+        time[2..4].parse().ok()?,
     ))
-}
-
-/// Durum şeridi: (ana satır, bağlı mı, hata satırı). Hata satırı yalnızca `last_error` doluyken.
-pub fn status_line(r: &Result<StatusData, ClientError>) -> (String, bool, Option<String>) {
-    match r {
-        Err(e) => (e.to_string(), false, None),
-        Ok(st) => {
-            let err = st.last_error.clone().filter(|e| !e.is_empty());
-            if st.driver_conflict && st.driver_leftover {
-                return (
-                    "iot_driver süreci açık — yazma durduruldu".into(),
-                    false,
-                    err,
-                );
-            }
-            if st.driver_conflict {
-                return (
-                    "Orijinal sürücü çalışıyor — yazma durduruldu".into(),
-                    false,
-                    err,
-                );
-            }
-            if !st.connected {
-                return ("Bağlı değil".into(), false, err);
-            }
-            if !st.mouse_awake {
-                return ("Fare uyuyor".into(), true, err);
-            }
-            let mut t = String::from("Bağlı");
-            if let Some(b) = st.battery {
-                t.push_str(&format!(" · Pil %{b}"));
-            }
-            t.push_str(&format!(" · Profil: {}", st.active_profile));
-            (t, true, err)
-        }
-    }
 }
 
 fn default_selection(cfg: &Config) -> String {
@@ -774,8 +786,87 @@ pub fn set_stage(p: &mut Profile, i: usize, dpi: u32) {
     }
 }
 
-fn round_dpi(v: u32) -> u32 {
+pub(super) fn round_dpi(v: u32) -> u32 {
     ((v.saturating_add(24) / 50) * 50).clamp(DPI_MIN, DPI_MAX)
+}
+
+/// Sayı kutusuna (`SpinBox`) yazılan ham metni doğrular: yalnızca `[min, max]` aralığındaki
+/// geçerli tam sayılar kabul edilir; yarım kalan ya da sınır dışı girişler `None` döner.
+pub fn parse_spin_input(text: &str, min: i32, max: i32) -> Option<i32> {
+    let v: i32 = text.trim().parse().ok()?;
+    (min..=max).contains(&v).then_some(v)
+}
+
+/// Odaktaki `SpinBox`ın henüz kesinleşmemiş (Enter/odak kaybı bekleyen) hedefi.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpinTarget {
+    MouseStage { profile: String, index: usize },
+    MouseSleep { profile: String },
+    SwitchDelay,
+    OsdDuration,
+    ScreenWidgetSize,
+}
+
+/// Odaktaki `SpinBox`ta yazılı geçerli taslak: sayfa geçişi ya da pencere kapanışında uygulanır.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSpin {
+    pub target: SpinTarget,
+    pub value: i32,
+}
+
+impl PendingSpin {
+    /// Taslağı `EditState`'e işler; config gerçekten değiştiyse `true`.
+    pub fn apply(&self, st: &mut EditState) -> bool {
+        match &self.target {
+            SpinTarget::MouseStage { profile, index } => {
+                let Some(cur) = st.cfg.profile(profile) else {
+                    return false;
+                };
+                let mut next = cur.clone();
+                set_stage(&mut next, *index, self.value.max(0) as u32);
+                if next == *cur {
+                    return false;
+                }
+                st.edit_profile(profile, |p| *p = next).is_some()
+            }
+            SpinTarget::MouseSleep { profile } => {
+                let Some(cur) = st.cfg.profile(profile) else {
+                    return false;
+                };
+                if cur.sleep_s.is_none() {
+                    return false;
+                }
+                let val = Some(self.value.clamp(0, i32::from(crate::config::SLEEP_MAX_S)) as u16);
+                if cur.sleep_s == val {
+                    return false;
+                }
+                st.edit_profile(profile, |p| p.sleep_s = val).is_some()
+            }
+            SpinTarget::SwitchDelay => {
+                let before = st.cfg.switch_delay_ms;
+                st.set_switch_delay(self.value.max(0) as u32);
+                st.cfg.switch_delay_ms != before
+            }
+            SpinTarget::OsdDuration => {
+                let before = st.cfg.osd.duration_ms;
+                st.set_osd_duration(self.value.max(0) as u32);
+                st.cfg.osd.duration_ms != before
+            }
+            SpinTarget::ScreenWidgetSize => {
+                let Some((_, w)) = st.widget() else {
+                    return false;
+                };
+                let size = self
+                    .value
+                    .clamp(WIDGET_SIZE_RANGE.0, WIDGET_SIZE_RANGE.1) as u8;
+                if w.size == size {
+                    return false;
+                }
+                st.edit_widget(|w| w.size = size);
+                true
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -832,44 +923,6 @@ mod tests {
         assert_eq!(p.dpi_stages[0], 50);
         set_stage(&mut p, 9, 800);
         assert_eq!(p.dpi_stages.len(), 2);
-    }
-
-    #[test]
-    fn status_line_cases() {
-        let st = |f: &dyn Fn(&mut StatusData)| {
-            let mut s = StatusData {
-                connected: true,
-                mouse_awake: true,
-                battery: Some(80),
-                active_profile: "CS2".into(),
-                ..Default::default()
-            };
-            f(&mut s);
-            status_line(&Ok(s))
-        };
-        assert_eq!(
-            st(&|_| {}),
-            ("Bağlı · Pil %80 · Profil: CS2".into(), true, None)
-        );
-        assert_eq!(st(&|s| s.battery = None).0, "Bağlı · Profil: CS2");
-        assert_eq!(st(&|s| s.mouse_awake = false).0, "Fare uyuyor");
-        assert_eq!(st(&|s| s.connected = false).0, "Bağlı değil");
-        let c = st(&|s| {
-            s.connected = false;
-            s.driver_conflict = true;
-            s.last_error = Some("x".into());
-        });
-        assert_eq!(c.0, "Orijinal sürücü çalışıyor — yazma durduruldu");
-        assert_eq!(c.2.as_deref(), Some("x"));
-        let l = st(&|s| {
-            s.driver_conflict = true;
-            s.driver_leftover = true;
-        });
-        assert_eq!(l.0, "iot_driver süreci açık — yazma durduruldu");
-        assert_eq!(
-            status_line(&Err(ClientError::NoServer)),
-            ("Arka plan çalışmıyor".into(), false, None)
-        );
     }
 
     #[test]
@@ -1147,20 +1200,37 @@ mod tests {
             backup_label(Some(
                 r"C:\Users\kullanici\AppData\Roaming\ApexPanel\backup-20261213-231900.json"
             )),
-            "13.12.2026 23:19"
+            "13 Ara 2026, 23:19"
+        );
+        assert_eq!(
+            backup_label(Some(r"C:\x\backup-20261214-210700.json")),
+            "14 Ara 2026, 21:07"
         );
         assert_eq!(
             backup_label(Some("D:/yedekler/backup-20260101-000000.json")),
-            "01.01.2026 00:00"
+            "01 Oca 2026, 00:00"
         );
-        // Kalıba uymayan ad yalnızca dosya adı olarak gösterilir.
+        assert_eq!(
+            backup_label(Some("backup-20260105-090500.json")),
+            "05 Oca 2026, 09:05"
+        );
+        // Kalıba uymayan ad ya da geçersiz ay yalnızca dosya adı olarak gösterilir.
         assert_eq!(
             backup_label(Some(r"C:\yedekler\eski-yedek.json")),
             "eski-yedek.json"
         );
+        assert_eq!(backup_label(Some("yedek.json")), "yedek.json");
         assert_eq!(
             backup_label(Some(r"C:\yedekler\backup-2026-1213.json")),
             "backup-2026-1213.json"
+        );
+        assert_eq!(
+            backup_label(Some("backup-20261314-210700.json")),
+            "backup-20261314-210700.json"
+        );
+        assert_eq!(
+            backup_label(Some("backup-20260014-210700.json")),
+            "backup-20260014-210700.json"
         );
     }
 
@@ -1310,15 +1380,44 @@ mod tests {
     }
 
     #[test]
-    fn toggle_widget_keeps_one_of_each_kind() {
+    fn chip_click_adds_then_selects_never_removes() {
         let mut st = EditState::new(Config::default());
-        st.toggle_widget(WidgetKind::Dpi, String::new());
-        st.toggle_widget(WidgetKind::Date, String::new());
+        st.chip_clicked(WidgetKind::Dpi, String::new());
+        assert!(st.has_widget(WidgetKind::Dpi));
+        st.chip_clicked(WidgetKind::Date, String::new());
+        st.chip_clicked(WidgetKind::Dpi, String::new());
         assert!(st.has_widget(WidgetKind::Dpi) && st.has_widget(WidgetKind::Date));
-        st.toggle_widget(WidgetKind::Dpi, String::new());
+        assert_eq!(st.widget().map(|(_, w)| w.kind), Some(WidgetKind::Dpi));
+        assert_eq!(
+            st.design()
+                .unwrap()
+                .widgets
+                .iter()
+                .filter(|w| w.kind == WidgetKind::Dpi)
+                .count(),
+            1
+        );
+        st.remove_widget_kind(WidgetKind::Dpi);
         assert!(!st.has_widget(WidgetKind::Dpi));
-        assert_eq!(st.design().unwrap().widgets.len(), 1);
-        assert_eq!(st.widget(), None);
+        assert!(st.widget().is_none());
+        // Başka bir öğe seçiliyken önündeki silinirse seçim korunur.
+        st.chip_clicked(WidgetKind::Dpi, String::new());
+        assert_eq!(st.widget().map(|(_, w)| w.kind), Some(WidgetKind::Dpi));
+        st.remove_widget_kind(WidgetKind::Date);
+        assert_eq!(st.widget().map(|(_, w)| w.kind), Some(WidgetKind::Dpi));
+    }
+
+    #[test]
+    fn nudge_moves_one_pixel_and_stays_visible() {
+        let mut st = EditState::new(Config::default());
+        st.chip_clicked(WidgetKind::Dpi, String::new());
+        st.place_widget(10, 10);
+        st.nudge_widget(1, -1, 30, 12);
+        assert_eq!(st.widget().map(|(_, w)| (w.x, w.y)), Some((11, 9)));
+        st.place_widget(127, 127);
+        st.nudge_widget(50, 50, 30, 12);
+        let (_, w) = st.widget().unwrap();
+        assert!(w.x < 128 && w.y < 128);
     }
 
     #[test]
@@ -1339,5 +1438,100 @@ mod tests {
             st.cfg.screen.designs[0].background.image.as_deref(),
             Some("kopya.png")
         );
+    }
+
+    #[test]
+    fn parse_spin_input_checks_bounds_and_integers() {
+        assert_eq!(parse_spin_input("1600", 50, 42000), Some(1600));
+        assert_eq!(parse_spin_input(" 50 ", 50, 42000), Some(50));
+        assert_eq!(parse_spin_input("42000", 50, 42000), Some(42000));
+        assert_eq!(parse_spin_input("160", 50, 42000), Some(160));
+        // Yarım kalan veya sınır dışı girişler geçersiz sayılır.
+        assert_eq!(parse_spin_input("", 50, 42000), None);
+        assert_eq!(parse_spin_input("1", 50, 42000), None);
+        assert_eq!(parse_spin_input("16", 50, 42000), None);
+        assert_eq!(parse_spin_input("49", 50, 42000), None);
+        assert_eq!(parse_spin_input("42001", 50, 42000), None);
+        assert_eq!(parse_spin_input("-10", 50, 42000), None);
+        assert_eq!(parse_spin_input("160.5", 50, 42000), None);
+        assert_eq!(parse_spin_input("abc", 50, 42000), None);
+        // Uyku süresi için 0 geçerlidir.
+        assert_eq!(parse_spin_input("0", 0, 3600), Some(0));
+    }
+
+    #[test]
+    fn pending_spin_applies_to_all_targets_and_skips_stale() {
+        let mut st = EditState::new(cfg3());
+        // Fare DPI: "1600" tam yazılır, "160" 50'ye yuvarlanarak 150 olur.
+        let p_dpi = PendingSpin {
+            target: SpinTarget::MouseStage {
+                profile: "Varsayılan".into(),
+                index: 0,
+            },
+            value: 1600,
+        };
+        assert!(p_dpi.apply(&mut st));
+        assert_eq!(st.cfg.profile("Varsayılan").unwrap().dpi_stages[0], 1600);
+        assert!(st.dirty);
+        // Aynı değer ikinci kez dirty yapmaz.
+        st.dirty = false;
+        assert!(!p_dpi.apply(&mut st));
+        assert!(!st.dirty);
+        // Yuvarlama: 160 -> 150.
+        let p_round = PendingSpin {
+            target: SpinTarget::MouseStage {
+                profile: "Varsayılan".into(),
+                index: 0,
+            },
+            value: 160,
+        };
+        assert!(p_round.apply(&mut st));
+        assert_eq!(st.cfg.profile("Varsayılan").unwrap().dpi_stages[0], 150);
+        // Silinmiş profil sessizce atlanır.
+        let p_missing = PendingSpin {
+            target: SpinTarget::MouseStage {
+                profile: "Yok".into(),
+                index: 0,
+            },
+            value: 800,
+        };
+        assert!(!p_missing.apply(&mut st));
+
+        // Uyku süresi: kapalıyken uygulanmaz, açıkken uygulanır.
+        let p_sleep = PendingSpin {
+            target: SpinTarget::MouseSleep {
+                profile: "Varsayılan".into(),
+            },
+            value: 300,
+        };
+        st.cfg.profiles[0].sleep_s = None;
+        assert!(!p_sleep.apply(&mut st));
+        st.cfg.profiles[0].sleep_s = Some(60);
+        assert!(p_sleep.apply(&mut st));
+        assert_eq!(st.cfg.profiles[0].sleep_s, Some(300));
+
+        // Geçiş gecikmesi ve gösterge süresi.
+        assert!(PendingSpin {
+            target: SpinTarget::SwitchDelay,
+            value: 1500,
+        }
+        .apply(&mut st));
+        assert_eq!(st.cfg.switch_delay_ms, 1500);
+        assert!(PendingSpin {
+            target: SpinTarget::OsdDuration,
+            value: 2500,
+        }
+        .apply(&mut st));
+        assert_eq!(st.cfg.osd.duration_ms, 2500);
+
+        // Ekran öğesi boyutu: seçili öğe yokken uygulanmaz, varken uygulanır.
+        let p_widget = PendingSpin {
+            target: SpinTarget::ScreenWidgetSize,
+            value: 32,
+        };
+        assert!(!p_widget.apply(&mut st));
+        st.chip_clicked(WidgetKind::Dpi, String::new());
+        assert!(p_widget.apply(&mut st));
+        assert_eq!(st.widget().unwrap().1.size, 32);
     }
 }

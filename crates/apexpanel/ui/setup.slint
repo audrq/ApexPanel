@@ -1,0 +1,777 @@
+// Kurulum ve kaldırma sihirbazı (tasarım §6, maket Kurulum/Kaldırma görünümleri).
+// Yalnız --kur / --kaldir sürecinde örneklenir; arka plan süreci bu bileşene hiç dokunmaz.
+import { Theme } from "theme.slint";
+import { Button, Icon, ProgressBar, Toggle } from "widgets.slint";
+import { SettingRow } from "kit.slint";
+
+export global SetupState {
+    // 0 kurulum, 1 kaldırma.
+    in property <int> mode;
+    // Kurulum: 0 hoş geldiniz, 1 seçenekler, 2 kuruluyor, 3 bitti, 4 hata.
+    // Kaldırma: 0 onay, 1 kaldırılıyor, 2 bitti, 3 hata.
+    in-out property <int> page;
+    in property <string> version;
+    in property <bool> update;
+    in property <string> update-text;
+    in property <string> install-dir;
+    in-out property <bool> opt-autostart;
+    in-out property <bool> opt-start-menu;
+    in-out property <bool> opt-desktop;
+    in-out property <bool> opt-open: true;
+    in-out property <bool> opt-delete-settings: false;
+    in property <bool> from-settings;
+    in property <bool> driver-running;
+    in property <bool> driver-leftover;
+    in property <string> driver-error;
+    in property <float> progress;
+    in property <string> step-text;
+    in property <string> error-text;
+
+    callback start();
+    callback retry();
+    callback finish();
+    callback cancel();
+    callback kill-driver();
+}
+
+// Sol paneldeki tek adım satırı: 22 px numara/tik dairesi + etiket.
+component WizardStep inherits HorizontalLayout {
+    in property <int> number;
+    in property <string> text;
+    in property <bool> current;
+    in property <bool> done;
+
+    spacing: 10px;
+    cross-axis-alignment: center;
+
+    Rectangle {
+        width: 22px;
+        height: 22px;
+        horizontal-stretch: 0;
+        border-radius: 11px;
+        border-width: root.done ? 0px : 2px;
+        border-color: root.current ? Theme.accent : Theme.line2;
+        background: root.done ? Theme.ok : transparent;
+
+        if root.done: Icon {
+            width: 100%;
+            height: 100%;
+            text: "\u{E73E}";
+            font-size: 11px;
+            color: #ffffff;
+            accessible-role: none;
+        }
+        if !root.done: Text {
+            width: 100%;
+            height: 100%;
+            text: root.number;
+            font-size: 12px;
+            font-weight: 600;
+            color: root.current ? Theme.accent : Theme.muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    Text {
+        text: root.text;
+        font-size: 13px;
+        font-weight: root.current ? 600 : 400;
+        color: root.current ? Theme.fg : Theme.muted;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+}
+
+// Hoş geldiniz sayfasındaki simge + metin madde satırı.
+component FeatureLine inherits HorizontalLayout {
+    in property <string> icon;
+    in property <string> text;
+
+    spacing: 10px;
+    cross-axis-alignment: center;
+
+    Icon {
+        width: 18px;
+        text: root.icon;
+        font-size: 16px;
+        color: Theme.accent;
+        accessible-role: none;
+    }
+    Text {
+        text: root.text;
+        font-size: 13px;
+        color: Theme.fg;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+}
+
+// Gövde içi bilgi/uyarı kutusu: ok=true yeşil (ok-bg), ok=false uyarı (warn-bg).
+component NoteBox inherits Rectangle {
+    in property <bool> ok: false;
+    in property <string> text;
+
+    border-radius: 8px;
+    background: root.ok ? Theme.ok-bg : Theme.warn-bg;
+
+    HorizontalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        cross-axis-alignment: center;
+
+        Icon {
+            width: 16px;
+            text: root.ok ? "\u{E73E}" : "\u{E7BA}";
+            font-size: 16px;
+            color: root.ok ? Theme.ok : Theme.warn;
+            accessible-role: none;
+        }
+        Text {
+            text: root.text;
+            font-size: 12px;
+            color: Theme.fg;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        @children
+    }
+}
+
+// Bitti / Hata sayfalarındaki 56 px durum dairesi.
+component ResultMark inherits Rectangle {
+    in property <bool> error: false;
+
+    width: 56px;
+    height: 56px;
+    border-radius: 28px;
+    background: root.error ? Theme.danger : Theme.ok;
+
+    Icon {
+        width: 100%;
+        height: 100%;
+        text: root.error ? "\u{E711}" : "\u{E73E}";
+        font-size: 28px;
+        color: #ffffff;
+        accessible-role: none;
+    }
+}
+
+// Sayfa başlığı (22 px Display 600).
+component StepTitle inherits Text {
+    color: Theme.fg;
+    font-family: Theme.font-display;
+    font-size: 22px;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+// İlerleme bloğu: 8 px çubuk + solda adım metni, sağda yüzde.
+component ProgressBlock inherits VerticalLayout {
+    spacing: 8px;
+
+    ProgressBar {
+        progress: SetupState.progress;
+        bar-height: 8px;
+        fill: Theme.accent;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: SetupState.step-text;
+            font-size: 12px;
+            color: Theme.muted;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: "%" + round(clamp(SetupState.progress, 0.0, 1.0) * 100.0);
+            font-size: 12px;
+            color: Theme.muted;
+            horizontal-alignment: right;
+            horizontal-stretch: 0;
+        }
+    }
+}
+
+export component SetupWindow inherits Window {
+    // Pencere başlığı asla tam "ApexPanel" olmaz (`close_running` o başlığı kapatır).
+    // Sabit `width`/`height` Slint'te boyutlandırılamaz 660x480 pencere verir.
+    title: SetupState.mode == 0 ? "ApexPanel Kurulumu" : "ApexPanel Kaldırma";
+    width: 660px;
+    height: 480px;
+    background: Theme.bg;
+    default-font-family: Theme.font-text;
+    default-font-size: 13px;
+
+    property <int> active-step: SetupState.mode == 0
+        ? (SetupState.page == 4 ? 2 : SetupState.page)
+        : (SetupState.page == 3 ? 1 : SetupState.page);
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        // Sol panel: 200 px sabit, logo + ad/sürüm + dikey adım listesi.
+        Rectangle {
+            width: 200px;
+            horizontal-stretch: 0;
+            background: Theme.side;
+
+            VerticalLayout {
+                padding-top: 24px;
+                padding-bottom: 24px;
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 0px;
+                alignment: start;
+
+                Image {
+                    source: @image-url("../assets/logo-128.png");
+                    width: 64px;
+                    height: 64px;
+                    accessible-role: none;
+                }
+
+                Rectangle { height: 12px; }
+
+                Text {
+                    text: "ApexPanel";
+                    color: Theme.fg;
+                    font-family: Theme.font-display;
+                    font-size: 17px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: "Sürüm " + SetupState.version;
+                    color: Theme.muted;
+                    font-size: 12px;
+                }
+
+                Rectangle { height: 28px; }
+
+                if SetupState.mode == 0: VerticalLayout {
+                    spacing: 14px;
+                    for label[i] in ["Hoş geldiniz", "Seçenekler", "Kurulum", "Bitti"]: WizardStep {
+                        number: i + 1;
+                        text: label;
+                        done: i < root.active-step;
+                        current: i == root.active-step;
+                    }
+                }
+                if SetupState.mode == 1: VerticalLayout {
+                    spacing: 14px;
+                    for label[i] in ["Onay", "Kaldırma", "Bitti"]: WizardStep {
+                        number: i + 1;
+                        text: label;
+                        done: i < root.active-step;
+                        current: i == root.active-step;
+                    }
+                }
+            }
+
+            // Sol panel sağ ayırıcı çizgisi.
+            Rectangle {
+                x: parent.width - 1px;
+                y: 0;
+                width: 1px;
+                height: 100%;
+                background: Theme.line;
+            }
+        }
+
+        // Sağ bölme: içerik gövdesi + 56 px alt çubuk.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+
+            // Gövde (yan 32, üst 28, alt 8).
+            Rectangle {
+                vertical-stretch: 1;
+
+                // ===== KURULUM 0 — Hoş geldiniz / Güncelleme =====
+                if SetupState.mode == 0 && SetupState.page == 0: VerticalLayout {
+                    padding-top: 28px;
+                    padding-bottom: 8px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 0px;
+                    alignment: start;
+
+                    StepTitle {
+                        text: SetupState.update ? "ApexPanel'i güncelle" : "ApexPanel'e hoş geldiniz";
+                    }
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: SetupState.update
+                            ? SetupState.update-text
+                            : "Ajazz AJ159 APEX fare ve ekranlı şarj standı için hafif, resmî olmayan bir ayar programı. Orijinal Ajazz programının yerini alır ve arka planda yaklaşık 1,5 MB bellek kullanır.";
+                        color: Theme.fg;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle { height: 12px; }
+                    VerticalLayout {
+                        spacing: 8px;
+                        FeatureLine {
+                            icon: "\u{E962}";
+                            text: "Hassasiyet (DPI), tuşlar ve profiller";
+                        }
+                        FeatureLine {
+                            icon: "\u{E77B}";
+                            text: "Oyun açılınca profilin kendiliğinden değişmesi";
+                        }
+                        FeatureLine {
+                            icon: "\u{E7F4}";
+                            text: "Stand ekranına resim ve GIF gönderme";
+                        }
+                        FeatureLine {
+                            icon: "\u{E7ED}";
+                            text: "Pil uyarısı ve DPI göstergesi";
+                        }
+                    }
+
+                    if SetupState.driver-running: VerticalLayout {
+                        spacing: 4px;
+                        Rectangle { height: 8px; }
+                        NoteBox {
+                            ok: false;
+                            text: "Orijinal Ajazz programı (iot_driver) şu an çalışıyor. Kurulumdan önce kapatmanız önerilir.";
+                            if SetupState.driver-leftover: Button {
+                                text: "Programı kapat";
+                                clicked => { SetupState.kill-driver(); }
+                            }
+                        }
+                        if SetupState.driver-error != "": Text {
+                            text: SetupState.driver-error;
+                            color: Theme.danger;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Rectangle { height: SetupState.driver-running ? 8px : 12px; }
+                    NoteBox {
+                        ok: false;
+                        text: "Orijinal Ajazz programı açıkken ApexPanel fareye yazmaz; ikisini aynı anda kullanmayın.";
+                    }
+                }
+
+                // ===== KURULUM 1 — Kurulum seçenekleri =====
+                if SetupState.mode == 0 && SetupState.page == 1: VerticalLayout {
+                    padding-top: 28px;
+                    padding-bottom: 8px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 0px;
+                    alignment: start;
+
+                    StepTitle { text: "Kurulum seçenekleri"; }
+                    Rectangle { height: 4px; }
+                    Text {
+                        text: "Yönetici izni gerekmez; yalnızca bu Windows kullanıcısı için kurulur.";
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle { height: 12px; }
+                    Text {
+                        text: "Kurulum klasörü";
+                        color: Theme.muted;
+                        font-size: 12px;
+                    }
+                    Rectangle { height: 4px; }
+                    Rectangle {
+                        height: 36px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.line2;
+                        background: Theme.field;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+
+                            Icon {
+                                width: 16px;
+                                text: "\u{E8B7}";
+                                font-size: 14px;
+                                color: Theme.muted;
+                                accessible-role: none;
+                            }
+                            Text {
+                                text: SetupState.install-dir;
+                                font-family: "Consolas";
+                                font-size: 12px;
+                                color: Theme.muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 12px; }
+                    SettingRow {
+                        label: "Windows açılınca başlat";
+                        help: "Pil uyarısı ve profil geçişi için önerilir.";
+                        top-line: true;
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                label: "Windows açılınca başlat";
+                                checked <=> SetupState.opt-autostart;
+                            }
+                        }
+                    }
+                    SettingRow {
+                        label: "Başlat menüsüne kısayol ekle";
+                        top-line: true;
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                label: "Başlat menüsüne kısayol ekle";
+                                checked <=> SetupState.opt-start-menu;
+                            }
+                        }
+                    }
+                    SettingRow {
+                        label: "Masaüstüne kısayol ekle";
+                        top-line: true;
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                label: "Masaüstüne kısayol ekle";
+                                checked <=> SetupState.opt-desktop;
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: "Gereken alan: yaklaşık 11 MB. Çalışan bir ApexPanel varsa kurulum onu kapatır.";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // ===== KURULUM 2 — Kuruluyor… =====
+                if SetupState.mode == 0 && SetupState.page == 2: VerticalLayout {
+                    padding-top: 28px;
+                    padding-bottom: 8px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 0px;
+                    alignment: start;
+
+                    StepTitle { text: "Kuruluyor…"; }
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: "Lütfen bekleyin, birkaç saniye sürer.";
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 24px; }
+                    ProgressBlock { }
+                }
+
+                // ===== KURULUM 3 — Bitti =====
+                if SetupState.mode == 0 && SetupState.page == 3: VerticalLayout {
+                    padding-top: 28px;
+                    padding-bottom: 8px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 0px;
+                    alignment: start;
+
+                    ResultMark { error: false; }
+                    Rectangle { height: 16px; }
+                    StepTitle { text: "Kurulum tamamlandı"; }
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: "ApexPanel saatin yanındaki tepsi simgesinde çalışıyor. Ayarları açmak için simgeye tıklayın.";
+                        color: Theme.fg;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: "Simge görünmüyorsa görev çubuğundaki ^ okunun altına bakın.";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 16px; }
+                    SettingRow {
+                        label: "ApexPanel ayarlarını şimdi aç";
+                        top-line: true;
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                label: "ApexPanel ayarlarını şimdi aç";
+                                checked <=> SetupState.opt-open;
+                            }
+                        }
+                    }
+                }
+
+                // ===== KURULUM 4 — Hata =====
+                if SetupState.mode == 0 && SetupState.page == 4: VerticalLayout {
+                    padding-top: 28px;
+                    padding-bottom: 8px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 0px;
+                    alignment: start;
+
+                    ResultMark { error: true; }
+                    Rectangle { height: 16px; }
+                    StepTitle { text: "Kurulum tamamlanamadı"; }
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: SetupState.error-text;
+                        color: Theme.fg;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: "ApexPanel'i tepsiden kapatıp yeniden deneyin. Hiçbir ayarınız değişmedi.";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // ===== KALDIRMA 0 — Onay =====
+                if SetupState.mode == 1 && SetupState.page == 0: VerticalLayout {
+                    padding-top: 28px;
+                    padding-bottom: 8px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 0px;
+                    alignment: start;
+
+                    StepTitle { text: "ApexPanel kaldırılsın mı?"; }
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: "Program, kısayollar ve Windows açılışında başlatma kaydı silinir. Çalışan ApexPanel varsa kapatılır.";
+                        color: Theme.fg;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    if SetupState.from-settings: VerticalLayout {
+                        Rectangle { height: 8px; }
+                        Text {
+                            text: "Ayar penceresinden başlattığınız için kaldırma sırasında ayar penceresi kapanır.";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    Rectangle { height: 12px; }
+                    NoteBox {
+                        ok: !SetupState.opt-delete-settings;
+                        text: SetupState.opt-delete-settings
+                            ? "Ayarlarınız ve fare yedeği de silinecek. Bu işlem geri alınamaz."
+                            : "Ayarlarınız ve fare yedeği silinmez; yeniden kurarsanız olduğu gibi geri gelir.";
+                    }
+                    Rectangle { height: 8px; }
+                    SettingRow {
+                        label: "Ayarlarımı ve yedeği de sil";
+                        help: "%APPDATA%\\ApexPanel klasörü kaldırılır. Geri alınamaz.";
+                        top-line: true;
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                label: "Ayarlarımı ve yedeği de sil";
+                                checked <=> SetupState.opt-delete-settings;
+                            }
+                        }
+                    }
+                }
+
+                // ===== KALDIRMA 1 — Kaldırılıyor… =====
+                if SetupState.mode == 1 && SetupState.page == 1: VerticalLayout {
+                    padding-top: 28px;
+                    padding-bottom: 8px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 0px;
+                    alignment: start;
+
+                    StepTitle { text: "Kaldırılıyor…"; }
+                    Rectangle { height: 24px; }
+                    ProgressBlock { }
+                }
+
+                // ===== KALDIRMA 2 — Bitti =====
+                if SetupState.mode == 1 && SetupState.page == 2: VerticalLayout {
+                    padding-top: 28px;
+                    padding-bottom: 8px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 0px;
+                    alignment: start;
+
+                    ResultMark { error: false; }
+                    Rectangle { height: 16px; }
+                    StepTitle { text: "ApexPanel kaldırıldı"; }
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: SetupState.opt-delete-settings
+                            ? "Ayarlarınız ve fare yedeği de silindi."
+                            : "Ayar klasörünüz silinmedi: %APPDATA%\\ApexPanel";
+                        color: Theme.fg;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: "Fare, orijinal Ajazz programıyla yine kullanılabilir.";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // ===== KALDIRMA 3 — Hata =====
+                if SetupState.mode == 1 && SetupState.page == 3: VerticalLayout {
+                    padding-top: 28px;
+                    padding-bottom: 8px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 0px;
+                    alignment: start;
+
+                    ResultMark { error: true; }
+                    Rectangle { height: 16px; }
+                    StepTitle { text: "Kaldırma tamamlanamadı"; }
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: SetupState.error-text;
+                        color: Theme.fg;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 8px; }
+                    Text {
+                        text: "ApexPanel'i tepsiden kapatıp yeniden deneyin.";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // 56 px alt çubuk (`side` zemin, üstte 1 px `line`).
+            Rectangle {
+                height: 56px;
+                vertical-stretch: 0;
+                background: Theme.side;
+
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    width: 100%;
+                    background: Theme.line;
+                }
+
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+
+                    // Sol düğme (İptal / Vazgeç / Kapat).
+                    if SetupState.mode == 0 && (SetupState.page == 0 || SetupState.page == 1): Button {
+                        text: "İptal";
+                        flat: true;
+                        clicked => { SetupState.cancel(); }
+                    }
+                    if SetupState.mode == 0 && SetupState.page == 4: Button {
+                        text: "Kapat";
+                        flat: true;
+                        clicked => { SetupState.cancel(); }
+                    }
+                    if SetupState.mode == 1 && SetupState.page == 0: Button {
+                        text: "Vazgeç";
+                        flat: true;
+                        clicked => { SetupState.cancel(); }
+                    }
+                    if SetupState.mode == 1 && SetupState.page == 3: Button {
+                        text: "Kapat";
+                        flat: true;
+                        clicked => { SetupState.cancel(); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    // Sağ düğmeler (Geri + ana düğme).
+                    if SetupState.mode == 0 && SetupState.page == 0: Button {
+                        text: "İleri";
+                        primary: true;
+                        clicked => { SetupState.page = 1; }
+                    }
+                    if SetupState.mode == 0 && SetupState.page == 1: Button {
+                        text: "Geri";
+                        clicked => { SetupState.page = 0; }
+                    }
+                    if SetupState.mode == 0 && SetupState.page == 1: Button {
+                        text: "Kur";
+                        primary: true;
+                        large: true;
+                        clicked => { SetupState.start(); }
+                    }
+                    if SetupState.mode == 0 && SetupState.page == 2: Button {
+                        text: "Kuruluyor…";
+                        primary: true;
+                        enabled: false;
+                    }
+                    if SetupState.mode == 0 && SetupState.page == 3: Button {
+                        text: "Bitir";
+                        primary: true;
+                        clicked => { SetupState.finish(); }
+                    }
+                    if SetupState.mode == 0 && SetupState.page == 4: Button {
+                        text: "Yeniden dene";
+                        primary: true;
+                        clicked => { SetupState.retry(); }
+                    }
+
+                    if SetupState.mode == 1 && SetupState.page == 0: Button {
+                        text: "Kaldır";
+                        primary: true;
+                        danger: true;
+                        clicked => { SetupState.start(); }
+                    }
+                    if SetupState.mode == 1 && SetupState.page == 1: Button {
+                        text: "Kaldırılıyor…";
+                        primary: true;
+                        enabled: false;
+                    }
+                    if SetupState.mode == 1 && SetupState.page == 2: Button {
+                        text: "Kapat";
+                        primary: true;
+                        clicked => { SetupState.finish(); }
+                    }
+                    if SetupState.mode == 1 && SetupState.page == 3: Button {
+                        text: "Yeniden dene";
+                        primary: true;
+                        clicked => { SetupState.retry(); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,26 +1,34 @@
 //! Tek dosyalık kurulum ve kaldırma. Yayın dosyası `ApexPanel-Kurulum.exe` programın kendisidir:
 //! bu adla (ya da `--kur` ile) çalışınca kendini `%LOCALAPPDATA%\Programs\ApexPanel` içine kurar,
-//! `--kaldir` ile kaldırır. Ayar klasörüne (`%APPDATA%\ApexPanel`) kaldırırken dokunulmaz.
+//! `--kaldir` ile kaldırır. Ayar klasörüne (`%APPDATA%\ApexPanel`) kaldırırken dokunulmaz
+//! (kullanıcı isterse ayarlar da silinir).
 
 use crate::{autostart, config, winfront};
+use std::ffi::{c_void, OsString};
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND,
+    INVALID_HANDLE_VALUE, LPARAM,
 };
+use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-    KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegGetValueW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+    RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    CreateMutexW, OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE,
 };
+use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_Desktop};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, MessageBoxW,
     PostMessageW, IDOK, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_OKCANCEL,
@@ -28,25 +36,207 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ApexPanel";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const EXE_NAME: &str = "apexpanel.exe";
+const SETUP_MUTEX: &str = "Local\\ApexPanel-Kurulum";
+const SETUP_TITLE_INSTALL: &str = "ApexPanel Kurulumu";
+const SETUP_TITLE_UNINSTALL: &str = "ApexPanel Kaldırma";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CLOSE_WAIT: Duration = Duration::from_secs(10);
 const TERMINATE_WAIT_MS: u32 = 5_000;
 
+/// Sihirbaz çalışma kipi: `dry` `None` gerçek, `Some(false)` deneme-başarılı, `Some(true)` hata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SetupMode {
+    Install {
+        dry: Option<bool>,
+    },
+    Uninstall {
+        from_settings: bool,
+        dry: Option<bool>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct InstallOptions {
+    pub autostart: bool,
+    pub start_menu: bool,
+    pub desktop: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Existing {
+    Fresh,
+    Update { from: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Detected {
+    pub existing: Existing,
+    pub options: InstallOptions,
+    pub dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Phase {
+    Closing,
+    Copying,
+    Shortcuts,
+    Registering,
+}
+
+impl Phase {
+    pub fn text(self) -> &'static str {
+        match self {
+            Phase::Closing => "Çalışan ApexPanel kapatılıyor…",
+            Phase::Copying => "Dosyalar kopyalanıyor…",
+            Phase::Shortcuts => "Kısayollar oluşturuluyor…",
+            Phase::Registering => "Windows Uygulamalar listesine kaydediliyor…",
+        }
+    }
+
+    pub fn percent(self) -> u8 {
+        match self {
+            Phase::Closing => 10,
+            Phase::Copying => 40,
+            Phase::Shortcuts => 70,
+            Phase::Registering => 90,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct UninstallOptions {
+    pub delete_settings: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum UPhase {
+    Closing,
+    Shortcuts,
+    Files,
+}
+
+impl UPhase {
+    pub fn text(self) -> &'static str {
+        match self {
+            UPhase::Closing => "Çalışan ApexPanel kapatılıyor…",
+            UPhase::Shortcuts => "Kısayollar ve başlatma kaydı siliniyor…",
+            UPhase::Files => "Program dosyaları kaldırılıyor…",
+        }
+    }
+
+    pub fn percent(self) -> u8 {
+        match self {
+            UPhase::Closing => 15,
+            UPhase::Shortcuts => 50,
+            UPhase::Files => 85,
+        }
+    }
+}
+
+fn mode_from_args(args: &[String], exe_is_installer: bool) -> Option<SetupMode> {
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let from_settings = has("--ayardan");
+    if has("--kaldir") {
+        return Some(SetupMode::Uninstall {
+            from_settings,
+            dry: None,
+        });
+    }
+    #[cfg(debug_assertions)]
+    {
+        if has("--kaldir-deneme=hata") {
+            return Some(SetupMode::Uninstall {
+                from_settings,
+                dry: Some(true),
+            });
+        }
+        if has("--kaldir-deneme") {
+            return Some(SetupMode::Uninstall {
+                from_settings,
+                dry: Some(false),
+            });
+        }
+        if has("--kur-deneme=hata") {
+            return Some(SetupMode::Install { dry: Some(true) });
+        }
+        if has("--kur-deneme") {
+            return Some(SetupMode::Install { dry: Some(false) });
+        }
+    }
+    if has("--kur") || exe_is_installer {
+        return Some(SetupMode::Install { dry: None });
+    }
+    None
+}
+
+/// Gerçek sihirbaz kipi tek örnek kilidini kullanır; deneme kipleri gerçek kipi engellemez.
+fn setup_mutex_needed(mode: SetupMode) -> bool {
+    matches!(
+        mode,
+        SetupMode::Install { dry: None } | SetupMode::Uninstall { dry: None, .. }
+    )
+}
+
+/// Açık olan kurulum/kaldırma penceresini öne getirir; bulunamazsa kısa bilgi gösterilir.
+fn bring_setup_to_front() -> bool {
+    [SETUP_TITLE_INSTALL, SETUP_TITLE_UNINSTALL]
+        .iter()
+        .any(|title| winfront::bring_to_front(title, None))
+}
+
 /// Kurulum/kaldırma kipindeyse işi yapar ve `true` döner (program sonra çıkmalı).
 pub fn handle() -> bool {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let has = |f: &str| args.iter().any(|a| a == f);
     let exe = std::env::current_exe().unwrap_or_default();
-    let (title, result) = if has("--kaldir") {
-        ("ApexPanel Kaldırma", uninstall())
-    } else if has("--kur") || is_installer(&exe) {
-        ("ApexPanel Kurulumu", install(&exe))
-    } else {
+    let Some(mode) = mode_from_args(&args, is_installer(&exe)) else {
         return false;
     };
-    if let Err(e) = result {
-        message(title, &e, MB_OK | MB_ICONERROR);
+    // Deneme kipleri kilidi atlar; ikinci gerçek örnek açık pencereyi öne getirir ya da bilgi verir.
+    let setup_mutex = if setup_mutex_needed(mode) {
+        let name = wide(SETUP_MUTEX);
+        // SAFETY: ad sıfır sonlandırmalı ve çağrı boyunca yaşar; tutamaç iş bitene dek açık kalır.
+        let handle = unsafe { CreateMutexW(null_mut(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            None
+        } else if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            // SAFETY: tutamaç bu işlevde açıldı ve başka yerde kullanılmıyor.
+            unsafe { CloseHandle(handle) };
+            if !bring_setup_to_front() {
+                message(
+                    "ApexPanel",
+                    "ApexPanel kurulum ya da kaldırma penceresi zaten açık.",
+                    MB_OK | MB_ICONINFORMATION,
+                );
+            }
+            return true;
+        } else {
+            Some(handle)
+        }
+    } else {
+        None
+    };
+    let title = match mode {
+        SetupMode::Install { .. } => SETUP_TITLE_INSTALL,
+        SetupMode::Uninstall { .. } => SETUP_TITLE_UNINSTALL,
+    };
+    if let Err(win_err) = crate::setup::run(mode, &exe) {
+        // Pencere açılamadı: gerçek kipte MessageBox akışına düşülür; deneme kipinde asla değil.
+        let result = match mode {
+            SetupMode::Install { dry: None } => install(&exe),
+            SetupMode::Uninstall { dry: None, .. } => uninstall(),
+            SetupMode::Install { dry: Some(_) } | SetupMode::Uninstall { dry: Some(_), .. } => {
+                Err(win_err)
+            }
+        };
+        if let Err(e) = result {
+            message(title, &e, MB_OK | MB_ICONERROR);
+        }
+    }
+    if let Some(handle) = setup_mutex {
+        // SAFETY: tutamaç bu işlevde açıldı ve başka yerde kullanılmıyor.
+        unsafe { CloseHandle(handle) };
     }
     true
 }
@@ -64,21 +254,254 @@ fn uninstall_command(exe: &Path) -> String {
     format!("\"{}\" --kaldir", exe.display())
 }
 
-/// İlk `autostart = false` satırını `true` yapar; değişiklik yoksa `None`.
-fn enable_autostart(text: &str) -> Option<String> {
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let value = line
-            .strip_prefix("autostart")
-            .and_then(|r| r.trim_start().strip_prefix('='))
-            .map(str::trim_start);
-        if let Some(v) = value.filter(|v| v.starts_with("false")) {
-            let start = at + line.len() - v.len();
-            return Some(format!("{}true{}", &text[..start], &text[start + 5..]));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutostartLine {
+    NotKey,
+    KeyNonBool,
+    Bool { start: usize, value: bool },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum MultiBlock {
+    Basic,
+    Literal,
+}
+
+#[derive(Debug, Default)]
+struct LexState {
+    depth: i32,
+    block: Option<MultiBlock>,
+}
+
+fn trim_ws(s: &str) -> &str {
+    s.trim_start_matches([' ', '\t'])
+}
+
+/// Satırın başındaki (ilk satırdaysa) BOM'u ve boşlukları atlar; (ofset, kalan) döner.
+fn line_prefix(line: &str, first: bool) -> (usize, &str) {
+    let mut start = 0;
+    if first {
+        if let Some(rest) = line.strip_prefix('\u{FEFF}') {
+            start = line.len() - rest.len();
         }
+    }
+    let rest = &line[start..];
+    let trimmed = trim_ws(rest);
+    (start + rest.len() - trimmed.len(), trimmed)
+}
+
+/// Kök `autostart` anahtarının ardından gelen dilim; `autostartx` ya da `autostart.x` eşleşmez.
+fn autostart_key_rest(s: &str) -> Option<&str> {
+    let rest = s
+        .strip_prefix("autostart")
+        .or_else(|| s.strip_prefix("\"autostart\""))
+        .or_else(|| s.strip_prefix("'autostart'"))?;
+    rest.chars()
+        .next()
+        .is_some_and(|c| c == '=' || c == ' ' || c == '\t')
+        .then_some(rest)
+}
+
+fn bool_token_end(rest: &str) -> bool {
+    rest.chars()
+        .next()
+        .is_none_or(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '#'))
+}
+
+fn scan_autostart_line(line: &str, first: bool) -> AutostartLine {
+    let (base, s) = line_prefix(line, first);
+    if s.is_empty()
+        || s.starts_with('[')
+        || s.starts_with('#')
+        || s.starts_with('\r')
+        || s.starts_with('\n')
+    {
+        return AutostartLine::NotKey;
+    }
+    let Some(rest) = autostart_key_rest(s) else {
+        return AutostartLine::NotKey;
+    };
+    let rest_offset = base + (s.len() - rest.len());
+    let after_key_ws = trim_ws(rest);
+    let ws_len = rest.len() - after_key_ws.len();
+    let Some(value_area) = after_key_ws.strip_prefix('=') else {
+        return AutostartLine::KeyNonBool;
+    };
+    let value = trim_ws(value_area);
+    let value_start = rest_offset + ws_len + 1 + (value_area.len() - value.len());
+    let parsed = if let Some(after) = value.strip_prefix("true") {
+        bool_token_end(after).then_some(true)
+    } else if let Some(after) = value.strip_prefix("false") {
+        bool_token_end(after).then_some(false)
+    } else {
+        None
+    };
+    match parsed {
+        Some(value) => AutostartLine::Bool {
+            start: value_start,
+            value,
+        },
+        None => AutostartLine::KeyNonBool,
+    }
+}
+
+/// Satırın çok satırlı dizge/dizi durumunu günceller; kök anahtar ararken bu satırları atlatır.
+fn scan_lex(line: &str, state: &mut LexState) {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(block) = state.block {
+            if matches!(block, MultiBlock::Basic) && bytes[i] == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            let close: &[u8] = match block {
+                MultiBlock::Basic => b"\"\"\"",
+                MultiBlock::Literal => b"'''",
+            };
+            if bytes[i..].starts_with(close) {
+                state.block = None;
+                i += close.len();
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        match bytes[i] {
+            b'#' => break,
+            b'"' => {
+                if bytes[i..].starts_with(b"\"\"\"") {
+                    state.block = Some(MultiBlock::Basic);
+                    i += 3;
+                } else {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i = (i + 2).min(bytes.len());
+                        } else if bytes[i] == b'"' {
+                            i += 1;
+                            break;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            b'\'' => {
+                if bytes[i..].starts_with(b"'''") {
+                    state.block = Some(MultiBlock::Literal);
+                    i += 3;
+                } else {
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'\'' {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        i += 1;
+                    }
+                }
+            }
+            b'[' | b'{' => {
+                state.depth += 1;
+                i += 1;
+            }
+            b']' | b'}' => {
+                state.depth = (state.depth - 1).max(0);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// İlk kök `autostart` satırının değerini istenen değere çevirir; değişiklik yoksa `None`.
+/// Satır yoksa ve kapatılıyorsa dosyanın başına (BOM'dan sonra) `autostart = false` eklenir.
+fn set_autostart_text(text: Option<&str>, on: bool) -> Option<String> {
+    let Some(text) = text else {
+        return (!on).then(|| "autostart = false\n".to_string());
+    };
+    let want = if on { "true" } else { "false" };
+    let mut at = 0usize;
+    let mut key_seen = false;
+    let mut lex = LexState::default();
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        let at_root = lex.depth == 0 && lex.block.is_none();
+        if at_root {
+            let (_, trimmed) = line_prefix(line, index == 0);
+            // Tablo başladıktan sonraki anahtarlar kök değildir.
+            if trimmed.starts_with('[') {
+                break;
+            }
+            match scan_autostart_line(line, index == 0) {
+                AutostartLine::Bool { start, value } => {
+                    if value == on {
+                        return None;
+                    }
+                    let token_len = if value { 4 } else { 5 };
+                    let start = at + start;
+                    return Some(format!(
+                        "{}{want}{}",
+                        &text[..start],
+                        &text[start + token_len..]
+                    ));
+                }
+                AutostartLine::KeyNonBool => key_seen = true,
+                AutostartLine::NotKey => {}
+            }
+        }
+        scan_lex(line, &mut lex);
         at += line.len();
     }
-    None
+    if key_seen || on {
+        return None;
+    }
+    // Çözümlenemeyen biçimde (ör. noktalı anahtar) kökte zaten `autostart` varsa ikinci eklenmez.
+    let root_has = toml::from_str::<toml::Value>(text)
+        .ok()
+        .is_some_and(|value| value.get("autostart").is_some());
+    if root_has {
+        return None;
+    }
+    let bom = if text.starts_with('\u{FEFF}') {
+        "\u{FEFF}"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{bom}autostart = false\n{}",
+        &text[bom.len()..]
+    ))
+}
+
+/// `config.toml` içindeki `autostart` değerini değiştirir; dosya yoksa `on = false` için oluşturur.
+/// Kaynak ya da sonuç geçerli TOML değilse dosyaya dokunmaz; yazma geçici dosyaya yapılıp rename ile değiştirilir.
+fn apply_autostart_file(path: &Path, on: bool) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Ayar dosyası okunamadı: {e}")),
+    };
+    if let Some(existing) = text.as_deref() {
+        if let Err(e) = toml::from_str::<toml::Value>(existing) {
+            return Err(format!("Ayar dosyası bozuk: {e}"));
+        }
+    }
+    let Some(new) = set_autostart_text(text.as_deref(), on) else {
+        return Ok(());
+    };
+    if let Err(e) = toml::from_str::<toml::Value>(&new) {
+        return Err(format!("Ayar dosyası bozuk: {e}"));
+    }
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Ayar klasörü açılamadı: {e}"))?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, new).map_err(|e| format!("Ayar dosyası yazılamadı: {e}"))?;
+    // Windows'ta rename, var olan hedefin üstüne yazar (MOVEFILE_REPLACE_EXISTING).
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Ayar dosyası yazılamadı: {e}")
+    })
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -113,18 +536,199 @@ fn shortcut_path() -> Result<PathBuf, String> {
     Ok(env_dir("APPDATA")?.join(r"Microsoft\Windows\Start Menu\Programs\ApexPanel.lnk"))
 }
 
+fn desktop_shortcut_path() -> Result<PathBuf, String> {
+    let mut raw: *mut u16 = null_mut();
+    // SAFETY: FOLDERID_Desktop sabit bir kimliktir; başarıda `raw` CoTaskMemAlloc ile ayrılmış
+    // sıfır sonlandırmalı geniş dizedir.
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, 0, null_mut(), &mut raw) };
+    let result = if hr >= 0 && !raw.is_null() {
+        let mut len = 0usize;
+        // SAFETY: `raw` geçerli ve sıfır sonlandırmalı dizedir.
+        while unsafe { *raw.add(len) } != 0 {
+            len += 1;
+        }
+        // SAFETY: `len` elemanlık dilim `raw` tamponunun içindedir.
+        let desktop = OsString::from_wide(unsafe { std::slice::from_raw_parts(raw, len) });
+        Ok(PathBuf::from(desktop).join("ApexPanel.lnk"))
+    } else {
+        Err("Masaüstü klasörü bulunamadı".into())
+    };
+    if !raw.is_null() {
+        // SAFETY: `raw` SHGetKnownFolderPath'in ayırdığı bloktur; her yolda bırakılır.
+        unsafe { CoTaskMemFree(raw as *const c_void) };
+    }
+    result
+}
+
 /// Windows'un kendi araçları tam yolla çağrılır: İndirilenler'deki aynı adlı dosya çalışmasın.
 fn system32(rest: &str) -> Result<PathBuf, String> {
     Ok(env_dir("SystemRoot")?.join("System32").join(rest))
 }
 
-fn install(source: &Path) -> Result<(), String> {
+/// `UNINSTALL_KEY` altındaki `DisplayVersion` değeri (yoksa `None`).
+fn installed_version() -> Option<String> {
+    let sub = wide(UNINSTALL_KEY);
+    let name = wide("DisplayVersion");
+    let mut buf = [0u16; 64];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: alt anahtar ve değer adı sıfır sonlandırmalı; `buf` `size` baytlık yazılabilir
+    // tampondur.
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buf.as_mut_ptr() as *mut c_void,
+            &mut size,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return None;
+    }
+    let n = (size as usize / 2).min(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_string())
+}
+
+/// `config.toml` içindeki kök `autostart` anahtarı (yoksa ya da dosya bozuksa `None`).
+fn config_autostart() -> Option<bool> {
+    let path = config::app_dir().join("config.toml");
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: toml::Value = toml::from_str(&text).ok()?;
+    value.get("autostart")?.as_bool()
+}
+
+/// Gerçek Run kaydı kurulu hedefi gösteriyor mu? Kayıt okunamıyorsa `None`.
+fn run_autostart(target: &Path) -> Option<bool> {
+    let sub = wide(RUN_KEY);
+    let name = wide("ApexPanel");
+    let mut buf = [0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: alt anahtar ve değer adı sıfır sonlandırmalı; `buf` `size` baytlık yazılabilir
+    // tampondur.
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buf.as_mut_ptr() as *mut c_void,
+            &mut size,
+        )
+    };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Some(false);
+    }
+    if rc != ERROR_SUCCESS {
+        return None;
+    }
+    Some(autostart::is_set(target))
+}
+
+/// Seçenek için açılışta başlatma değeri: ilk kurulumda korunmuş config, güncellemede Run kaydı
+/// (okunamazsa config) esas alınır.
+fn autostart_choice(existing: &Existing, run: Option<bool>, config: Option<bool>) -> bool {
+    match existing {
+        Existing::Fresh => config.unwrap_or(true),
+        Existing::Update { .. } => run.or(config).unwrap_or(true),
+    }
+}
+
+fn classify(display_version: Option<String>, exe_exists: bool) -> Existing {
+    let from = display_version
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    if from.is_some() || exe_exists {
+        Existing::Update { from }
+    } else {
+        Existing::Fresh
+    }
+}
+
+pub(crate) fn update_text(from: Option<&str>, to: &str) -> String {
+    match from {
+        None => format!("Kurulu ApexPanel {to} sürümüne güncellenecek. Ayarlarınız korunur."),
+        Some(v) if v == to => format!("Sürüm {to} yeniden kurulacak. Ayarlarınız korunur."),
+        Some(v) => {
+            let (ablative, _) = turkish_case(v);
+            let (_, dative) = turkish_case(to);
+            format!("Sürüm {v}'{ablative} {to}'{dative} güncellenecek. Ayarlarınız korunur.")
+        }
+    }
+}
+
+/// Sürümün son sayı bileşenine göre `(ayrılma, yönelme)` eklerini verir (ör. `5` → `("ten", "e")`).
+fn turkish_case(version: &str) -> (&'static str, &'static str) {
+    let Some(n) = version.rsplit('.').next().and_then(|s| s.parse::<u32>().ok()) else {
+        return ("den", "e");
+    };
+    let ones = n % 10;
+    let tens = (n / 10) % 10;
+    let key = if ones == 0 && tens != 0 {
+        tens * 10
+    } else {
+        ones
+    };
+    match key {
+        0 => ("dan", "a"),
+        1 => ("den", "e"),
+        2 => ("den", "ye"),
+        3 => ("ten", "e"),
+        4 => ("ten", "e"),
+        5 => ("ten", "e"),
+        6 => ("dan", "ya"),
+        7 => ("den", "ye"),
+        8 => ("den", "e"),
+        9 => ("dan", "a"),
+        10 => ("dan", "a"),
+        20 => ("den", "ye"),
+        30 => ("dan", "a"),
+        40 => ("tan", "a"),
+        50 => ("den", "ye"),
+        60 => ("tan", "a"),
+        70 => ("ten", "e"),
+        80 => ("den", "e"),
+        90 => ("dan", "a"),
+        _ => ("den", "e"),
+    }
+}
+
+pub(crate) fn detect() -> Result<Detected, String> {
     let dir = install_dir()?;
     let target = dir.join(EXE_NAME);
+    let existing = classify(installed_version(), target.exists());
+    let run = match &existing {
+        Existing::Update { .. } => run_autostart(&target),
+        Existing::Fresh => None,
+    };
+    let autostart = autostart_choice(&existing, run, config_autostart());
+    let options = match existing {
+        Existing::Fresh => InstallOptions {
+            autostart,
+            start_menu: true,
+            desktop: false,
+        },
+        Existing::Update { .. } => InstallOptions {
+            autostart,
+            start_menu: shortcut_path().is_ok_and(|p| p.exists()),
+            desktop: desktop_shortcut_path().is_ok_and(|p| p.exists()),
+        },
+    };
+    Ok(Detected {
+        existing,
+        options,
+        dir,
+    })
+}
+
+fn install(source: &Path) -> Result<(), String> {
+    let detected = detect()?;
     let question = format!(
         "ApexPanel kurulsun mu?\n\nKurulum klasörü: {}\nProgram Windows açılışında başlar. \
          Çalışan ApexPanel varsa kapatılır.",
-        dir.display()
+        detected.dir.display()
     );
     if message(
         "ApexPanel Kurulumu",
@@ -134,16 +738,121 @@ fn install(source: &Path) -> Result<(), String> {
     {
         return Ok(());
     }
+    let target = install_with(source, &detected.options, &|_| {})?;
+    std::thread::sleep(Duration::from_millis(500));
+    open_settings(&target)
+}
+
+/// Aynı klasördeki yan dosya yolu (`apexpanel.exe.tmp`, `apexpanel.exe.old`).
+fn sidecar_path(target: &Path, suffix: &str) -> PathBuf {
+    let mut name = target.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Önceki yarım denemeden kalan geçici/.old dosyalarını sessizce temizler.
+fn cleanup_sidecars(target: &Path) {
+    let _ = std::fs::remove_file(sidecar_path(target, ".tmp"));
+    let _ = std::fs::remove_file(sidecar_path(target, ".old"));
+}
+
+/// Eski exe'yi `.old` konumundan yerine geri koyar; rename olmazsa kopyalamayı dener.
+fn restore_old(old: &Path, target: &Path) -> Result<(), String> {
+    match std::fs::rename(old, target) {
+        Ok(()) => Ok(()),
+        Err(rename_err) => {
+            std::fs::copy(old, target)
+                .map_err(|copy_err| format!("{rename_err}; {copy_err}"))?;
+            let _ = std::fs::remove_file(old);
+            Ok(())
+        }
+    }
+}
+
+/// Hazır geçici dosyayı hedefle değiştirir: eski exe `.old`'a alınır, yenisi yerine konur.
+/// Yer değiştirme başarısızsa eski exe geri konur, geçici dosya silinir ve hata döner.
+fn commit_replacement(target: &Path, tmp: &Path, old: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_file(old);
+    let had_target = target.exists();
+    if had_target {
+        if let Err(e) = std::fs::rename(target, old) {
+            let _ = std::fs::remove_file(tmp);
+            return Err(format!("Program değiştirilemedi: {e}"));
+        }
+    }
+    if let Err(e) = std::fs::rename(tmp, target) {
+        let restore = if had_target {
+            restore_old(old, target)
+        } else {
+            Ok(())
+        };
+        let _ = std::fs::remove_file(tmp);
+        return match restore {
+            Ok(()) => Err(format!("Program değiştirilemedi: {e}")),
+            Err(re) => Err(format!(
+                "Program değiştirilemedi: {e}; eski sürüm geri yüklenemedi: {re}"
+            )),
+        };
+    }
+    let _ = std::fs::remove_file(old);
+    Ok(())
+}
+
+/// Yeni exe'yi aynı klasörde geçici ada kopyalar, boyutunu doğrular, sonra yer değiştirir.
+/// Başarısızlıkta hedefteki eski exe korunur/geri gelir; geçici ve `.old` artıkları temizlenir.
+fn replace_exe(source: &Path, target: &Path) -> Result<(), String> {
+    let tmp = sidecar_path(target, ".tmp");
+    let old = sidecar_path(target, ".old");
+    cleanup_sidecars(target);
+    let expected = std::fs::metadata(source)
+        .map_err(|e| format!("Program kopyalanamadı: {e}"))?
+        .len();
+    if let Err(e) = std::fs::copy(source, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Program kopyalanamadı: {e}"));
+    }
+    let copied = std::fs::metadata(&tmp).map(|m| m.len()).ok();
+    if copied != Some(expected) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Program kopyalanamadı: dosya boyutu doğrulanamadı".into());
+    }
+    commit_replacement(target, &tmp, &old)
+}
+
+fn spawn_background(target: &Path, dir: &Path) -> Result<(), String> {
+    Command::new(target)
+        .current_dir(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Program başlatılamadı: {e}"))
+}
+
+/// Programı kurar `progress` adımlarıyla; kurulu exe yolunu döner (arka planı başlatır, `--ui` açmaz).
+pub(crate) fn install_with(
+    source: &Path,
+    opts: &InstallOptions,
+    progress: &dyn Fn(Phase),
+) -> Result<PathBuf, String> {
+    progress(Phase::Closing);
+    let was_running = !other_processes().is_empty();
     close_running()?;
 
+    progress(Phase::Copying);
+    let dir = install_dir()?;
+    let target = dir.join(EXE_NAME);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Kurulum klasörü açılamadı: {e}"))?;
-    let first = !target.exists();
     let same = matches!(
         (source.canonicalize(), target.canonicalize()),
         (Ok(a), Ok(b)) if a == b
     );
-    if !same {
-        std::fs::copy(source, &target).map_err(|e| format!("Program kopyalanamadı: {e}"))?;
+    if same {
+        cleanup_sidecars(&target);
+    } else if let Err(e) = replace_exe(source, &target) {
+        // Eski exe yerinde kaldı; program çalışıyorduysa yeniden başlatılıp hata kullanıcıya döner.
+        if was_running && target.exists() {
+            let _ = spawn_background(&target, &dir);
+        }
+        return Err(e);
     }
     // İnternetten gelen dosya işareti kurulu kopyada kalmasın (SmartScreen).
     let _ = std::fs::remove_file(format!("{}:Zone.Identifier", target.display()));
@@ -151,32 +860,47 @@ fn install(source: &Path) -> Result<(), String> {
     for old in ["kaldir.ps1", "kaldir.cmd"] {
         let _ = std::fs::remove_file(dir.join(old));
     }
-    // Yalnızca ilk kurulumda: güncellemede kullanıcının seçimi korunur.
-    if first {
-        let path = config::app_dir().join("config.toml");
-        if let Some(new) = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| enable_autostart(&t))
-        {
-            std::fs::write(&path, new).map_err(|e| format!("Ayar dosyası yazılamadı: {e}"))?;
-        }
-    }
-    create_shortcut(&target, &dir)?;
-    // Eski bir yolu gösteren kayıt silinir; program açılışta kurulu yolu kendisi yazar.
-    let _ = autostart::set(false, &target);
-    register_uninstall(&target, &dir).map_err(|e| format!("Kaldırma kaydı yazılamadı: {e}"))?;
 
-    let start = |args: &[&str]| {
-        Command::new(&target)
-            .args(args)
-            .current_dir(&dir)
-            .spawn()
-            .map_err(|e| format!("Program başlatılamadı: {e}"))
-    };
-    start(&[])?;
-    std::thread::sleep(Duration::from_millis(500));
-    start(&["--ui"])?;
-    Ok(())
+    progress(Phase::Shortcuts);
+    let mut errors = Vec::new();
+    if opts.start_menu {
+        if let Err(e) = shortcut_path().and_then(|path| {
+            create_shortcut(&path, "Başlat menüsü kısayolu", &target, &dir)
+        }) {
+            errors.push(e);
+        }
+    } else if let Ok(link) = shortcut_path() {
+        let _ = std::fs::remove_file(link);
+    }
+    if opts.desktop {
+        if let Err(e) = desktop_shortcut_path().and_then(|path| {
+            create_shortcut(&path, "Masaüstü kısayolu", &target, &dir)
+        }) {
+            errors.push(e);
+        }
+    } else if let Ok(link) = desktop_shortcut_path() {
+        let _ = std::fs::remove_file(link);
+    }
+
+    progress(Phase::Registering);
+    if let Err(e) = register_uninstall(&target, &dir) {
+        errors.push(format!("Kaldırma kaydı yazılamadı: {e}"));
+    }
+    if let Err(e) = apply_autostart_file(&config::app_dir().join("config.toml"), opts.autostart) {
+        errors.push(e);
+    }
+    // Adımlar hatasızsa eski yolu gösteren Run kaydı silinir; hedefi gösteriyorsa korunur.
+    if errors.is_empty() && !autostart::is_set(&target) {
+        let _ = autostart::set(false, &target);
+    }
+    // Kısayol/kayıt adımı hata verse de arka plan başlatılır.
+    if let Err(e) = spawn_background(&target, &dir) {
+        errors.push(e);
+    }
+    if let Some(e) = errors.into_iter().next() {
+        return Err(e);
+    }
+    Ok(target)
 }
 
 fn uninstall() -> Result<(), String> {
@@ -185,30 +909,149 @@ fn uninstall() -> Result<(), String> {
     if message(title, question, MB_OKCANCEL | MB_ICONQUESTION) != IDOK {
         return Ok(());
     }
+    let _ = std::env::set_current_dir(std::env::temp_dir());
+    let records_removed = std::cell::Cell::new(false);
+    let res = uninstall_with(
+        &UninstallOptions {
+            delete_settings: false,
+        },
+        &|p| {
+            if p == UPhase::Files {
+                records_removed.set(true);
+            }
+        },
+    );
+    match res {
+        Ok(()) => {
+            message(
+                title,
+                "ApexPanel kaldırıldı.\n\nAyar klasörü %APPDATA%\\ApexPanel silinmedi.",
+                MB_OK | MB_ICONINFORMATION,
+            );
+            remove_install_dir_later()
+        }
+        Err(e) => {
+            if records_removed.get() {
+                message(title, &e, MB_OK | MB_ICONERROR);
+                let _ = remove_install_dir_later();
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+/// Programı kaldırır `progress` adımlarıyla; `delete_settings` ise ayar klasörünü de siler.
+/// Kurulum klasörünün silinmesi süreç kapanırken `remove_install_dir_later` ile yapılır.
+pub(crate) fn uninstall_with(
+    opts: &UninstallOptions,
+    progress: &dyn Fn(UPhase),
+) -> Result<(), String> {
     let dir = install_dir()?;
+    progress(UPhase::Closing);
     close_running()?;
+
+    progress(UPhase::Shortcuts);
     autostart::set(false, &dir.join(EXE_NAME))
         .map_err(|e| format!("Açılışta başlatma kaydı silinemedi: {e}"))?;
-    let _ = std::fs::remove_file(shortcut_path()?);
+    if let Ok(link) = shortcut_path() {
+        let _ = std::fs::remove_file(link);
+    }
+    if let Ok(link) = desktop_shortcut_path() {
+        let _ = std::fs::remove_file(link);
+    }
     let key = wide(UNINSTALL_KEY);
     // SAFETY: anahtar adı sıfır sonlandırmalı; alt anahtarı yok.
     let rc = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, key.as_ptr()) };
     if rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND {
         return Err(format!("Kaldırma kaydı silinemedi (hata {rc})"));
     }
-    message(
-        title,
-        "ApexPanel kaldırıldı.\n\nAyar klasörü %APPDATA%\\ApexPanel silinmedi.",
-        MB_OK | MB_ICONINFORMATION,
-    );
+
+    progress(UPhase::Files);
+    let mut settings_err = None;
+    if opts.delete_settings {
+        let settings_dir = config::app_dir();
+        if !safe_settings_dir(&settings_dir) {
+            settings_err = Some(format!(
+                "Ayar klasörü silinemedi: beklenmeyen yol ({})",
+                settings_dir.display()
+            ));
+        } else {
+            match std::fs::remove_dir_all(&settings_dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => settings_err = Some(format!("Ayar klasörü silinemedi: {e}")),
+            }
+        }
+    }
+    if let Some(e) = settings_err {
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Kurulum klasörünü süreç çıktıktan sonra silen arka plan komutunu başlatır.
+/// Yalnız gerçek kaldırmada, program kayıtları silindikten sonra ve süreç kapanırken çağrılır.
+pub(crate) fn remove_install_dir_later() -> Result<(), String> {
+    let dir = install_dir()?;
     remove_dir_later(&dir)
 }
 
-/// Çalışan exe kendini silemez: gizli bir `cmd` birkaç saniye bekleyip klasörü kaldırır.
+/// Kurulu exe'yi `--ui` ile açar.
+pub(crate) fn open_settings(target: &Path) -> Result<(), String> {
+    let mut cmd = Command::new(target);
+    cmd.arg("--ui");
+    if let Some(dir) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Program başlatılamadı: {e}"))
+}
+
+/// Ayar klasörü mutlak yoldur ve son bileşeni `ApexPanel` olmalıdır.
+fn safe_settings_dir(dir: &Path) -> bool {
+    dir.is_absolute()
+        && dir.parent().is_some()
+        && dir.file_name().is_some_and(|name| name == "ApexPanel")
+}
+
+/// Silinecek yol boş, kök ya da beklenmeyen bir yolsa hiçbir şey silinmez.
+fn safe_remove_path(dir: &Path, expected: &Path) -> bool {
+    !dir.as_os_str().is_empty()
+        && !expected.as_os_str().is_empty()
+        && dir.is_absolute()
+        && dir.parent().is_some()
+        && dir == expected
+}
+
+/// Çalışma dizini silinecek klasörün içinde ya da kendisi mi (Windows'ta büyük/küçük harf farkı).
+fn is_inside_dir(cwd: &Path, dir: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    let (cwd, dir) = (norm(cwd), norm(dir));
+    !dir.is_empty() && (cwd == dir || cwd.starts_with(&format!("{dir}\\")))
+}
+
+/// Çalışan exe kendini silemez: gizli bir `cmd` klasör gidene kadar en çok ~60 sn dener.
 fn remove_dir_later(dir: &Path) -> Result<(), String> {
+    let expected = install_dir().unwrap_or_default();
+    if !safe_remove_path(dir, &expected) {
+        return Ok(());
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if is_inside_dir(&cwd, dir) {
+            let _ = std::env::set_current_dir(std::env::temp_dir());
+        }
+    }
     Command::new(system32("cmd.exe")?)
         .raw_arg(
-            r#"/d /c ""%SystemRoot%\System32\ping.exe" -n 4 127.0.0.1 >nul & rmdir /s /q "%APEXPANEL_DIR%"""#,
+            r#"/d /c for /L %i in (1,1,60) do @if exist "%APEXPANEL_DIR%" (rmdir /s /q "%APEXPANEL_DIR%" & "%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1 >nul)"#,
         )
         .env("APEXPANEL_DIR", dir)
         // Çalışma klasörü silinecek klasörün dışında olmalı.
@@ -219,10 +1062,10 @@ fn remove_dir_later(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Kurulum klasörü silinemedi: {e}"))
 }
 
-fn create_shortcut(target: &Path, dir: &Path) -> Result<(), String> {
-    let link = shortcut_path()?;
+fn create_shortcut(link: &Path, label: &str, target: &Path, dir: &Path) -> Result<(), String> {
     if let Some(parent) = link.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Kısayol klasörü açılamadı: {e}"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("{label} konumu açılamadı: {e}"))?;
     }
     const SCRIPT: &str = "$ErrorActionPreference='Stop';\
         $k=(New-Object -ComObject WScript.Shell).CreateShortcut($env:APEXPANEL_LNK);\
@@ -230,16 +1073,16 @@ fn create_shortcut(target: &Path, dir: &Path) -> Result<(), String> {
         $k.WorkingDirectory=$env:APEXPANEL_DIR;$k.Description='ApexPanel';$k.Save()";
     let status = Command::new(system32(r"WindowsPowerShell\v1.0\powershell.exe")?)
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-        .env("APEXPANEL_LNK", &link)
+        .env("APEXPANEL_LNK", link)
         .env("APEXPANEL_EXE", target)
         .env("APEXPANEL_DIR", dir)
         .creation_flags(CREATE_NO_WINDOW)
         .status()
-        .map_err(|e| format!("Başlat menüsü kısayolu oluşturulamadı: {e}"))?;
+        .map_err(|e| format!("{label} oluşturulamadı: {e}"))?;
     if status.success() {
         Ok(())
     } else {
-        Err("Başlat menüsü kısayolu oluşturulamadı".into())
+        Err(format!("{label} oluşturulamadı"))
     }
 }
 
@@ -303,23 +1146,95 @@ fn register_uninstall(exe: &Path, dir: &Path) -> std::io::Result<()> {
     result
 }
 
-/// Arka planın gizli penceresine ve ayar pencerelerine `WM_CLOSE`.
-unsafe extern "system" fn close_window(hwnd: HWND, _: LPARAM) -> i32 {
+/// Kapatılacak pencere türü: ayar penceresi (başlık `ApexPanel`) ya da hub (`ApexPanelHub`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowRole {
+    Settings,
+    Hub,
+}
+
+fn window_role(class: &str, title: &str, is_apex_exe: bool) -> Option<WindowRole> {
+    if class == "ApexPanelHub" {
+        Some(WindowRole::Hub)
+    } else if title == "ApexPanel" && is_apex_exe {
+        Some(WindowRole::Settings)
+    } else {
+        None
+    }
+}
+
+fn is_apexpanel_image(path: &str) -> bool {
+    let path = path.to_lowercase();
+    path == EXE_NAME || path.ends_with(&format!("\\{EXE_NAME}"))
+}
+
+fn is_apexpanel_process(pid: u32) -> bool {
+    pid != 0 && is_apexpanel_image(&winfront::image_path(pid))
+}
+
+fn window_class(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
-    // SAFETY: hwnd EnumWindows'tan gelir; tamponlar yerel ve uzunlukları doğru verilir.
-    unsafe {
-        let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-        let mut close = String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "ApexPanelHub";
-        if !close {
-            let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-            if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "ApexPanel" {
-                let mut pid = 0u32;
-                GetWindowThreadProcessId(hwnd, &mut pid);
-                close = winfront::image_path(pid).ends_with(&format!("\\{EXE_NAME}"));
-            }
+    // SAFETY: hwnd EnumWindows'tan gelir; tampon yerel ve uzunluğu doğru verilir.
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    let n = n.max(0).min(buf.len() as i32) as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    // SAFETY: hwnd EnumWindows'tan gelir; tampon yerel ve uzunluğu doğru verilir.
+    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    let n = n.max(0).min(buf.len() as i32) as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+struct SettingsClose {
+    pids: Vec<u32>,
+}
+
+struct PidList(Vec<u32>);
+
+/// Ayar pencerelerine `WM_CLOSE` gönderir ve süreç kimliklerini toplar.
+unsafe extern "system" fn close_settings_window(hwnd: HWND, lp: LPARAM) -> i32 {
+    // SAFETY: lp, `close_running` içindeki yerel `SettingsClose`'ü gösterir ve çağrı boyunca yaşar.
+    let state = unsafe { &mut *(lp as *mut SettingsClose) };
+    let class = window_class(hwnd);
+    let title = window_title(hwnd);
+    let mut pid = 0u32;
+    if title == "ApexPanel" {
+        // SAFETY: hwnd EnumWindows'tan geçerli pencere tutamacıdır.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    }
+    let is_apex = title == "ApexPanel" && is_apexpanel_process(pid);
+    if window_role(&class, &title, is_apex) == Some(WindowRole::Settings) {
+        if pid != 0 && !state.pids.contains(&pid) {
+            state.pids.push(pid);
         }
-        if close {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        // SAFETY: hwnd geçerli; PostMessageW iletiyi kuyruklar, başarısızlık zararsızdır.
+        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+    }
+    1
+}
+
+/// Hub pencerelerine `WM_CLOSE` gönderir.
+unsafe extern "system" fn close_hub_window(hwnd: HWND, _: LPARAM) -> i32 {
+    if window_role(&window_class(hwnd), "", false) == Some(WindowRole::Hub) {
+        // SAFETY: hwnd geçerli; PostMessageW iletiyi kuyruklar, başarısızlık zararsızdır.
+        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+    }
+    1
+}
+
+/// Hub penceresine sahip süreç kimliklerini toplar (ayar süreçlerinden ayırmak için).
+unsafe extern "system" fn collect_hub_window(hwnd: HWND, lp: LPARAM) -> i32 {
+    // SAFETY: lp, `close_running` içindeki yerel `PidList`'i gösterir ve çağrı boyunca yaşar.
+    let list = unsafe { &mut *(lp as *mut PidList) };
+    if window_role(&window_class(hwnd), "", false) == Some(WindowRole::Hub) {
+        let mut pid = 0u32;
+        // SAFETY: hwnd EnumWindows'tan geçerli pencere tutamacıdır.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid != 0 && !list.0.contains(&pid) {
+            list.0.push(pid);
         }
     }
     1
@@ -350,18 +1265,16 @@ fn other_processes() -> Vec<u32> {
     found
 }
 
-/// Önce düzgün kapatma (arka plan cihaza yazıyorsa bitirir); 10 sn sonra hâlâ açıksa zorla.
-fn close_running() -> Result<(), String> {
-    if other_processes().is_empty() {
-        return Ok(());
+fn any_alive(pids: &[u32]) -> bool {
+    if pids.is_empty() {
+        return false;
     }
-    // SAFETY: geri çağırım yalnızca bu çağrı süresince çalışır; parametre kullanılmaz.
-    unsafe { EnumWindows(Some(close_window), 0) };
-    let start = Instant::now();
-    while !other_processes().is_empty() && start.elapsed() < CLOSE_WAIT {
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    for pid in other_processes() {
+    let alive = other_processes();
+    pids.iter().any(|pid| alive.contains(pid))
+}
+
+fn terminate_pids(pids: &[u32]) {
+    for &pid in pids {
         // SAFETY: yalnızca sonlandırma ve bekleme hakkıyla açılan tutamaç hemen kapatılır.
         unsafe {
             let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
@@ -372,6 +1285,61 @@ fn close_running() -> Result<(), String> {
             }
         }
     }
+}
+
+/// Önce ayar pencereleri kapatılıp süreçleri beklenir (bekleyen kayıt hub'a ulaşsın), sonra hub
+/// kapatılır. Düzgün kapatma `CLOSE_WAIT` içinde bitmezse süreçler zorla sonlandırılır.
+fn close_running() -> Result<(), String> {
+    if other_processes().is_empty() {
+        return Ok(());
+    }
+    let mut hub = PidList(Vec::new());
+    // SAFETY: geri çağırım yalnızca bu çağrı süresince çalışır; `hub` çağrı boyunca yaşar.
+    unsafe {
+        EnumWindows(
+            Some(collect_hub_window),
+            &mut hub as *mut PidList as LPARAM,
+        );
+    }
+
+    // 1) Ayar pencereleri önce kapanır; hub açıkken bekleyen 600 ms'lik kayıtlarını gönderebilirler.
+    let mut settings = SettingsClose { pids: Vec::new() };
+    // SAFETY: geri çağırım yalnızca bu çağrı süresince çalışır; `settings` çağrı boyunca yaşar.
+    unsafe {
+        EnumWindows(
+            Some(close_settings_window),
+            &mut settings as *mut SettingsClose as LPARAM,
+        );
+    }
+    let mut settings_pids = settings.pids;
+    for pid in other_processes() {
+        if !hub.0.contains(&pid) && !settings_pids.contains(&pid) {
+            settings_pids.push(pid);
+        }
+    }
+    if !settings_pids.is_empty() {
+        let start = Instant::now();
+        while any_alive(&settings_pids) && start.elapsed() < CLOSE_WAIT {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if any_alive(&settings_pids) {
+            let alive = other_processes();
+            let stuck: Vec<u32> = settings_pids
+                .into_iter()
+                .filter(|pid| alive.contains(pid))
+                .collect();
+            terminate_pids(&stuck);
+        }
+    }
+
+    // 2) Ayar süreçleri bittikten sonra hub kapatılır; eski sürüm (0.2.5) de aynı sınıf/başlığı kullanır.
+    // SAFETY: geri çağırım yalnızca bu çağrı süresince çalışır; parametre kullanılmaz.
+    unsafe { EnumWindows(Some(close_hub_window), 0) };
+    let start = Instant::now();
+    while !other_processes().is_empty() && start.elapsed() < CLOSE_WAIT {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    terminate_pids(&other_processes());
     // Açılamayan ya da sonlanmayan süreç varsa hiçbir dosyaya ve kayda dokunulmaz.
     if other_processes().is_empty() {
         Ok(())
@@ -410,16 +1378,474 @@ mod tests {
     }
 
     #[test]
-    fn autostart_is_enabled_only_where_disabled() {
+    fn classify_existing_install() {
+        assert_eq!(classify(None, false), Existing::Fresh);
         assert_eq!(
-            enable_autostart("a = 1\r\nautostart = false\r\nb = false\r\n").as_deref(),
+            classify(Some("0.2.5".into()), true),
+            Existing::Update {
+                from: Some("0.2.5".into())
+            }
+        );
+        assert_eq!(classify(None, true), Existing::Update { from: None });
+        assert_eq!(
+            classify(Some("0.2.5".into()), false),
+            Existing::Update {
+                from: Some("0.2.5".into())
+            }
+        );
+        assert_eq!(
+            classify(Some("  ".into()), true),
+            Existing::Update { from: None }
+        );
+    }
+
+    #[test]
+    fn update_text_uses_turkish_suffixes() {
+        assert_eq!(
+            update_text(Some("0.2.5"), "0.3.0"),
+            "Sürüm 0.2.5'ten 0.3.0'a güncellenecek. Ayarlarınız korunur."
+        );
+        assert_eq!(
+            update_text(Some("0.2.1"), "0.3.2"),
+            "Sürüm 0.2.1'den 0.3.2'ye güncellenecek. Ayarlarınız korunur."
+        );
+        assert_eq!(
+            update_text(Some("0.2.6"), "0.3.9"),
+            "Sürüm 0.2.6'dan 0.3.9'a güncellenecek. Ayarlarınız korunur."
+        );
+        assert_eq!(
+            update_text(Some("0.3.0"), "0.3.0"),
+            "Sürüm 0.3.0 yeniden kurulacak. Ayarlarınız korunur."
+        );
+        assert_eq!(
+            update_text(None, "0.3.0"),
+            "Kurulu ApexPanel 0.3.0 sürümüne güncellenecek. Ayarlarınız korunur."
+        );
+        assert_eq!(
+            update_text(Some("0.2.10"), "0.3.40"),
+            "Sürüm 0.2.10'dan 0.3.40'a güncellenecek. Ayarlarınız korunur."
+        );
+    }
+
+    #[test]
+    fn autostart_text_variants() {
+        assert_eq!(set_autostart_text(None, true), None);
+        assert_eq!(
+            set_autostart_text(None, false).as_deref(),
+            Some("autostart = false\n")
+        );
+        assert_eq!(
+            set_autostart_text(Some("a = 1\r\nautostart = false\r\nb = false\r\n"), true).as_deref(),
             Some("a = 1\r\nautostart = true\r\nb = false\r\n")
         );
         assert_eq!(
-            enable_autostart("autostart=false").as_deref(),
-            Some("autostart=true")
+            set_autostart_text(Some("autostart=true"), false).as_deref(),
+            Some("autostart=false")
         );
-        assert_eq!(enable_autostart("autostart = true\n"), None);
-        assert_eq!(enable_autostart("x = false\n"), None);
+        assert_eq!(set_autostart_text(Some("autostart = true\n"), true), None);
+        assert_eq!(set_autostart_text(Some("x = false\n"), true), None);
+        assert_eq!(
+            set_autostart_text(Some("x = 1\n[battery]\nnotify = true\n"), false).as_deref(),
+            Some("autostart = false\nx = 1\n[battery]\nnotify = true\n")
+        );
+    }
+
+    #[test]
+    fn phase_texts_and_order() {
+        let p = [
+            Phase::Closing,
+            Phase::Copying,
+            Phase::Shortcuts,
+            Phase::Registering,
+        ];
+        assert!(p.windows(2).all(|w| w[0].percent() < w[1].percent()));
+        assert_eq!(
+            Phase::Registering.text(),
+            "Windows Uygulamalar listesine kaydediliyor…"
+        );
+        assert_eq!(UPhase::Files.text(), "Program dosyaları kaldırılıyor…");
+    }
+
+    struct TmpDir(PathBuf);
+    impl TmpDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "apexpanel-install-test-{}-{}",
+                tag,
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            TmpDir(p)
+        }
+    }
+    impl Drop for TmpDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn apply_autostart_file_creates_only_when_disabling() {
+        let t = TmpDir::new("autostart-missing");
+        let path = t.0.join("config.toml");
+        apply_autostart_file(&path, true).unwrap();
+        assert!(!path.exists());
+        apply_autostart_file(&path, false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "autostart = false\n"
+        );
+        assert!(!t.0.join("config.toml.tmp").exists());
+    }
+
+    #[test]
+    fn apply_autostart_file_keeps_non_utf8_file_untouched() {
+        let t = TmpDir::new("autostart-non-utf8");
+        let path = t.0.join("config.toml");
+        let bytes = b"autostart = true\n\xff\xfe";
+        std::fs::write(&path, bytes).unwrap();
+        let err = apply_autostart_file(&path, false).unwrap_err();
+        assert!(err.starts_with("Ayar dosyası okunamadı:"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!t.0.join("config.toml.tmp").exists());
+    }
+
+    #[test]
+    fn apply_autostart_file_updates_existing_file() {
+        let t = TmpDir::new("autostart-update");
+        let path = t.0.join("config.toml");
+        std::fs::write(&path, "a = 1\nautostart = false\nb = 2\n").unwrap();
+        apply_autostart_file(&path, true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "a = 1\nautostart = true\nb = 2\n"
+        );
+        assert!(!t.0.join("config.toml.tmp").exists());
+        // Değişiklik yoksa dosyaya yazılmaz.
+        std::fs::write(&path, "a = 1\nautostart = true\nb = 2\n").unwrap();
+        apply_autostart_file(&path, true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "a = 1\nautostart = true\nb = 2\n"
+        );
+    }
+
+    #[test]
+    fn settings_dir_guard_requires_absolute_apexpanel_path() {
+        assert!(safe_settings_dir(Path::new(
+            r"C:\Users\u\AppData\Roaming\ApexPanel"
+        )));
+        assert!(!safe_settings_dir(Path::new("ApexPanel")));
+        assert!(!safe_settings_dir(Path::new(r"AppData\Roaming\ApexPanel")));
+        assert!(!safe_settings_dir(Path::new(
+            r"C:\Users\u\AppData\Roaming\Other"
+        )));
+        assert!(!safe_settings_dir(Path::new("")));
+        assert!(!safe_settings_dir(Path::new(r"C:\")));
+    }
+
+    #[test]
+    fn remove_guard_rejects_unexpected_paths() {
+        let expected = Path::new(r"C:\Users\u\AppData\Local\Programs\ApexPanel");
+        assert!(safe_remove_path(expected, expected));
+        assert!(!safe_remove_path(Path::new(""), expected));
+        assert!(!safe_remove_path(Path::new(r"C:\"), expected));
+        assert!(!safe_remove_path(
+            Path::new(r"C:\Users\u\AppData\Local\Programs\Other"),
+            expected
+        ));
+        assert!(!safe_remove_path(Path::new(r"Programs\ApexPanel"), expected));
+        assert!(!safe_remove_path(expected, Path::new("")));
+    }
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn setup_mode_from_args() {
+        assert_eq!(mode_from_args(&args(&[]), false), None);
+        assert_eq!(mode_from_args(&args(&["--ui"]), false), None);
+        assert_eq!(
+            mode_from_args(&args(&[]), true),
+            Some(SetupMode::Install { dry: None })
+        );
+        assert_eq!(
+            mode_from_args(&args(&["--kur"]), false),
+            Some(SetupMode::Install { dry: None })
+        );
+        assert_eq!(
+            mode_from_args(&args(&["--kaldir"]), false),
+            Some(SetupMode::Uninstall {
+                from_settings: false,
+                dry: None,
+            })
+        );
+        assert_eq!(
+            mode_from_args(&args(&["--kaldir", "--ayardan"]), true),
+            Some(SetupMode::Uninstall {
+                from_settings: true,
+                dry: None,
+            })
+        );
+        #[cfg(debug_assertions)]
+        {
+            assert_eq!(
+                mode_from_args(&args(&["--kur-deneme"]), false),
+                Some(SetupMode::Install { dry: Some(false) })
+            );
+            assert_eq!(
+                mode_from_args(&args(&["--kur-deneme=hata"]), false),
+                Some(SetupMode::Install { dry: Some(true) })
+            );
+            assert_eq!(
+                mode_from_args(&args(&["--kur-deneme", "--tema=koyu"]), false),
+                Some(SetupMode::Install { dry: Some(false) })
+            );
+            assert_eq!(
+                mode_from_args(&args(&["--kaldir-deneme"]), false),
+                Some(SetupMode::Uninstall {
+                    from_settings: false,
+                    dry: Some(false),
+                })
+            );
+            assert_eq!(
+                mode_from_args(&args(&["--kaldir-deneme=hata", "--ayardan"]), false),
+                Some(SetupMode::Uninstall {
+                    from_settings: true,
+                    dry: Some(true),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn autostart_text_handles_indentation_bom_and_tables() {
+        assert_eq!(
+            set_autostart_text(
+                Some("\u{FEFF}  autostart = false # yorum\r\nx = 1\r\n"),
+                true
+            )
+            .as_deref(),
+            Some("\u{FEFF}  autostart = true # yorum\r\nx = 1\r\n")
+        );
+        assert_eq!(
+            set_autostart_text(Some("\tautostart=false\n"), true).as_deref(),
+            Some("\tautostart=true\n")
+        );
+        assert_eq!(
+            set_autostart_text(Some("  \"autostart\" = true\n"), false).as_deref(),
+            Some("  \"autostart\" = false\n")
+        );
+        assert_eq!(
+            set_autostart_text(Some("\u{FEFF}  autostart = false\n"), false),
+            None
+        );
+        assert_eq!(
+            set_autostart_text(Some("\u{FEFF}x = 1\n"), false).as_deref(),
+            Some("\u{FEFF}autostart = false\nx = 1\n")
+        );
+        // Tablo içindeki aynı adlı anahtara dokunulmaz.
+        assert_eq!(
+            set_autostart_text(Some("x = 1\n[battery]\nautostart = true\n"), false).as_deref(),
+            Some("autostart = false\nx = 1\n[battery]\nautostart = true\n")
+        );
+        assert_eq!(
+            set_autostart_text(Some("x = 1\n[battery]\nautostart = true\n"), true),
+            None
+        );
+        // Çok satırlı dizideki `[` tablo sanılmaz; sonraki kök satır bulunur.
+        let multiline = "x = [\n  [1],\n]\nautostart = false\n";
+        assert_eq!(
+            set_autostart_text(Some(multiline), true).as_deref(),
+            Some("x = [\n  [1],\n]\nautostart = true\n")
+        );
+    }
+
+    #[test]
+    fn autostart_text_never_adds_second_key() {
+        for src in [
+            "  autostart = true\n",
+            "\u{FEFF}autostart = true\n",
+            "\"autostart\" = true\n",
+            "'autostart' = true\n",
+        ] {
+            let out = set_autostart_text(Some(src), false).unwrap();
+            assert_eq!(out.matches("autostart").count(), 1, "{src:?} -> {out:?}");
+            assert!(toml::from_str::<toml::Value>(&out).is_ok(), "{src:?}");
+            // Satırın geri kalanı (yorumlar, sıra) korunur.
+            let original = format!("{src}# yorum\r\n[battery]\nnotify = true\n");
+            let edited = set_autostart_text(Some(&original), false).unwrap();
+            assert!(edited.ends_with("# yorum\r\n[battery]\nnotify = true\n"));
+        }
+        // Bozuk tipteki ya da noktalı kök anahtar için ikinci anahtar eklenmez.
+        assert_eq!(set_autostart_text(Some("autostart = 1\n"), false), None);
+        assert_eq!(set_autostart_text(Some("autostart.x = 1\n"), false), None);
+    }
+
+    #[test]
+    fn apply_autostart_file_keeps_broken_toml_untouched() {
+        let t = TmpDir::new("autostart-broken");
+        let path = t.0.join("config.toml");
+        let bytes = b"autostart = [[[ bozuk\n\xc3\xa7";
+        std::fs::write(&path, bytes).unwrap();
+        let err = apply_autostart_file(&path, false).unwrap_err();
+        assert!(err.starts_with("Ayar dosyası bozuk:"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!t.0.join("config.toml.tmp").exists());
+    }
+
+    #[test]
+    fn apply_autostart_file_preserves_bom_comments_order_and_table() {
+        let t = TmpDir::new("autostart-bom");
+        let path = t.0.join("config.toml");
+        let original = "\u{FEFF}# başlık\r\n  autostart = false # seçim\r\n[battery]\r\n  autostart = true\r\n";
+        std::fs::write(&path, original).unwrap();
+        apply_autostart_file(&path, true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "\u{FEFF}# başlık\r\n  autostart = true # seçim\r\n[battery]\r\n  autostart = true\r\n"
+        );
+        assert!(!t.0.join("config.toml.tmp").exists());
+        // Noktalı anahtar zaten `autostart` kökü tanımlar; dosya değiştirilmez.
+        let dotted = "autostart.x = 1\n# yorum\n";
+        std::fs::write(&path, dotted).unwrap();
+        apply_autostart_file(&path, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), dotted);
+    }
+
+    #[test]
+    fn replace_exe_swaps_and_cleans_sidecars() {
+        let t = TmpDir::new("replace-ok");
+        let source = t.0.join("new.exe");
+        let target = t.0.join("apexpanel.exe");
+        std::fs::write(&source, b"yeni-surum").unwrap();
+        std::fs::write(&target, b"eski-surum").unwrap();
+        std::fs::write(sidecar_path(&target, ".tmp"), b"yarim").unwrap();
+        std::fs::write(sidecar_path(&target, ".old"), b"cok-eski").unwrap();
+        replace_exe(&source, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"yeni-surum");
+        assert_eq!(std::fs::read(&source).unwrap(), b"yeni-surum");
+        assert!(!sidecar_path(&target, ".tmp").exists());
+        assert!(!sidecar_path(&target, ".old").exists());
+    }
+
+    #[test]
+    fn replace_exe_copy_failure_keeps_old_exe() {
+        let t = TmpDir::new("replace-copy-fail");
+        let source = t.0.join("yok.exe");
+        let target = t.0.join("apexpanel.exe");
+        std::fs::write(&target, b"eski-surum").unwrap();
+        std::fs::write(sidecar_path(&target, ".tmp"), b"yarim").unwrap();
+        std::fs::write(sidecar_path(&target, ".old"), b"cok-eski").unwrap();
+        let err = replace_exe(&source, &target).unwrap_err();
+        assert!(err.starts_with("Program kopyalanamadı:"), "{err}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"eski-surum");
+        assert!(!sidecar_path(&target, ".tmp").exists());
+        assert!(!sidecar_path(&target, ".old").exists());
+    }
+
+    #[test]
+    fn commit_replacement_restores_old_when_second_rename_fails() {
+        let t = TmpDir::new("replace-swap-fail");
+        let target = t.0.join("apexpanel.exe");
+        std::fs::write(&target, b"eski-surum").unwrap();
+        let tmp = sidecar_path(&target, ".tmp");
+        let old = sidecar_path(&target, ".old");
+        let err = commit_replacement(&target, &tmp, &old).unwrap_err();
+        assert!(err.starts_with("Program değiştirilemedi:"), "{err}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"eski-surum");
+        assert!(!tmp.exists());
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn commit_replacement_handles_fresh_install_and_stale_old() {
+        let t = TmpDir::new("replace-fresh");
+        let target = t.0.join("apexpanel.exe");
+        let tmp = sidecar_path(&target, ".tmp");
+        let old = sidecar_path(&target, ".old");
+        std::fs::write(&tmp, b"yeni-surum").unwrap();
+        commit_replacement(&target, &tmp, &old).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"yeni-surum");
+
+        // Eski bir denemeden kalan .old yeni kurulumu engellemez.
+        std::fs::write(&old, b"artik").unwrap();
+        std::fs::write(&tmp, b"daha-yeni").unwrap();
+        commit_replacement(&target, &tmp, &old).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"daha-yeni");
+        assert!(!old.exists());
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn autostart_choice_prefers_run_on_update_and_config_on_fresh() {
+        let fresh = Existing::Fresh;
+        let update = Existing::Update {
+            from: Some("0.2.5".into()),
+        };
+        assert!(autostart_choice(&fresh, Some(false), None));
+        assert!(!autostart_choice(&fresh, Some(true), Some(false)));
+        assert!(autostart_choice(&fresh, None, Some(true)));
+        // Güncellemede gerçek Run kaydı config'ten önceliklidir.
+        assert!(autostart_choice(&update, Some(true), Some(false)));
+        assert!(!autostart_choice(&update, Some(false), Some(true)));
+        // Run kaydı okunamazsa config'e düşülür.
+        assert!(!autostart_choice(&update, None, Some(false)));
+        assert!(autostart_choice(&update, None, Some(true)));
+        assert!(autostart_choice(&update, None, None));
+    }
+
+    #[test]
+    fn setup_mutex_is_only_needed_for_real_modes() {
+        assert!(setup_mutex_needed(SetupMode::Install { dry: None }));
+        assert!(setup_mutex_needed(SetupMode::Uninstall {
+            from_settings: false,
+            dry: None,
+        }));
+        assert!(setup_mutex_needed(SetupMode::Uninstall {
+            from_settings: true,
+            dry: None,
+        }));
+        assert!(!setup_mutex_needed(SetupMode::Install {
+            dry: Some(false)
+        }));
+        assert!(!setup_mutex_needed(SetupMode::Install { dry: Some(true) }));
+        assert!(!setup_mutex_needed(SetupMode::Uninstall {
+            from_settings: false,
+            dry: Some(false),
+        }));
+        assert!(!setup_mutex_needed(SetupMode::Uninstall {
+            from_settings: true,
+            dry: Some(true),
+        }));
+    }
+
+    #[test]
+    fn window_role_handles_old_and_new_windows() {
+        // 0.2.5 ve 0.3 aynı pencere sınıfı/başlığını kullanır.
+        assert_eq!(
+            window_role("ApexPanelHub", "ApexPanelHub", false),
+            Some(WindowRole::Hub)
+        );
+        assert_eq!(
+            window_role("SlintWindow", "ApexPanel", true),
+            Some(WindowRole::Settings)
+        );
+        assert_eq!(window_role("SlintWindow", "ApexPanel", false), None);
+        assert_eq!(window_role("Other", "ApexPanel", false), None);
+        assert_eq!(
+            window_role("Other", "ApexPanel", true),
+            Some(WindowRole::Settings)
+        );
+        assert_eq!(window_role("ApexPanelHub", "ApexPanel", true), Some(WindowRole::Hub));
+        assert!(is_apexpanel_image(
+            r"c:\users\u\appdata\local\programs\apexpanel\apexpanel.exe"
+        ));
+        assert!(is_apexpanel_image(
+            r"C:\Users\U\AppData\Local\Programs\ApexPanel\apexpanel.exe"
+        ));
+        assert!(!is_apexpanel_image(r"C:\Windows\System32\notepad.exe"));
     }
 }
