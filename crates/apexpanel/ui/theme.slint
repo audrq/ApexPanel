@@ -38,20 +38,51 @@ export global Theme {
     // Denetim köşesi (kart 8, hap/rozet 11, profil çipi 18 bileşenlerde sabit).
     out property <length> radius: 6px;
 
-    // Yazı ve denetim ölçekleri: dar (< 1000 px) ve geniş (>= 1000 px) kademeler tek yerden.
-    // Varsayılan değerler değişmez; yalnız geniş kademeyi isteyen bileşenler `-wide` değerlerini kullanır.
+    // Yazı ve denetim ölçekleri: 3 kademe tek yerden yönetilir.
+    // tier 0: dar (< 1000 px, mevcut varsayılan), tier 1: geniş (1000–1399 px), tier 2: çok geniş (>= 1400 px).
     out property <length> text-size: 13px;
-    out property <length> text-size-wide: 14px;
+    out property <length> text-size-wide: 15px;
+    out property <length> text-size-wider: 16px;
     out property <length> hint-size: 12px;
     out property <length> hint-size-wide: 13px;
+    out property <length> hint-size-wider: 14px;
     out property <length> card-title-size: 15px;
-    out property <length> card-title-size-wide: 16px;
+    out property <length> card-title-size-wide: 17px;
+    out property <length> card-title-size-wider: 19px;
     out property <length> page-title-size: 22px;
-    out property <length> page-title-size-wide: 24px;
+    out property <length> page-title-size-wide: 25px;
+    out property <length> page-title-size-wider: 28px;
     out property <length> control-height: 32px;
-    out property <length> control-height-wide: 36px;
+    out property <length> control-height-wide: 38px;
+    out property <length> control-height-wider: 42px;
     out property <length> segmented-height: 30px;
-    out property <length> segmented-height-wide: 34px;
+    out property <length> segmented-height-wide: 36px;
+    out property <length> segmented-height-wider: 40px;
+    out property <length> icon-size: 12px;
+    out property <length> icon-size-wide: 14px;
+    out property <length> icon-size-wider: 15px;
+
+    public pure function text-for(tier: int) -> length {
+        tier >= 2 ? text-size-wider : tier == 1 ? text-size-wide : text-size
+    }
+    public pure function hint-for(tier: int) -> length {
+        tier >= 2 ? hint-size-wider : tier == 1 ? hint-size-wide : hint-size
+    }
+    public pure function card-title-for(tier: int) -> length {
+        tier >= 2 ? card-title-size-wider : tier == 1 ? card-title-size-wide : card-title-size
+    }
+    public pure function page-title-for(tier: int) -> length {
+        tier >= 2 ? page-title-size-wider : tier == 1 ? page-title-size-wide : page-title-size
+    }
+    public pure function control-h-for(tier: int) -> length {
+        tier >= 2 ? control-height-wider : tier == 1 ? control-height-wide : control-height
+    }
+    public pure function segmented-h-for(tier: int) -> length {
+        tier >= 2 ? segmented-height-wider : tier == 1 ? segmented-height-wide : segmented-height
+    }
+    public pure function icon-for(tier: int) -> length {
+        tier >= 2 ? icon-size-wider : tier == 1 ? icon-size-wide : icon-size
+    }
 
     // Yazı tipleri; Rust, sistemde olmayanı düşürür (`font_families`).
     in property <string> font-text: "Segoe UI Variable Text";

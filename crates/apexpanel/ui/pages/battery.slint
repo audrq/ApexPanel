@@ -25,70 +25,94 @@ export global BatteryState {
 }
 
 export component BatteryPage inherits Rectangle {
+    // Geniş kademede kartlar kalan yüksekliği satır başına `row-cap` üst sınırıyla paylaşır.
+    property <length> load-h: !BatteryState.ready ? 22px + body.gap : 0px;
+    property <length> avail-h: max(
+        0px,
+        body.viewport-height - 32px - header.preferred-height - body.gap - self.load-h
+    );
+    property <length> pil-cap-h: body.card-title-h
+        + (BatteryState.notify ? body.row-cap * 2 + (body.wider ? 30px : 20px) : body.row-cap);
+    property <length> osd-cap-h: body.card-title-h
+        + (BatteryState.osd-enabled ? body.row-cap * 3 : body.row-cap);
+    property <length> pil-target-h: body.wide
+        ? Math.floor(min(self.avail-h, self.pil-cap-h) / 1px) * 1px : 0px;
+    property <length> osd-target-h: body.wide
+        ? Math.floor(min(self.avail-h, self.osd-cap-h) / 1px) * 1px : 0px;
+
     body := PageBody {
-        PageHeader {
+        header := PageHeader {
             title: "Bildirimler";
             subtitle: "Pil uyarıları ve DPI değişince ekranda çıkan gösterge.";
-            wide: body.wide;
+            tier: body.tier;
         }
 
         if !BatteryState.ready: LoadingNote { }
 
-        // Geniş kademede iki sütun; kartlar doğal yüksekliğinde kalır (zorla şişirilmez).
-        // Tek örnekler x/y/width ile taşındığı için odak ve sayı kutusu değeri korunur.
+        // Geniş kademede iki sütun; satırlar `row-cap` sınırına kadar eşit dağılır, artan yer
+        // kartın altında kalır. Tek örnekler x/y/width ile taşınır; odak ve sayı kutusu korunur.
         Rectangle {
             property <length> left-w: Math.floor((self.width - body.gap) / 2 / 1px) * 1px;
             property <length> right-w: self.width - body.gap - self.left-w;
+            property <length> pil-h: max(pil-card.preferred-height, root.pil-target-h);
+            property <length> osd-h: max(osd-card.preferred-height, root.osd-target-h);
 
             height: body.wide
-                ? max(pil-card.preferred-height, osd-card.preferred-height)
-                : pil-card.preferred-height + body.gap + osd-card.preferred-height;
+                ? max(self.pil-h, self.osd-h)
+                : self.pil-h + body.gap + self.osd-h;
 
             // Pil uyarısı: anahtar satırı ve açıkken tek blokta seviyeler.
             pil-card := Card {
                 x: 0px;
                 y: 0px;
                 width: body.wide ? parent.left-w : parent.width;
-                height: self.preferred-height;
-                wide: body.wide;
+                height: parent.pil-h;
+                tier: body.tier;
+                fill: body.wide;
                 title: "Pil uyarısı";
 
                 SettingRow {
+                    vertical-stretch: body.wide ? 1 : 0;
                     label: "Pil azalınca bildir";
                     help: "Şarj aşağıdaki seviyelere düşünce Windows bildirimi gelir.";
-                    wide: body.wide;
+                    tier: body.tier;
                     VerticalLayout {
                         alignment: center;
                         Toggle {
                             label: "Pil azalınca bildir";
                             checked <=> BatteryState.notify;
                             enabled: BatteryState.ready;
+                            tier: body.tier;
                             toggled => { BatteryState.notify-toggled(self.checked); }
                         }
                     }
                 }
 
                 if BatteryState.notify: VerticalLayout {
+                    vertical-stretch: body.wide ? 1.25 : 0;
                     Rectangle {
                         height: 1px;
+                        vertical-stretch: 0;
                         background: Theme.line;
                     }
                     VerticalLayout {
-                        padding-top: body.wide ? 12px : 10px;
-                        padding-bottom: body.wide ? 14px : 10px;
-                        spacing: 10px;
+                        vertical-stretch: 1;
+                        alignment: body.wide ? LayoutAlignment.center : LayoutAlignment.start;
+                        padding-top: body.wider ? 16px : body.wide ? 12px : 10px;
+                        padding-bottom: body.wider ? 18px : body.wide ? 14px : 10px;
+                        spacing: body.wider ? 14px : 10px;
                         VerticalLayout {
-                            spacing: 0px;
+                            spacing: body.wide ? 2px : 0px;
                             Text {
                                 text: "Uyarı seviyeleri";
                                 color: Theme.fg;
-                                font-size: body.wide ? Theme.text-size-wide : Theme.text-size;
+                                font-size: Theme.text-for(body.tier);
                                 wrap: word-wrap;
                             }
                             Text {
                                 text: "Şarj bu seviyelere düşünce uyarılır. En fazla 4 seviye.";
                                 color: Theme.muted;
-                                font-size: body.wide ? Theme.hint-size-wide : Theme.hint-size;
+                                font-size: Theme.hint-for(body.tier);
                                 wrap: word-wrap;
                             }
                         }
@@ -110,20 +134,21 @@ export component BatteryPage inherits Rectangle {
                                     style: ChipStyle.removable;
                                     removable: true;
                                     enabled: BatteryState.ready;
+                                    tier: body.tier;
                                     removed => { BatteryState.threshold-removed(t); }
                                 }
                             }
 
                             VerticalLayout {
-                                min-height: 36px;
+                                min-height: body.wider ? 44px : body.wide ? 40px : 36px;
                                 alignment: center;
                                 HorizontalLayout {
                                     spacing: 8px;
                                     cross-axis-alignment: center;
                                     threshold-spin := SpinBox {
-                                        width: body.wide ? 76px : 64px;
+                                        width: body.wider ? 88px : body.wide ? 78px : 64px;
                                         horizontal-stretch: 0;
-                                        wide: body.wide;
+                                        tier: body.tier;
                                         label: "Yeni eşik (%)";
                                         minimum: 1;
                                         maximum: 100;
@@ -135,12 +160,12 @@ export component BatteryPage inherits Rectangle {
                                     Text {
                                         text: "%";
                                         color: Theme.muted;
-                                        font-size: body.wide ? Theme.hint-size-wide : Theme.hint-size;
+                                        font-size: Theme.hint-for(body.tier);
                                         vertical-alignment: center;
                                     }
                                     Button {
                                         text: "Ekle";
-                                        wide: body.wide;
+                                        tier: body.tier;
                                         enabled: BatteryState.ready && BatteryState.can-add-threshold;
                                         clicked => {
                                             threshold-spin.commit();
@@ -157,38 +182,43 @@ export component BatteryPage inherits Rectangle {
             // DPI göstergesi: açıkken süre ve konum satırları.
             osd-card := Card {
                 x: body.wide ? parent.left-w + body.gap : 0px;
-                y: body.wide ? 0px : pil-card.preferred-height + body.gap;
+                y: body.wide ? 0px : parent.pil-h + body.gap;
                 width: body.wide ? parent.right-w : parent.width;
-                height: self.preferred-height;
-                wide: body.wide;
+                height: parent.osd-h;
+                tier: body.tier;
+                fill: body.wide;
                 title: "DPI göstergesi";
 
                 SettingRow {
+                    vertical-stretch: body.wide ? 1 : 0;
                     label: "DPI değişince ekranda göster";
                     help: "Hassasiyet düzeyi değişince ekranda kısa süre DPI değeri görünür.";
-                    wide: body.wide;
+                    tier: body.tier;
                     VerticalLayout {
                         alignment: center;
                         Toggle {
                             label: "DPI değişince ekranda göster";
                             checked <=> BatteryState.osd-enabled;
                             enabled: BatteryState.ready;
+                            tier: body.tier;
                             toggled => { BatteryState.osd-toggled(self.checked); }
                         }
                     }
                 }
 
                 if BatteryState.osd-enabled: VerticalLayout {
+                    vertical-stretch: body.wide ? 2 : 0;
                     spacing: 0px;
                     SettingRow {
+                        vertical-stretch: body.wide ? 1 : 0;
                         label: "Ne kadar kalsın?";
-                        wide: body.wide;
+                        tier: body.tier;
                         VerticalLayout {
                             alignment: center;
                             SpinBox {
-                                width: body.wide ? 92px : 84px;
+                                width: body.wider ? 108px : body.wide ? 96px : 84px;
                                 horizontal-stretch: 0;
-                                wide: body.wide;
+                                tier: body.tier;
                                 label: "Gösterge süresi (ms)";
                                 minimum: 500;
                                 maximum: 5000;
@@ -202,13 +232,14 @@ export component BatteryPage inherits Rectangle {
                         Text {
                             text: "ms";
                             color: Theme.muted;
-                            font-size: body.wide ? Theme.hint-size-wide : Theme.hint-size;
+                            font-size: Theme.hint-for(body.tier);
                             vertical-alignment: center;
                         }
                     }
                     SettingRow {
+                        vertical-stretch: body.wide ? 1 : 0;
                         label: "Nerede görünsün?";
-                        wide: body.wide;
+                        tier: body.tier;
                         VerticalLayout {
                             alignment: center;
                             Segmented {
@@ -216,7 +247,7 @@ export component BatteryPage inherits Rectangle {
                                 model: ["Alt orta", "Üst orta", "Orta"];
                                 current-index <=> BatteryState.osd-position;
                                 enabled: BatteryState.ready;
-                                wide: body.wide;
+                                tier: body.tier;
                                 selected(i) => { BatteryState.osd-position-selected(i); }
                             }
                         }
