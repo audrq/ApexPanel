@@ -49,6 +49,7 @@ export global ScreenState {
     in-out property <bool> clock-sync: true;
     in property <bool> gif-chosen;
     in property <string> gif-info;
+    in property <bool> gif-computing: false;
     in property <[ScreenThumb]> thumbs;
     // Resim yerine seçilen GIF gösteriliyor.
     in-out property <bool> show-gif;
@@ -234,7 +235,8 @@ component SlotPicker inherits HorizontalLayout {
 
         box := Rectangle {
             property <bool> present: ScreenState.thumbs[i].present;
-            property <bool> selectable: !ScreenState.show-gif;
+            property <bool> selectable: !ScreenState.show-gif && ScreenState.ready
+                && !ScreenState.busy;
             property <bool> active: !ScreenState.show-gif && ScreenState.has-picture
                 && ScreenState.slot == i;
             property <bool> hov: touch.has-hover;
@@ -242,6 +244,7 @@ component SlotPicker inherits HorizontalLayout {
             width: root.box-size;
             height: root.box-size;
             background: #000000;
+            forward-focus: fs;
             accessible-role: button;
             accessible-enabled: self.selectable;
             accessible-label: "Yuva " + (i + 1) + (self.present ? ", dolu" : ", boş");
@@ -339,6 +342,7 @@ component SlotPicker inherits HorizontalLayout {
             width: root.box-size;
             height: root.box-size;
             background: #000000;
+            forward-focus: gif-fs;
             accessible-role: image;
             accessible-label: "GIF" + (self.present ? ", dolu" : ", boş");
 
@@ -385,6 +389,7 @@ component SlotPicker inherits HorizontalLayout {
             gif-fs := FocusScope {
                 x: 0;
                 width: 0px;
+                enabled: parent.present;
                 key-pressed(event) => { reject }
             }
         }
@@ -672,7 +677,7 @@ export component ScreenPage inherits Rectangle {
                         preview-fs := FocusScope {
                             width: 100%;
                             height: 100%;
-                            enabled: ScreenState.ready && root.has-media;
+                            enabled: ScreenState.ready && root.has-media && !ScreenState.busy;
                             key-pressed(event) => {
                                 let arrow = event.text == Key.LeftArrow || event.text == Key.RightArrow
                                     || event.text == Key.UpArrow || event.text == Key.DownArrow;
@@ -718,11 +723,15 @@ export component ScreenPage inherits Rectangle {
                                     : ScreenState.ready && root.has-media && !ScreenState.busy
                                         ? MouseCursor.move : MouseCursor.default;
                                 pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.cancel) {
+                                        ScreenState.canvas-released();
+                                        return;
+                                    }
                                     if (e.button == PointerEventButton.left) {
                                         if (e.kind == PointerEventKind.down) {
                                             preview-fs.focus();
                                             ScreenState.canvas-pressed(self.mouse-x / 1px / root.scale, self.mouse-y / 1px / root.scale);
-                                        } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                                        } else if (e.kind == PointerEventKind.up) {
                                             ScreenState.canvas-released();
                                         }
                                     }
@@ -761,13 +770,21 @@ export component ScreenPage inherits Rectangle {
                 }
 
                 if root.has-media: HorizontalLayout {
-                    spacing: 6px;
+                    spacing: 4px;
                     alignment: start;
+                    Text {
+                        text: "Yakınlaştır";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: center;
                         Slider {
                             label: "Yakınlaştırma";
+                            min-width: 0px;
                             minimum: 100;
                             maximum: 400;
                             step: 5;
@@ -776,6 +793,14 @@ export component ScreenPage inherits Rectangle {
                             changed(v) => { ScreenState.picture-zoom-set(v); }
                             released(v) => { ScreenState.picture-zoom-released(v); }
                         }
+                    }
+                    Text {
+                        text: "\{Math.round(ScreenState.picture-zoom)}%";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        horizontal-stretch: 0;
                     }
                     VerticalLayout {
                         horizontal-stretch: 0;
@@ -790,6 +815,7 @@ export component ScreenPage inherits Rectangle {
                 }
 
                 if root.show-hint: Hint {
+                    width: root.preview + root.bezel * 2;
                     horizontal-alignment: center;
                     text: !ScreenState.show-gif && ScreenState.picture-warning != "" ? ScreenState.picture-warning
                         : !root.has-media ? "Standda böyle görünecek."
@@ -829,7 +855,7 @@ export component ScreenPage inherits Rectangle {
                             }
 
                             if root.has-media: Rectangle {
-                                height: 48px;
+                                min-height: 48px;
                                 border-radius: 8px;
                                 border-width: 1px;
                                 border-color: Theme.line;
@@ -838,6 +864,8 @@ export component ScreenPage inherits Rectangle {
                                 HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
                                     spacing: 12px;
 
                                     Icon {
@@ -852,8 +880,8 @@ export component ScreenPage inherits Rectangle {
                                         alignment: center;
                                         spacing: 0px;
                                         Text {
-                                            text: ScreenState.show-gif ? "GIF"
-                                                : ScreenState.picture-name != "" ? ScreenState.picture-name : "Kayıtlı resim";
+                                            text: ScreenState.picture-name != "" ? ScreenState.picture-name
+                                                : ScreenState.show-gif ? "GIF" : "Kayıtlı resim";
                                             color: Theme.fg;
                                             font-size: 13px;
                                             overflow: elide;
@@ -862,7 +890,7 @@ export component ScreenPage inherits Rectangle {
                                             text: ScreenState.file-info;
                                             color: Theme.muted;
                                             font-size: 12px;
-                                            wrap: word-wrap;
+                                            overflow: elide;
                                         }
                                     }
                                     VerticalLayout {
@@ -885,7 +913,8 @@ export component ScreenPage inherits Rectangle {
                                     Segmented {
                                         label: "Akıcılık";
                                         model: ["Hızlı", "Dengeli", "Tüm kareler"];
-                                        enabled: ScreenState.ready && !ScreenState.busy;
+                                        enabled: ScreenState.ready && !ScreenState.busy
+                                            && !ScreenState.gif-computing;
                                         current-index <=> ScreenState.gif-quality;
                                         selected(i) => { ScreenState.gif-quality-selected(i); }
                                     }

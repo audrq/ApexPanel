@@ -11,10 +11,13 @@ pub mod render;
 
 pub use design::{Background, Design, Fit, Values, Widget, WidgetKind};
 pub use load::{
-    decimate_frames, decimated_stats, duration_ms_for, duration_ms_for_rgb,
-    estimate_duration_ms, load_gif, load_gif_first, load_image, GifQuality,
+    analyze_gif, count_gif_frames, decimate_frames, decimated_stats, duration_ms_for,
+    duration_ms_for_rgb, duration_ms_from_source, estimate_duration_ms, load_gif,
+    load_gif_first, load_image, GifAnalysis, GifQuality,
 };
-pub use place::{clamp_offset, clamp_offset_pair, clamp_zoom, ZOOM_MAX, ZOOM_MIN};
+pub use place::{
+    clamp_offset, clamp_offset_pair, clamp_zoom, project_source_rect, ZOOM_MAX, ZOOM_MIN,
+};
 pub use render::{cached_dimensions, render_placed, Rendered, Renderer};
 
 /// Ekran genişliği (piksel).

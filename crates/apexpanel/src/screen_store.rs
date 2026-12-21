@@ -439,6 +439,16 @@ impl ScreenCtl {
             return Err("GIF dosyası en fazla 20 MB olabilir".into());
         }
         let data = std::fs::read(path).map_err(|e| format!("GIF okunamadı: {e}"))?;
+        // Geçerli bir GIF 2'den az veya 194'ten çok kare içeriyorsa işi kabul etme
+        // (tek karelik GIF sabit resim akışına yönlendirilir).
+        if let Ok(frames) = apex_screen::count_gif_frames(&data) {
+            if frames < 2 {
+                return Err("GIF en az 2 kare olmalı".into());
+            }
+            if frames > 194 {
+                return Err(format!("GIF en fazla 194 kare içerebilir: '{path}'"));
+            }
+        }
         // Hub istemciden gelen değerleri kırpar (zoom 100..=800, makul kaydırma).
         let zoom = clamp_zoom(zoom);
         let (offset_x, offset_y) = clamp_offset_pair(offset_x, offset_y);
@@ -698,6 +708,38 @@ mod tests {
         assert!(send(&mut c, &cfg, true, 0).is_err());
         assert!(send(&mut c, &cfg, true, 5).is_err());
         assert_eq!(send(&mut c, &cfg, true, 10), Ok(true));
+    }
+
+    #[test]
+    fn single_frame_gif_is_rejected_before_counter() {
+        let t = Tmp::new("gif-single");
+        let path = t.0.join("tek.gif");
+        let mut gif = Vec::new();
+        gif.extend_from_slice(b"GIF89a");
+        gif.extend_from_slice(&1u16.to_le_bytes());
+        gif.extend_from_slice(&1u16.to_le_bytes());
+        gif.extend_from_slice(&[0xF0, 0, 0, 0, 0, 0, 255, 255, 255]);
+        gif.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
+        gif.extend_from_slice(&[2, 2, 0x44, 0x01, 0, 0x3B]);
+        std::fs::write(&path, gif).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let mut c = ScreenCtl::new(t.0.clone(), now(0));
+        let err = match c.send_gif(
+            &path,
+            Fit::Contain,
+            GifQuality::Full,
+            100,
+            0,
+            0,
+            false,
+            false,
+            now(0),
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("tek karelik GIF kabul edilmemeli"),
+        };
+        assert!(err.contains("en az 2"), "{err}");
+        assert_eq!(c.status(&cfg(WidgetKind::Dpi), now(0)).writes_total, 0);
     }
 
     #[test]
