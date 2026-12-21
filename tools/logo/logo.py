@@ -25,3 +25,7 @@ resimler = [ciz(b) for b in boyutlar]
 hedef = KOK / "crates" / "apexpanel" / "assets" / "apexpanel.ico"
 resimler[-1].save(hedef, format="ICO", sizes=[(b, b) for b in boyutlar], append_images=resimler[:-1])
 print(hedef, hedef.stat().st_size, "bayt")
+
+png_hedef = KOK / "crates" / "apexpanel" / "assets" / "logo-128.png"
+ciz(128).save(png_hedef, format="PNG")
+print(png_hedef, png_hedef.stat().st_size, "bayt")
