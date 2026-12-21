@@ -1,6 +1,7 @@
 //! "Ekran" sayfasının Slint ↔ `EditState` bağlantısı: önizleme (`apex_screen` ile, arka plan
 //! parçasının çizdiği kodla), eklenen öğeler, gönderme ve ilerleme yoklaması.
 
+use super::client::ClientError;
 use super::model::{self, Drag, EditState};
 use super::{filedlg, view, AppWindow, ScreenState, ScreenThumb, Shell, ShellState};
 use crate::ipc::{PipeRequest, ScreenStatus, StatusData};
@@ -14,6 +15,8 @@ use slint::{
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// `app.slint` sayfa listesindeki sıra.
@@ -44,8 +47,9 @@ pub struct View {
     /// Onay bekleyen gönderim.
     confirm: RefCell<Option<PipeRequest>>,
     gif: RefCell<Option<GifState>>,
-    /// GIF çözümü sıra numarası: eski işin sonucu yeni seçime yazılmaz.
-    gif_gen: Cell<u64>,
+    /// GIF çözümü sıra numarası: eski işin sonucu yeni seçime yazılmaz; arka plan
+    /// çözümlemesi nesil değişince erken iptal edilir.
+    gif_gen: Arc<AtomicU64>,
     /// Seçilen resmin asıl adı (config'teki yol kopyaya döner).
     picture_name: RefCell<Option<String>>,
     /// Son okunan resmin piksel boyutları (`file-info` için).
@@ -1165,8 +1169,11 @@ fn choose_gif(sh: &Shell, path: String) {
         return;
     };
     let g = win.global::<ScreenState>();
-    let gen = sh.screen.gif_gen.get().wrapping_add(1);
-    sh.screen.gif_gen.set(gen);
+    let gen = sh
+        .screen
+        .gif_gen
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1);
     let name = file_name(&path);
     let fit = fit_of(g.get_picture_fit());
     let state = GifState {
@@ -1192,13 +1199,8 @@ fn choose_gif(sh: &Shell, path: String) {
     g.set_show_gif(true);
     g.set_gif_preview(Image::default());
     sync_send(sh);
-    if let Err(e) = spawn_gif_analysis(gen, path) {
-        if let Some(state) = sh.screen.gif.borrow_mut().as_mut() {
-            state.loading = false;
-            state.counts = None;
-        }
-        sh.info(format!("GIF çözülemedi: {e}"), true);
-        sync_send(sh);
+    if let Err(e) = spawn_gif_analysis(gen, path, Arc::clone(&sh.screen.gif_gen)) {
+        reject_gif_selection(sh, format!("GIF açılamadı: {e}"));
     }
 }
 
@@ -1216,18 +1218,26 @@ enum GifEvent {
     },
 }
 
-fn spawn_gif_analysis(gen: u64, path: String) -> std::io::Result<()> {
+fn spawn_gif_analysis(
+    gen: u64,
+    path: String,
+    gen_counter: Arc<AtomicU64>,
+) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("apexpanel-gif".into())
         .spawn(move || {
             let first_path = path.clone();
-            let result = apex_screen::analyze_gif(Path::new(&path), |first| {
-                let image = first.clone();
-                let path = first_path.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    apply_gif_event(GifEvent::First { gen, path, image });
-                });
-            });
+            let result = apex_screen::analyze_gif(
+                Path::new(&path),
+                |first| {
+                    let image = first.clone();
+                    let path = first_path.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        apply_gif_event(GifEvent::First { gen, path, image });
+                    });
+                },
+                || gen_counter.load(Ordering::SeqCst) != gen,
+            );
             let _ = slint::invoke_from_event_loop(move || {
                 apply_gif_event(GifEvent::Done { gen, path, result });
             });
@@ -1240,6 +1250,45 @@ fn gif_event_matches(current_gen: u64, gen: u64, current_path: Option<&str>, pat
     current_gen == gen && current_path == Some(path)
 }
 
+/// GIF bitince seçimin ne olacağı: tek kareli GIF sabit resme geçer, gönderim/silme sürerken
+/// seçim değiştirilmez.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GifDoneAction {
+    Apply,
+    SwitchToStatic,
+    RejectLocked,
+}
+
+fn gif_done_action(source_frames: usize, locked: bool) -> GifDoneAction {
+    if source_frames >= 2 {
+        GifDoneAction::Apply
+    } else if locked {
+        GifDoneAction::RejectLocked
+    } else {
+        GifDoneAction::SwitchToStatic
+    }
+}
+
+/// Seçili GIF durumunu temizler; bekleyen çözümleme sonuçları geçersiz olur.
+fn clear_gif_selection(sh: &Shell) {
+    sh.screen.gif_gen.fetch_add(1, Ordering::SeqCst);
+    *sh.screen.gif.borrow_mut() = None;
+    if let Some(win) = sh.win.upgrade() {
+        let g = win.global::<ScreenState>();
+        g.set_gif_chosen(false);
+        g.set_show_gif(false);
+        g.set_gif_preview(Image::default());
+        g.set_gif_info("".into());
+    }
+}
+
+/// GIF çözülemedi ya da uygulanamadı: seçimi temizle, Türkçe hatayı göster, arayüzü eşitle.
+fn reject_gif_selection(sh: &Shell, message: String) {
+    clear_gif_selection(sh);
+    sh.info(message, true);
+    sh.refresh_all();
+}
+
 fn apply_gif_event(event: GifEvent) {
     let Some(sh) = super::SHELL.with(|s| s.borrow().clone()) else {
         return;
@@ -1248,7 +1297,7 @@ fn apply_gif_event(event: GifEvent) {
         GifEvent::First { gen, path, image } => {
             let current_path = sh.screen.gif.borrow().as_ref().map(|s| s.path.clone());
             if !gif_event_matches(
-                sh.screen.gif_gen.get(),
+                sh.screen.gif_gen.load(Ordering::SeqCst),
                 gen,
                 current_path.as_deref(),
                 &path,
@@ -1266,7 +1315,7 @@ fn apply_gif_event(event: GifEvent) {
         GifEvent::Done { gen, path, result } => {
             let current_path = sh.screen.gif.borrow().as_ref().map(|s| s.path.clone());
             if !gif_event_matches(
-                sh.screen.gif_gen.get(),
+                sh.screen.gif_gen.load(Ordering::SeqCst),
                 gen,
                 current_path.as_deref(),
                 &path,
@@ -1277,62 +1326,62 @@ fn apply_gif_event(event: GifEvent) {
                 return;
             };
             match result {
-                Ok(analysis) => {
-                    if analysis.source_frames < 2 {
+                Ok(analysis) => match gif_done_action(analysis.source_frames, screen_locked(&sh)) {
+                    GifDoneAction::RejectLocked => {
+                        reject_gif_selection(
+                            &sh,
+                            "GIF değiştirilemedi: gönderim ya da silme sürüyor.".into(),
+                        );
+                    }
+                    GifDoneAction::SwitchToStatic => {
                         // Tek karelik GIF sabit resim akışına yönlendirilir.
                         if let Some(s) = sh.screen.gif.borrow_mut().as_mut() {
                             s.loading = false;
                         }
                         choose_static_image(&sh, path);
-                        return;
                     }
-                    let quality = default_gif_quality(analysis.source_frames);
-                    {
-                        let mut gif = sh.screen.gif.borrow_mut();
-                        let Some(s) = gif.as_mut() else {
-                            return;
-                        };
-                        if s.first.is_none() {
-                            s.first = Some(analysis.first);
+                    GifDoneAction::Apply => {
+                        let quality = default_gif_quality(analysis.source_frames);
+                        {
+                            let mut gif = sh.screen.gif.borrow_mut();
+                            let Some(s) = gif.as_mut() else {
+                                return;
+                            };
+                            if s.first.is_none() {
+                                s.first = Some(analysis.first);
+                            }
+                            s.source_rect = analysis.source_rect;
+                            s.counts = Some(analysis.counts);
+                            s.loading = false;
                         }
-                        s.source_rect = analysis.source_rect;
-                        s.counts = Some(analysis.counts);
-                        s.loading = false;
+                        win.global::<ScreenState>()
+                            .set_gif_quality(quality_index(quality));
+                        draw_gif_preview(&sh);
+                        sync_send(&sh);
                     }
-                    win.global::<ScreenState>()
-                        .set_gif_quality(quality_index(quality));
-                    draw_gif_preview(&sh);
-                    sync_send(&sh);
-                }
-                Err(e) => {
-                    if let Some(s) = sh.screen.gif.borrow_mut().as_mut() {
-                        s.loading = false;
-                        s.counts = None;
-                    }
-                    sh.info(e, true);
-                    draw_gif_preview(&sh);
-                    sync_send(&sh);
-                }
+                },
+                Err(e) => reject_gif_selection(&sh, format!("GIF açılamadı: {e}")),
             }
         }
     }
 }
 
 /// Sabit resim akışı: arka plan tasarımına resmi koyar (tek karelik GIF de buraya gelir).
-fn choose_static_image(sh: &Shell, path: String) {
+/// Başarısızsa `false`; GIF seçimi varsa temizlenip arayüz eşitlenir.
+fn choose_static_image(sh: &Shell, path: String) -> bool {
     let Some(win) = sh.win.upgrade() else {
-        return;
+        return false;
     };
     if !check_image(sh, &path) {
-        return;
+        if sh.screen.gif.borrow().is_some() || win.global::<ScreenState>().get_show_gif() {
+            clear_gif_selection(sh);
+        }
+        sh.refresh_all();
+        return false;
     }
     // Bekleyen GIF çözümü varsa sonucu artık geçersiz.
-    sh.screen.gif_gen.set(sh.screen.gif_gen.get().wrapping_add(1));
-    *sh.screen.gif.borrow_mut() = None;
+    clear_gif_selection(sh);
     let g = win.global::<ScreenState>();
-    g.set_gif_chosen(false);
-    g.set_show_gif(false);
-    g.set_gif_preview(Image::default());
     let fit = fit_of(g.get_picture_fit());
     // Yuva bu dosya için sabitlenir; kendiliğinden güncelleme de oraya geçer.
     let slot = g.get_slot().clamp(0, SLOTS as i32 - 1) as u8;
@@ -1347,6 +1396,7 @@ fn choose_static_image(sh: &Shell, path: String) {
         });
         st.move_auto(slot);
     });
+    true
 }
 
 /// Gönderim ya da silme sürerken dosya değiştirmeyi engelleyen kararlar.
@@ -1498,6 +1548,35 @@ fn cancel_confirm_if_pending(sh: &Shell) {
     if pending {
         cancel_confirm(sh);
     }
+}
+
+/// Bağlantı kopması gönderim/silme kilitlerini bırakmayı gerektirir mi?
+fn release_locks_on_disconnect(sending: bool, busy: bool) -> bool {
+    !sending && busy
+}
+
+fn is_connection_loss(err: &ClientError) -> bool {
+    matches!(err, ClientError::NoServer | ClientError::Io(_))
+}
+
+/// Arka plan bağlantısı yokken gönderim/silme sürüyorsa kilitleri bırakır; aksi halde
+/// işlem cevabı gelince temizlenecek (gönderim sürerken erken bırakılmaz).
+pub fn on_status_unavailable(sh: &Shell) {
+    let window_busy = sh
+        .win
+        .upgrade()
+        .is_some_and(|w| w.global::<ScreenState>().get_busy());
+    if !release_locks_on_disconnect(
+        sh.screen.sending.get(),
+        sh.screen.busy.get() || window_busy,
+    ) {
+        return;
+    }
+    if let Some(w) = sh.win.upgrade() {
+        w.global::<ScreenState>().set_erasing(false);
+    }
+    set_busy(sh, false, 0);
+    sh.info("Arka plan bağlantısı koptu; işlem yarıda kalmış olabilir.", true);
 }
 
 /// Gönderim/silme sürerken ekran düzenlemeleri kilitlidir.
@@ -1735,11 +1814,16 @@ fn poll(sh: &Rc<Shell>) {
     }
     sh.request(PipeRequest::ScreenStatus, |sh, res| {
         sh.screen.polling.set(false);
-        let status = Shell::ok_data(res)
-            .ok()
-            .and_then(|d| serde_json::from_value::<ScreenStatus>(d).ok());
-        if let Some(status) = status {
-            apply_status(sh, status);
+        match res {
+            Err(e) if is_connection_loss(&e) => on_status_unavailable(sh),
+            other => {
+                let status = Shell::ok_data(other)
+                    .ok()
+                    .and_then(|d| serde_json::from_value::<ScreenStatus>(d).ok());
+                if let Some(status) = status {
+                    apply_status(sh, status);
+                }
+            }
         }
     });
 }
@@ -1950,5 +2034,212 @@ mod tests {
         assert!(is_screen_busy(false, true));
         assert!(!is_screen_busy(false, false));
         assert_ne!(busy_media_message(false), busy_media_message(true));
+    }
+
+    #[test]
+    fn disconnect_and_gif_done_decisions() {
+        assert!(is_connection_loss(&ClientError::NoServer));
+        assert!(is_connection_loss(&ClientError::Io("kapandı".into())));
+        assert!(!is_connection_loss(&ClientError::Busy));
+        assert!(!is_connection_loss(&ClientError::Protocol("x".into())));
+        assert!(release_locks_on_disconnect(false, true));
+        assert!(!release_locks_on_disconnect(true, true));
+        assert!(!release_locks_on_disconnect(false, false));
+        assert_eq!(gif_done_action(2, true), GifDoneAction::Apply);
+        assert_eq!(gif_done_action(1, false), GifDoneAction::SwitchToStatic);
+        assert_eq!(gif_done_action(1, true), GifDoneAction::RejectLocked);
+    }
+
+    thread_local! {
+        static TEST_WIN: RefCell<Option<Rc<slint::platform::software_renderer::MinimalSoftwareWindow>>> =
+            const { RefCell::new(None) };
+    }
+
+    struct TestPlatform;
+
+    impl slint::platform::Platform for TestPlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            let win = slint::platform::software_renderer::MinimalSoftwareWindow::new(
+                slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+            );
+            win.set_size(slint::PhysicalSize::new(960, 640));
+            TEST_WIN.with(|w| *w.borrow_mut() = Some(win.clone()));
+            Ok(win)
+        }
+    }
+
+    fn init_test_platform() {
+        let _ = slint::platform::set_platform(Box::new(TestPlatform));
+    }
+
+    fn test_shell(win: &AppWindow) -> Rc<Shell> {
+        use super::super::bridge::Bridge;
+        Rc::new(Shell {
+            win: win.as_weak(),
+            bridge: Bridge::start(
+                format!(r"\\.\pipe\apexpanel-screen-test-{}", std::process::id()),
+                |_| {},
+            ),
+            state: RefCell::new(EditState::default()),
+            loaded: Cell::new(false),
+            loading: Cell::new(false),
+            saving: Cell::new(false),
+            save_gen: Cell::new(0),
+            background_running: Cell::new(false),
+            active_profile: RefCell::new(String::new()),
+            pending: RefCell::new(std::collections::HashMap::new()),
+            next_id: Cell::new(0),
+            debounce: slint::Timer::default(),
+            seen: RefCell::new(None),
+            inflight: RefCell::new(None),
+            apply: RefCell::new(view::Apply::Idle),
+            banner: RefCell::new((String::new(), false, false)),
+            hub_error: RefCell::new(None),
+            dismissed_hub: RefCell::new(None),
+            last_status: RefCell::new(None),
+            last_conn: RefCell::new(view::conn_view(&Err(ClientError::NoServer))),
+            pending_spin: RefCell::new(None),
+            pending_threshold: Cell::new(None),
+            screen: Default::default(),
+        })
+    }
+
+    fn set_shell(sh: Option<Rc<Shell>>) {
+        super::super::SHELL.with(|s| *s.borrow_mut() = sh);
+    }
+
+    fn install_gif(sh: &Shell, win: &AppWindow, path: &str) -> u64 {
+        let gen = sh
+            .screen
+            .gif_gen
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
+        *sh.screen.gif.borrow_mut() = Some(GifState {
+            path: path.to_string(),
+            name: "gif".into(),
+            first: None,
+            source_rect: None,
+            counts: None,
+            loading: true,
+            fit: Fit::Contain,
+            zoom: 100,
+            offset_x: 0,
+            offset_y: 0,
+        });
+        let g = win.global::<ScreenState>();
+        g.set_gif_chosen(true);
+        g.set_show_gif(true);
+        g.set_gif_computing(true);
+        gen
+    }
+
+    fn one_frame_analysis() -> apex_screen::GifAnalysis {
+        apex_screen::GifAnalysis {
+            first: RgbaImage::new(1, 1),
+            source_rect: None,
+            counts: [1, 1, 1],
+            source_frames: 1,
+        }
+    }
+
+    #[test]
+    fn unavailable_status_releases_locks_only_without_sending() {
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        let sh = test_shell(&win);
+        let g = win.global::<ScreenState>();
+        sh.screen.busy.set(true);
+        sh.screen.progress.set(55);
+        sh.screen.send_start.set(Some(Instant::now()));
+        g.set_busy(true);
+        g.set_progress(0.55);
+        g.set_erasing(true);
+        on_status_unavailable(&sh);
+        assert!(!sh.screen.busy.get());
+        assert_eq!(sh.screen.progress.get(), 0);
+        assert!(sh.screen.send_start.get().is_none());
+        assert!(!g.get_busy());
+        assert!(!g.get_erasing());
+        assert!(sh.banner.borrow().0.contains("bağlantı"));
+
+        // Gönderim sürerken kilitler erken bırakılmaz.
+        sh.screen.sending.set(true);
+        sh.screen.busy.set(true);
+        g.set_busy(true);
+        g.set_erasing(true);
+        on_status_unavailable(&sh);
+        assert!(sh.screen.busy.get());
+        assert!(g.get_busy());
+        assert!(g.get_erasing());
+    }
+
+    #[test]
+    fn gif_error_clears_selection_and_shows_turkish_message() {
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        let sh = test_shell(&win);
+        let g = win.global::<ScreenState>();
+        let path = "bozuk.gif";
+        let gen = install_gif(&sh, &win, path);
+        set_shell(Some(sh.clone()));
+        apply_gif_event(GifEvent::Done {
+            gen,
+            path: path.into(),
+            result: Err("GIF dosyası bozuk veya desteklenmeyen biçimde: 'bozuk.gif'".into()),
+        });
+        set_shell(None);
+        assert!(sh.screen.gif.borrow().is_none());
+        assert!(!g.get_show_gif());
+        assert!(!g.get_gif_chosen());
+        assert!(!g.get_gif_computing());
+        assert!(sh.banner.borrow().0.contains("GIF açılamadı"));
+        assert!(sh.banner.borrow().1);
+    }
+
+    #[test]
+    fn single_frame_gif_respects_lock_and_failed_switch_clears_computing() {
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        let sh = test_shell(&win);
+        let g = win.global::<ScreenState>();
+        let path = "tek.gif";
+        let gen = install_gif(&sh, &win, path);
+        sh.screen.busy.set(true);
+        g.set_busy(true);
+        set_shell(Some(sh.clone()));
+        apply_gif_event(GifEvent::Done {
+            gen,
+            path: path.into(),
+            result: Ok(one_frame_analysis()),
+        });
+        assert!(sh.screen.gif.borrow().is_none());
+        assert!(!g.get_show_gif(), "kilitliyken sabit resme geçilmemeli");
+        assert!(!g.get_gif_chosen());
+        assert!(sh.banner.borrow().0.contains("sürüyor"));
+        assert!(g.get_busy(), "silme/gönderim kilidi sürmeli");
+
+        // Kilit kalktı; dosyası kaybolan tek kareli GIF sabit resme dönemez,
+        // "hesaplanıyor…" ve Akıcılık kilidi kalmamalı.
+        sh.screen.busy.set(false);
+        g.set_busy(false);
+        let missing = std::env::temp_dir().join(format!("apexpanel-yok-{}.gif", std::process::id()));
+        let _ = std::fs::remove_file(&missing);
+        let path2 = missing.to_string_lossy().into_owned();
+        *sh.screen.gif.borrow_mut() = None;
+        let gen2 = install_gif(&sh, &win, &path2);
+        apply_gif_event(GifEvent::Done {
+            gen: gen2,
+            path: path2,
+            result: Ok(one_frame_analysis()),
+        });
+        set_shell(None);
+        assert!(sh.screen.gif.borrow().is_none());
+        assert!(!g.get_show_gif());
+        assert!(!g.get_gif_chosen());
+        assert!(!g.get_gif_computing());
+        assert_eq!(g.get_file_info().as_str(), "");
+        assert!(sh.banner.borrow().1);
     }
 }

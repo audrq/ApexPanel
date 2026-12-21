@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use std::ptr::null;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, OpenMutexW, TerminateProcess, SYNCHRONIZATION_SYNCHRONIZE,
@@ -503,6 +504,7 @@ impl Shell {
     /// Pencere kapandı: bekleyen değişikliği gönderir ve süren kaydın bitmesini bekler. Olay
     /// döngüsü durduğu için cevap köprü iş parçacığından doğrudan alınır.
     fn flush(&self) {
+        reset_exit_deadline(std::time::Instant::now());
         self.apply_pending_spin();
         let pending = self
             .state
@@ -593,6 +595,8 @@ impl Shell {
         }
         if let Ok(status) = &r {
             screen_page::on_status(self, status);
+        } else {
+            screen_page::on_status_unavailable(self);
         }
         if running {
             self.load_config();
@@ -822,23 +826,74 @@ impl Shell {
 }
 
 /// Kapanıştan sonra bekçinin flush'a tanıdığı ek süre.
-const WATCHDOG_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+pub(crate) const WATCHDOG_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+/// Pencere kapandıktan sonra kaydın bitmesi için tanınan toplam süre (hub ile ortak).
+pub(crate) const SHUTDOWN_WAIT: std::time::Duration = FLUSH_WAIT.saturating_add(WATCHDOG_GRACE);
 static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
 static WATCHDOG_CODE: AtomicI32 = AtomicI32::new(0);
+static WATCHDOG_DEADLINE: OnceLock<Mutex<std::time::Instant>> = OnceLock::new();
+
+fn watchdog_deadline(now: std::time::Instant) -> std::time::Instant {
+    now + SHUTDOWN_WAIT
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WatchdogStep {
+    Sleep(std::time::Duration),
+    Extend,
+    Terminate,
+}
+
+fn watchdog_step(
+    now: std::time::Instant,
+    deadline: std::time::Instant,
+    modal_open: bool,
+) -> WatchdogStep {
+    if now < deadline {
+        WatchdogStep::Sleep(deadline - now)
+    } else if modal_open {
+        WatchdogStep::Extend
+    } else {
+        WatchdogStep::Terminate
+    }
+}
+
+/// Bekçinin sonlanma zamanını `now + SHUTDOWN_WAIT` olacak biçimde ileri taşır.
+fn reset_exit_deadline(now: std::time::Instant) {
+    let deadline = watchdog_deadline(now);
+    let lock = WATCHDOG_DEADLINE.get_or_init(|| Mutex::new(deadline));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if deadline > *guard {
+        *guard = deadline;
+    }
+}
 
 /// Pencere kapandıktan (close-requested ya da `run()` dönüşü) sonra sürecin
-/// `FLUSH_WAIT + 3 sn` içinde bitmesini garanti eder; takılırsa zorla sonlandırır.
-fn start_exit_watchdog(code: i32) {
+/// `SHUTDOWN_WAIT` içinde bitmesini garanti eder; takılırsa zorla sonlandırır.
+/// Olay döngüsü dönünce ve flush başlayınca süre yeniden başlar; modal dosya iletişim
+/// kutusu açıkken süre dolsa da süreç öldürülmez (kaydedilmemiş ayar kaybolmasın).
+pub(crate) fn start_exit_watchdog(code: i32) {
     WATCHDOG_CODE.store(code, Ordering::SeqCst);
+    reset_exit_deadline(std::time::Instant::now());
     if WATCHDOG_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let wait = FLUSH_WAIT.saturating_add(WATCHDOG_GRACE);
     let _ = std::thread::Builder::new()
         .name("apexpanel-bekci".into())
-        .spawn(move || {
-            std::thread::sleep(wait);
-            terminate_process(WATCHDOG_CODE.load(Ordering::SeqCst));
+        .spawn(move || loop {
+            let now = std::time::Instant::now();
+            let deadline = {
+                let lock =
+                    WATCHDOG_DEADLINE.get_or_init(|| Mutex::new(watchdog_deadline(now)));
+                *lock.lock().unwrap_or_else(|e| e.into_inner())
+            };
+            match watchdog_step(now, deadline, filedlg::modal_open()) {
+                WatchdogStep::Sleep(wait) => std::thread::sleep(wait),
+                WatchdogStep::Extend => reset_exit_deadline(std::time::Instant::now()),
+                WatchdogStep::Terminate => {
+                    terminate_process(WATCHDOG_CODE.load(Ordering::SeqCst));
+                }
+            }
         });
 }
 
@@ -1015,6 +1070,23 @@ fn one_getir() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_watchdog_restarts_and_defers_while_modal_dialog_open() {
+        let t0 = std::time::Instant::now();
+        let d0 = watchdog_deadline(t0);
+        assert_eq!(d0, t0 + SHUTDOWN_WAIT);
+        assert!(SHUTDOWN_WAIT >= FLUSH_WAIT + WATCHDOG_GRACE);
+        let t1 = t0 + FLUSH_WAIT;
+        let d1 = watchdog_deadline(t1);
+        assert!(d1 > d0, "flush başlayınca süre yeniden başlamalı");
+        assert_eq!(
+            watchdog_step(t0, d0, true),
+            WatchdogStep::Sleep(d0 - t0)
+        );
+        assert_eq!(watchdog_step(d0, d0, true), WatchdogStep::Extend);
+        assert_eq!(watchdog_step(d0, d0, false), WatchdogStep::Terminate);
+    }
 
     #[test]
     fn font_families_fall_back_when_files_missing() {
@@ -1345,6 +1417,48 @@ mod tests {
         press_key(&win, slint::platform::Key::Tab.into());
         assert_eq!(*commits.borrow(), vec![1600, 1650, 160]);
         assert_eq!(stages.row_data(0).unwrap().dpi, 150);
+    }
+
+    #[test]
+    fn screen_erase_buttons_disabled_while_gif_computing() {
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        win.show().unwrap();
+        pump();
+        let page = win.global::<ShellState>();
+        let g = win.global::<ScreenState>();
+        page.set_page(4);
+        g.set_ready(true);
+        page.set_stand(true);
+        g.set_gif_computing(true);
+
+        let erased = Rc::new(Cell::new(false));
+        let e2 = erased.clone();
+        g.on_erase(move || e2.set(true));
+        // Silme onayındaki "Sil" düğmesi gif hesaplanırken tetiklenmemeli.
+        for n in 0..10 {
+            g.set_overlay(2);
+            pump();
+            for _ in 0..n {
+                press_key(&win, slint::platform::Key::Tab.into());
+            }
+            press_key(&win, slint::platform::Key::Space.into());
+            assert!(!erased.get(), "gif hesaplanırken Sil tetiklendi (Tab#{n})");
+        }
+        // Gelişmiş'teki "Sil…" düğmesi de silme onayına geçirmemeli.
+        for n in 0..20 {
+            g.set_overlay(1);
+            pump();
+            for _ in 0..n {
+                press_key(&win, slint::platform::Key::Tab.into());
+            }
+            press_key(&win, slint::platform::Key::Space.into());
+            assert_ne!(
+                g.get_overlay(),
+                2,
+                "gif hesaplanırken Sil… açıldı (Tab#{n})"
+            );
+        }
     }
 
     #[test]
