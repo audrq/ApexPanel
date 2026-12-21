@@ -50,6 +50,7 @@ export global ProfilesState {
     callback game-removed(string);
     callback game-pick-clicked();
     callback switch-delay-changed(int);
+    callback switch-delay-draft(string);
 }
 
 // Satır içi vurgu renkli sayfa bağlantısı (klavye ve erişilebilirlik destekli).
@@ -93,13 +94,55 @@ component InlineLink inherits Rectangle {
     if fs.has-focus: FocusRing { border-radius: 4px; }
 }
 
-// Pencere kökünde (`app.slint`) gösterilen profil ekleme/kopyalama/ad değiştirme/silme penceresi.
-export component ProfilesDialog inherits DialogOverlay {
-    title: ProfilesState.dialog-mode == 1 ? "Yeni profil"
-        : ProfilesState.dialog-mode == 2 ? "Profili kopyala"
-        : ProfilesState.dialog-mode == 3 ? "Adını değiştir"
-        : "Profili sil";
-    auto-focus: ProfilesState.dialog-mode == 4;
+// Pencere kökünde (`app.slint`) gösterilen profil ekleme/kopyalama/ad değiştirme penceresi.
+// İlk odak metin kutusunda başlar (`forward-focus: name-edit`).
+export component ProfilesInputDialog inherits Rectangle {
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    forward-focus: name-edit;
+
+    DialogOverlay {
+        title: ProfilesState.dialog-mode == 1 ? "Yeni profil"
+            : ProfilesState.dialog-mode == 2 ? "Profili kopyala"
+            : "Adını değiştir";
+        dismissed => { ProfilesState.dialog-mode = 0; }
+
+        Text {
+            text: ProfilesState.dialog-title;
+            color: Theme.fg;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        name-edit := TextField {
+            text <=> ProfilesState.dialog-text;
+            placeholder-text: "Profil adı (en fazla 32 karakter)";
+            accepted(t) => { ProfilesState.dialog-confirmed(t); }
+        }
+        if ProfilesState.dialog-error != "": ErrorText {
+            text: ProfilesState.dialog-error;
+        }
+        HorizontalLayout {
+            padding-top: 12px;
+            spacing: 8px;
+            alignment: end;
+            Button {
+                text: "Vazgeç";
+                clicked => { ProfilesState.dialog-mode = 0; }
+            }
+            Button {
+                text: "Tamam";
+                primary: true;
+                clicked => { ProfilesState.dialog-confirmed(ProfilesState.dialog-text); }
+            }
+        }
+    }
+}
+
+// Pencere kökünde (`app.slint`) gösterilen profil silme onay penceresi.
+export component ProfilesDeleteDialog inherits DialogOverlay {
+    title: "Profili sil";
     dismissed => { ProfilesState.dialog-mode = 0; }
 
     Text {
@@ -107,12 +150,6 @@ export component ProfilesDialog inherits DialogOverlay {
         color: Theme.fg;
         font-size: 13px;
         wrap: word-wrap;
-    }
-    if ProfilesState.dialog-mode != 4: name-edit := TextField {
-        text <=> ProfilesState.dialog-text;
-        placeholder-text: "Profil adı (en fazla 32 karakter)";
-        accepted(t) => { ProfilesState.dialog-confirmed(t); }
-        init => { self.focus(); }
     }
     if ProfilesState.dialog-error != "": ErrorText {
         text: ProfilesState.dialog-error;
@@ -126,9 +163,9 @@ export component ProfilesDialog inherits DialogOverlay {
             clicked => { ProfilesState.dialog-mode = 0; }
         }
         Button {
-            text: ProfilesState.dialog-mode == 4 ? "Sil" : "Tamam";
+            text: "Sil";
             primary: true;
-            danger: ProfilesState.dialog-mode == 4;
+            danger: true;
             clicked => { ProfilesState.dialog-confirmed(ProfilesState.dialog-text); }
         }
     }
@@ -254,7 +291,7 @@ export component ProfilesPage inherits Rectangle {
                     }
                     InlineLink {
                         text: "Fare";
-                        clicked => { ShellState.page = 1; }
+                        clicked => { ShellState.select-page(1); }
                     }
                     Text {
                         text: ", tuşlar için ";
@@ -264,7 +301,7 @@ export component ProfilesPage inherits Rectangle {
                     }
                     InlineLink {
                         text: "Tuşlar";
-                        clicked => { ShellState.page = 2; }
+                        clicked => { ShellState.select-page(2); }
                     }
                     Text {
                         text: " sayfasını kullanın.";
@@ -465,6 +502,7 @@ export component ProfilesPage inherits Rectangle {
                         enabled: ProfilesState.ready;
                         value <=> ProfilesState.switch-delay;
                         edited(v) => { ProfilesState.switch-delay-changed(v); }
+                        draft-changed(t) => { ProfilesState.switch-delay-draft(t); }
                     }
                 }
                 Text {

@@ -209,8 +209,18 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_switch_delay_changed(move |v| {
+        s.clear_spin_if(&model::SpinTarget::SwitchDelay);
         s.state.borrow_mut().set_switch_delay(v.max(0) as u32);
         s.refresh_all();
+    });
+    let s = sh.clone();
+    g.on_switch_delay_draft(move |text| {
+        s.set_spin_draft(
+            model::SpinTarget::SwitchDelay,
+            text.as_str(),
+            model::SWITCH_DELAY_RANGE.0 as i32,
+            model::SWITCH_DELAY_RANGE.1 as i32,
+        );
     });
 }
 
