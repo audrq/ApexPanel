@@ -18,7 +18,7 @@ export global ScreenState {
     in-out property <int> picture-fit: 0;
     // Yakınlaştırma yüzdesi (%100–%400) ve GIF akıcılığı (0 Hızlı, 1 Dengeli, 2 Tüm kareler).
     in-out property <float> picture-zoom: 100;
-    in-out property <int> gif-quality: 2;
+    in-out property <int> gif-quality: 1;
     in property <bool> has-selection;
     in property <int> sel-x;
     in property <int> sel-y;
@@ -518,17 +518,18 @@ export component ScreenPage inherits Rectangle {
     // Alt çubuktaki kutular: dar 40, 960 px'te 48, genişte 72 px.
     property <length> box-size: self.wide ? 72px : root.width >= 756px ? 48px : 40px;
     property <length> bezel: self.short ? 8px : 12px;
-    property <length> pad-top: self.short ? 12px : 20px;
+    property <length> pad-top: self.short ? 8px : 20px;
     property <length> pad-bottom: self.short ? 8px : 12px;
     property <length> gap: self.short ? 8px : 12px;
+    property <length> left-gap: self.short ? 6px : 8px;
     property <bool> show-hint: self.wide && root.height >= 760px;
     property <length> card-inner-y: self.short ? 8px : 12px;
-    // Alt çubuk yüksekliği kutu boyu + etiketten türer.
+    // Alt çubuk yüksekliği: onay düğmeleri (32 px) ve 2 satırlık hata dahil taşmasın.
     property <length> box-item-h: root.box-size + 20px;
     property <length> send-row-h: max(40px, root.box-item-h);
-    property <length> send-h: 18px + 8px + self.card-inner-y * 2 + self.send-row-h;
-    // Sol sütun: çerçeve + sığdırma + yakınlaştırma/Ortala (+ isteğe bağlı ipucu).
-    property <length> left-extra-h: self.bezel * 2 + 30px + 32px + 16px + (self.show-hint ? 42px : 0px);
+    property <length> send-h: 32px + 8px + self.card-inner-y * 2 + self.send-row-h;
+    // Sol sütun: çerçeve + (Doldur/Tamamı + Ortala: 32 px) + (Yakınlaştır + Slider: 24 px) + boşluklar (+ ipucu).
+    property <length> left-extra-h: self.bezel * 2 + 32px + 24px + self.left-gap * 2 + (self.show-hint ? 42px : 0px);
     property <length> avail-h: max(0px, root.height - self.pad-top - self.pad-bottom - self.gap * 2 - 56px - self.send-h - self.left-extra-h);
     property <length> by-width: Math.floor(min(root.width * 0.4, 640px) / 32px) * 32px;
     property <length> by-height: Math.floor(self.avail-h / 32px) * 32px;
@@ -610,7 +611,7 @@ export component ScreenPage inherits Rectangle {
             VerticalLayout {
                 horizontal-stretch: 0;
                 width: root.preview + root.bezel * 2;
-                spacing: 8px;
+                spacing: root.left-gap;
                 alignment: start;
 
                 // Dış siyah çerçeve yuvarlak köşeli (`clip` yok); iç keskin köşeli alan piksel taşmasını kırpar.
@@ -759,19 +760,35 @@ export component ScreenPage inherits Rectangle {
                 }
 
                 if root.has-media: HorizontalLayout {
+                    width: root.preview + root.bezel * 2;
+                    spacing: 8px;
                     alignment: center;
-                    Segmented {
-                        label: "Sığdırma";
-                        model: ["Doldur", "Tamamı"];
-                        enabled: ScreenState.ready && !ScreenState.busy;
-                        current-index <=> ScreenState.picture-fit;
-                        selected(i) => { ScreenState.picture-fit-selected(i); }
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        Segmented {
+                            label: "Sığdırma";
+                            model: ["Doldur", "Tamamı"];
+                            enabled: ScreenState.ready && !ScreenState.busy;
+                            current-index <=> ScreenState.picture-fit;
+                            selected(i) => { ScreenState.picture-fit-selected(i); }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        Button {
+                            text: "Ortala";
+                            flat: true;
+                            enabled: ScreenState.ready && !ScreenState.busy;
+                            clicked => { ScreenState.picture-centered(); }
+                        }
                     }
                 }
 
                 if root.has-media: HorizontalLayout {
-                    spacing: 4px;
-                    alignment: start;
+                    width: root.preview + root.bezel * 2;
+                    spacing: 8px;
                     Text {
                         text: "Yakınlaştır";
                         color: Theme.muted;
@@ -795,22 +812,13 @@ export component ScreenPage inherits Rectangle {
                         }
                     }
                     Text {
-                        text: "\{Math.round(ScreenState.picture-zoom)}%";
+                        width: 36px;
+                        text: "%\{Math.round(ScreenState.picture-zoom)}";
                         color: Theme.muted;
                         font-size: 12px;
                         vertical-alignment: center;
                         horizontal-alignment: right;
                         horizontal-stretch: 0;
-                    }
-                    VerticalLayout {
-                        horizontal-stretch: 0;
-                        alignment: center;
-                        Button {
-                            text: "Ortala";
-                            flat: true;
-                            enabled: ScreenState.ready && !ScreenState.busy;
-                            clicked => { ScreenState.picture-centered(); }
-                        }
                     }
                 }
 

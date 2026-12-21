@@ -816,6 +816,23 @@ fn default_gif_quality(source_frames: usize) -> GifQuality {
     }
 }
 
+/// GIF seçildiği anda (hesap bitmeden) gösterilecek varsayılan akıcılık: kare sayısını
+/// pikselleri çözmeden okur, analiz bitince geçerli olacak seçimle eşleşir.
+fn initial_gif_quality(path: &Path) -> GifQuality {
+    const MAX_BYTES: u64 = 20 * 1024 * 1024;
+    let ok = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES);
+    if !ok {
+        return GifQuality::Balanced;
+    }
+    match std::fs::read(path)
+        .ok()
+        .and_then(|data| apex_screen::count_gif_frames(&data).ok())
+    {
+        Some(frames) => default_gif_quality(frames),
+        None => GifQuality::Balanced,
+    }
+}
+
 /// GIF süre tahminleri: kaynak içerik dikdörtgeni yerleştirmeye yansıtılır, kareler
 /// çözülmez; ekrandaki sıra `[Hızlı, Dengeli, Tüm kareler]`.
 fn gif_estimate_ms(
@@ -1182,8 +1199,8 @@ fn choose_gif(sh: &Shell, path: String) {
         offset_y: 0,
     };
     *sh.screen.gif.borrow_mut() = Some(state);
-    // Varsayılan akıcılık analiz bitince kaynak kare sayısına göre belirlenir.
-    g.set_gif_quality(quality_index(GifQuality::Full));
+    // Kare sayısı çözülmeden okunur; hesap bitince geçerli olacak varsayılan baştan görünür.
+    g.set_gif_quality(quality_index(initial_gif_quality(Path::new(&path))));
     g.set_picture_fit(choice_of(fit));
     g.set_picture_zoom(100.0);
     g.set_has_selection(false);
@@ -1879,6 +1896,37 @@ mod tests {
         assert_eq!(default_gif_quality(60), GifQuality::Full);
         assert_eq!(default_gif_quality(61), GifQuality::Balanced);
         assert_eq!(default_gif_quality(194), GifQuality::Balanced);
+    }
+
+    #[test]
+    fn initial_gif_quality_matches_frame_count_before_decode() {
+        fn make_gif(frames: usize) -> Vec<u8> {
+            let mut b = Vec::new();
+            b.extend_from_slice(b"GIF89a");
+            b.extend_from_slice(&1u16.to_le_bytes());
+            b.extend_from_slice(&1u16.to_le_bytes());
+            b.extend_from_slice(&[0xF0, 0, 0, 0, 0, 0, 255, 255, 255]);
+            for _ in 0..frames {
+                b.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4C, 0x01, 0]);
+            }
+            b.push(0x3B);
+            b
+        }
+        let dir = std::env::temp_dir().join(format!("apx-gif-init-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let short = dir.join("short.gif");
+        let long = dir.join("long.gif");
+        let broken = dir.join("broken.gif");
+        std::fs::write(&short, make_gif(60)).unwrap();
+        std::fs::write(&long, make_gif(61)).unwrap();
+        std::fs::write(&broken, b"not-a-gif").unwrap();
+
+        assert_eq!(initial_gif_quality(&short), GifQuality::Full);
+        assert_eq!(initial_gif_quality(&long), GifQuality::Balanced);
+        assert_eq!(initial_gif_quality(&broken), GifQuality::Balanced);
+        assert_eq!(initial_gif_quality(&dir.join("missing.gif")), GifQuality::Balanced);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
