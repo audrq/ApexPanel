@@ -922,17 +922,19 @@ export component ScreenPage inherits Rectangle {
                                     color: Theme.muted.with-alpha(ScreenState.step2-enabled ? 1.0 : 0.55);
                                 }
 
-                                // 800×640 dar sütunda taşma olmasın diye 2'li, genişte 3'lü satırlar.
-                                if steps-sv.visible-width >= 340px: VerticalLayout {
+                                // 3 sütun × 2 satır eşit genişlikli çipler; eklenip çıkarılınca boyu ve yeri oynamaz.
+                                VerticalLayout {
                                     spacing: 8px;
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        alignment: start;
                                         for item in [
                                             { i: 0, name: "Pil %" },
                                             { i: 1, name: "Pil çubuğu" },
                                             { i: 2, name: "DPI" },
                                         ]: Chip {
+                                            min-width: 0px;
+                                            preferred-width: 0px;
+                                            horizontal-stretch: 1;
                                             text: item.name;
                                             style: ChipStyle.overlay;
                                             added: ScreenState.widget-on[item.i];
@@ -945,67 +947,14 @@ export component ScreenPage inherits Rectangle {
                                     }
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        alignment: start;
                                         for item in [
                                             { i: 3, name: "Profil" },
                                             { i: 4, name: "Tarih" },
                                             { i: 5, name: "Yazı" },
                                         ]: Chip {
-                                            text: item.name;
-                                            style: ChipStyle.overlay;
-                                            added: ScreenState.widget-on[item.i];
-                                            selected: ScreenState.widget-selected[item.i];
-                                            removable: ScreenState.widget-on[item.i];
-                                            enabled: ScreenState.step2-enabled;
-                                            clicked => { ScreenState.chip-clicked(item.i); }
-                                            removed => { ScreenState.chip-removed(item.i); }
-                                        }
-                                    }
-                                }
-
-                                if steps-sv.visible-width < 340px: VerticalLayout {
-                                    spacing: 8px;
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: start;
-                                        for item in [
-                                            { i: 0, name: "Pil %" },
-                                            { i: 1, name: "Pil çubuğu" },
-                                        ]: Chip {
-                                            text: item.name;
-                                            style: ChipStyle.overlay;
-                                            added: ScreenState.widget-on[item.i];
-                                            selected: ScreenState.widget-selected[item.i];
-                                            removable: ScreenState.widget-on[item.i];
-                                            enabled: ScreenState.step2-enabled;
-                                            clicked => { ScreenState.chip-clicked(item.i); }
-                                            removed => { ScreenState.chip-removed(item.i); }
-                                        }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: start;
-                                        for item in [
-                                            { i: 2, name: "DPI" },
-                                            { i: 3, name: "Profil" },
-                                        ]: Chip {
-                                            text: item.name;
-                                            style: ChipStyle.overlay;
-                                            added: ScreenState.widget-on[item.i];
-                                            selected: ScreenState.widget-selected[item.i];
-                                            removable: ScreenState.widget-on[item.i];
-                                            enabled: ScreenState.step2-enabled;
-                                            clicked => { ScreenState.chip-clicked(item.i); }
-                                            removed => { ScreenState.chip-removed(item.i); }
-                                        }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: start;
-                                        for item in [
-                                            { i: 4, name: "Tarih" },
-                                            { i: 5, name: "Yazı" },
-                                        ]: Chip {
+                                            min-width: 0px;
+                                            preferred-width: 0px;
+                                            horizontal-stretch: 1;
                                             text: item.name;
                                             style: ChipStyle.overlay;
                                             added: ScreenState.widget-on[item.i];
@@ -1028,16 +977,9 @@ export component ScreenPage inherits Rectangle {
                                         padding: 10px;
                                         spacing: 8px;
 
-                                        // Satır 1: Seçili öğe · ad · Boyut [SpinBox] · 7 renk karesi.
-                                        if steps-sv.visible-width >= 470px: HorizontalLayout {
+                                        // Satır 1: ad + Kaldır.
+                                        HorizontalLayout {
                                             spacing: 8px;
-                                            alignment: start;
-                                            Text {
-                                                text: "Seçili öğe";
-                                                color: Theme.muted;
-                                                font-size: 12px;
-                                                vertical-alignment: center;
-                                            }
                                             Text {
                                                 text: root.selected-widget-name;
                                                 color: Theme.fg;
@@ -1047,51 +989,21 @@ export component ScreenPage inherits Rectangle {
                                                 overflow: elide;
                                                 horizontal-stretch: 1;
                                             }
-                                            Text {
-                                                text: "Boyut";
-                                                color: Theme.muted;
-                                                font-size: 12px;
-                                                vertical-alignment: center;
-                                            }
-                                            SpinBox {
-                                                label: "Boyut";
-                                                minimum: 8;
-                                                maximum: 96;
-                                                width: 76px;
-                                                horizontal-stretch: 0;
-                                                value <=> ScreenState.widget-size;
-                                                edited(v) => { ScreenState.widget-resized(v); }
-                                                draft-changed(t) => { ScreenState.widget-size-draft(t); }
-                                            }
-                                            if ScreenState.widget-kind != 6: VerticalLayout {
-                                                alignment: center;
-                                                Swatches {
-                                                    picked(r, g, b) => { ScreenState.widget-color(r, g, b); }
-                                                }
+                                            Button {
+                                                flat: true;
+                                                text: "Kaldır";
+                                                clicked => { ScreenState.widget-delete(); }
                                             }
                                         }
 
-                                        if steps-sv.visible-width < 470px: VerticalLayout {
-                                            spacing: 8px;
+                                        // Satır 2: Boyut ve Renk.
+                                        HorizontalLayout {
+                                            spacing: 16px;
+                                            alignment: start;
                                             HorizontalLayout {
-                                                spacing: 6px;
+                                                spacing: 8px;
                                                 Text {
-                                                    text: "Seçili öğe";
-                                                    color: Theme.muted;
-                                                    font-size: 12px;
-                                                    vertical-alignment: center;
-                                                    horizontal-stretch: 0;
-                                                }
-                                                Text {
-                                                    text: root.selected-widget-name;
-                                                    color: Theme.fg;
-                                                    font-size: 13px;
-                                                    font-weight: 600;
-                                                    vertical-alignment: center;
-                                                    overflow: elide;
-                                                    horizontal-stretch: 1;
-                                                }
-                                                Text {
+                                                    width: 44px;
                                                     text: "Boyut";
                                                     color: Theme.muted;
                                                     font-size: 12px;
@@ -1109,15 +1021,31 @@ export component ScreenPage inherits Rectangle {
                                                     draft-changed(t) => { ScreenState.widget-size-draft(t); }
                                                 }
                                             }
-                                            if ScreenState.widget-kind != 6: Swatches {
-                                                picked(r, g, b) => { ScreenState.widget-color(r, g, b); }
+                                            if ScreenState.widget-kind != 6: HorizontalLayout {
+                                                spacing: 8px;
+                                                Text {
+                                                    text: "Renk";
+                                                    color: Theme.muted;
+                                                    font-size: 12px;
+                                                    vertical-alignment: center;
+                                                    horizontal-stretch: 0;
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 0;
+                                                    alignment: center;
+                                                    Swatches {
+                                                        picked(r, g, b) => { ScreenState.widget-color(r, g, b); }
+                                                    }
+                                                }
                                             }
                                         }
 
-                                        // Satır 2: Konum · ↖ ↗ ↙ ↘ ✛ · Kaldır + ok tuşları ipucu.
+                                        // Satır 3: Konum.
                                         HorizontalLayout {
-                                            spacing: 6px;
+                                            spacing: 8px;
+                                            alignment: start;
                                             Text {
+                                                width: 44px;
                                                 text: "Konum";
                                                 color: Theme.muted;
                                                 font-size: 12px;
@@ -1127,19 +1055,13 @@ export component ScreenPage inherits Rectangle {
                                             AlignBar {
                                                 aligned(i) => { ScreenState.widget-aligned(i); }
                                             }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            Button {
-                                                flat: true;
-                                                text: "Kaldır";
-                                                clicked => { ScreenState.widget-delete(); }
-                                            }
                                         }
 
                                         Hint {
                                             text: "Önizlemede sürükleyin ya da ok tuşlarıyla 1 px oynatın.";
                                         }
 
-                                        // Satır 3: Yazı seçiliyken tam genişlik metin kutusu.
+                                        // Yazı seçiliyken tam genişlik metin kutusu.
                                         if ScreenState.widget-kind == 5: TextField {
                                             text <=> ScreenState.widget-text;
                                             placeholder-text: "Yazılacak metin";
