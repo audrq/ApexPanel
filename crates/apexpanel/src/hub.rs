@@ -47,9 +47,39 @@ const ID_SCREEN: usize = 4;
 /// "Çıkış" sonrası ayar penceresinin kapanmasını bekleme turu.
 const ID_EXIT_WAIT: usize = 5;
 const EXIT_TICK_MS: u32 = 100;
-/// Pencere kapandıktan sonraki kaydın (`FLUSH_WAIT`) tamamı beklenir.
-const EXIT_WAIT: std::time::Duration =
-    crate::ui::FLUSH_WAIT.saturating_add(std::time::Duration::from_secs(1));
+/// Pencere kapandıktan sonraki kaydın (`FLUSH_WAIT`) ve bekçi payının tamamı beklenir.
+const EXIT_WAIT: std::time::Duration = crate::ui::SHUTDOWN_WAIT;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitStep {
+    Wait,
+    KillChild,
+    Quit,
+}
+
+/// Çıkış turu kararı: ayar süreci pencere açıkken ya da kapanış kaydını (`AYAR_KILIDI`
+/// mutex'i) hâlâ yaparken öldürülmez.
+fn exit_step(
+    now: std::time::Instant,
+    deadline: std::time::Instant,
+    child_alive: bool,
+    window_open: bool,
+    ui_running: bool,
+) -> ExitStep {
+    let open = child_alive || ui_running || window_open;
+    if open && now < deadline {
+        return ExitStep::Wait;
+    }
+    if child_alive && (window_open || ui_running) {
+        return ExitStep::Wait;
+    }
+    if child_alive {
+        ExitStep::KillChild
+    } else {
+        ExitStep::Quit
+    }
+}
+
 const SCREEN_TICK_MS: u32 = 10_000;
 /// Aygıt değişikliği ileti sağanağını tek `Rescan`'a indirger.
 const RESCAN_DELAY_MS: u32 = 300;
@@ -756,18 +786,30 @@ impl Hub {
             .as_mut()
             .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
         // Pencere kapandıktan sonra da süreç bekleyen kaydı gönderir: kilit süreç bitene dek durur.
-        let open = child_alive
-            || crate::ui::running()
-            || crate::winfront::window_exists(crate::ui::PENCERE_BASLIGI);
-        if open && std::time::Instant::now() < deadline {
-            return;
-        }
-        if let Some(c) = self.settings_child.as_mut().filter(|_| child_alive) {
-            let _ = c.kill();
-        }
-        // SAFETY: yalnızca ileti döngüsüne WM_QUIT kuyruklar.
-        unsafe {
-            PostQuitMessage(0);
+        let window_open = crate::winfront::window_exists(crate::ui::PENCERE_BASLIGI);
+        match exit_step(
+            std::time::Instant::now(),
+            deadline,
+            child_alive,
+            window_open,
+            crate::ui::running(),
+        ) {
+            ExitStep::Wait => {}
+            ExitStep::KillChild => {
+                if let Some(c) = self.settings_child.as_mut().filter(|_| child_alive) {
+                    let _ = c.kill();
+                }
+                // SAFETY: yalnızca ileti döngüsüne WM_QUIT kuyruklar.
+                unsafe {
+                    PostQuitMessage(0);
+                }
+            }
+            ExitStep::Quit => {
+                // SAFETY: yalnızca ileti döngüsüne WM_QUIT kuyruklar.
+                unsafe {
+                    PostQuitMessage(0);
+                }
+            }
         }
     }
 }
@@ -1210,6 +1252,40 @@ mod tests {
     fn no_warn_without_battery_or_thresholds() {
         assert!(!is_warn(None, &[20]));
         assert!(!is_warn(Some(1), &[]));
+    }
+
+    #[test]
+    fn exit_wait_is_shared_and_open_window_is_not_killed() {
+        assert_eq!(EXIT_WAIT, crate::ui::SHUTDOWN_WAIT);
+        assert!(EXIT_WAIT >= crate::ui::FLUSH_WAIT + crate::ui::WATCHDOG_GRACE);
+        let now = std::time::Instant::now();
+        let deadline = now + EXIT_WAIT;
+        assert_eq!(
+            exit_step(now, deadline, true, false, false),
+            ExitStep::Wait
+        );
+        assert_eq!(
+            exit_step(deadline, deadline, true, true, true),
+            ExitStep::Wait
+        );
+        // Pencere açıkken süre dolsa da çocuk süreç öldürülmez.
+        assert_eq!(
+            exit_step(deadline, deadline, true, true, false),
+            ExitStep::Wait
+        );
+        // Pencere kapansa da ayar süreci kapanış kaydı kilidini tutarken öldürülmez.
+        assert_eq!(
+            exit_step(deadline, deadline, true, false, true),
+            ExitStep::Wait
+        );
+        assert_eq!(
+            exit_step(deadline, deadline, true, false, false),
+            ExitStep::KillChild
+        );
+        assert_eq!(
+            exit_step(deadline, deadline, false, true, true),
+            ExitStep::Quit
+        );
     }
 
     #[test]

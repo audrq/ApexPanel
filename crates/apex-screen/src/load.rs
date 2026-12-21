@@ -144,10 +144,12 @@ fn scale_to_screen(
 }
 
 /// Her GIF karesini tuvale birleştirip `handle`e verir. `limit`: yalnız ilk N kare
-/// (önizleme için); `None`: tüm kareler (194 sınırı kaynağa uygulanır).
+/// (önizleme için); `None`: tüm kareler (194 sınırı kaynağa uygulanır). `cancelled`
+/// doğru döndüğünde çözümleme kareler arasında erken bitirilir.
 fn each_gif_frame(
     path: &Path,
     limit: Option<usize>,
+    cancelled: impl Fn() -> bool,
     mut handle: impl FnMut(&[u8], u32, u32, u8) -> Result<(), String>,
 ) -> Result<(), String> {
     check_file(path)?;
@@ -177,12 +179,18 @@ fn each_gif_frame(
     let mut count = 0usize;
     let mut frames = decoder.into_frames();
     loop {
+        if cancelled() {
+            return Err("GIF çözümü iptal edildi".into());
+        }
         if limit.is_some_and(|lim| count >= lim) {
             break;
         }
         let Some(next) = frames.next() else {
             break;
         };
+        if cancelled() {
+            return Err("GIF çözümü iptal edildi".into());
+        }
         if count >= MAX_GIF_FRAMES {
             return Err(format!(
                 "GIF en fazla {MAX_GIF_FRAMES} kare içerebilir: '{}'",
@@ -251,6 +259,9 @@ fn each_gif_frame(
                 }
             }
         }
+        if cancelled() {
+            return Err("GIF çözümü iptal edildi".into());
+        }
         handle(&canvas, logical_w, logical_h, delay_ms)?;
         count += 1;
     }
@@ -299,7 +310,7 @@ pub fn load_gif(
     offset_y: i16,
 ) -> Result<Vec<(Vec<u8>, u8)>, String> {
     let mut frames = Vec::new();
-    each_gif_frame(path, None, |canvas, w, h, delay_ms| {
+    each_gif_frame(path, None, || false, |canvas, w, h, delay_ms| {
         let rgb = scaled_frame(canvas, w, h, fit, zoom, offset_x, offset_y)?;
         frames.push((rgb, delay_ms));
         Ok(())
@@ -311,7 +322,7 @@ pub fn load_gif(
 /// okur; yalnız ilk kare çözülür. Önizleme, gönderilecek ilk kareyle aynı kaynaktan çizilir.
 pub fn load_gif_first(path: &Path) -> Result<RgbaImage, String> {
     let mut first = None;
-    each_gif_frame(path, Some(1), |canvas, w, h, _| {
+    each_gif_frame(path, Some(1), || false, |canvas, w, h, _| {
         let img = RgbaImage::from_raw(w, h, canvas.to_vec())
             .ok_or_else(|| "GIF karesi okunamadı".to_string())?;
         first = Some(render::shrink(img));
@@ -349,16 +360,18 @@ fn source_bounds(raw: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
 /// GIF dosyasını bir kez çözer: ilk kare hazır olunca `on_first` çağrılır, ardından
 /// tüm karelerin kaynak dikdörtgeni ve üç akıcılık seçeneğinin kare sayıları hesaplanır.
 /// Kareler ölçeklenmiş halde bellekte tutulmaz; 194 kaynak kare sınırı geçerlidir.
+/// `cancelled` doğru döndüğünde çözümleme kareler arasında iptal edilir.
 pub fn analyze_gif(
     path: &Path,
     on_first: impl FnOnce(&RgbaImage),
+    cancelled: impl Fn() -> bool,
 ) -> Result<GifAnalysis, String> {
     let mut frames: Vec<(Vec<u8>, u8)> = Vec::new();
     let mut first: Option<RgbaImage> = None;
     let mut on_first = Some(on_first);
     let mut bounds: Option<(u32, u32, u32, u32)> = None;
     let mut blank = false;
-    each_gif_frame(path, None, |canvas, w, h, delay_ms| {
+    each_gif_frame(path, None, cancelled, |canvas, w, h, delay_ms| {
         let (sw, sh) = render::cached_dimensions(w, h);
         let prepared = if (sw, sh) == (w, h) {
             None
@@ -446,6 +459,16 @@ pub fn count_gif_frames(data: &[u8]) -> Result<usize, String> {
     }
     if data.len() < 13 {
         return Err("GIF dosyası eksik".into());
+    }
+    let logical_w = u16::from_le_bytes([data[6], data[7]]);
+    let logical_h = u16::from_le_bytes([data[8], data[9]]);
+    if logical_w == 0 || logical_h == 0 {
+        return Err(format!("GIF boyutu geçersiz: {logical_w}x{logical_h}"));
+    }
+    if u32::from(logical_w) > MAX_GIF_EDGE || u32::from(logical_h) > MAX_GIF_EDGE {
+        return Err(format!(
+            "GIF kenarı çok büyük (en fazla {MAX_GIF_EDGE} piksel olabilir): {logical_w}x{logical_h}"
+        ));
     }
     let packed = data[10];
     let mut p = 13usize;
@@ -849,10 +872,14 @@ mod tests {
         assert_eq!(count_gif_frames(&std::fs::read(&path).unwrap()), Ok(2));
         assert_eq!(count_gif_frames(b"GIF89a"), Err("GIF dosyası eksik".into()));
         let mut first_seen = 0;
-        let analysis = analyze_gif(&path, |first| {
-            first_seen += 1;
-            assert_eq!(first.dimensions(), (1, 1));
-        })
+        let analysis = analyze_gif(
+            &path,
+            |first| {
+                first_seen += 1;
+                assert_eq!(first.dimensions(), (1, 1));
+            },
+            || false,
+        )
         .unwrap();
         assert_eq!(first_seen, 1);
         assert_eq!(analysis.source_frames, 2);
@@ -867,6 +894,57 @@ mod tests {
                 bottom: 1
             })
         );
+    }
+
+    #[test]
+    fn count_gif_frames_checks_dimensions_and_rejects_missing_trailer() {
+        let mut gif = make_gif(2, 10);
+        assert_eq!(gif.pop(), Some(0x3B));
+        assert!(count_gif_frames(&gif).is_err(), "sonlandırıcısız GIF reddedilmeli");
+        let t = TmpDir::new("no-trailer");
+        let path = t.0.join("sonlandiricisiz.gif");
+        std::fs::write(&path, &gif).unwrap();
+        assert!(
+            load_gif(&path, Fit::Contain, 100, 0, 0).is_err(),
+            "asıl çözücü de sonlandırıcısız GIF'i reddeder"
+        );
+
+        let mut wide = make_gif(2, 10);
+        wide[6..8].copy_from_slice(&2049u16.to_le_bytes());
+        assert!(count_gif_frames(&wide).unwrap_err().contains("2048"));
+        let mut tall = make_gif(2, 10);
+        tall[8..10].copy_from_slice(&2049u16.to_le_bytes());
+        assert!(count_gif_frames(&tall).unwrap_err().contains("2048"));
+        let mut zero = make_gif(2, 10);
+        zero[6..8].copy_from_slice(&0u16.to_le_bytes());
+        assert!(count_gif_frames(&zero).unwrap_err().contains("boyutu"));
+    }
+
+    #[test]
+    fn analyze_gif_stops_early_when_cancelled() {
+        let t = TmpDir::new("gif-cancel");
+        let path = t.0.join("uzun.gif");
+        std::fs::write(&path, make_gif(194, 10)).unwrap();
+        let cancel = std::cell::Cell::new(false);
+        let checked = std::cell::Cell::new(0u32);
+        let first_seen = std::cell::Cell::new(false);
+        let err = match analyze_gif(
+            &path,
+            |_| {
+                first_seen.set(true);
+                cancel.set(true);
+            },
+            || {
+                checked.set(checked.get() + 1);
+                cancel.get()
+            },
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("iptal edilen çözümleme başarılı dönmemeli"),
+        };
+        assert!(err.contains("iptal"), "{err}");
+        assert!(first_seen.get(), "ilk kareden sonra iptal edilmeli");
+        assert!(checked.get() <= 4, "çok fazla iptal denetimi: {}", checked.get());
     }
 
     #[test]

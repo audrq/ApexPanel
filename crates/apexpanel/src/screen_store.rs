@@ -440,14 +440,14 @@ impl ScreenCtl {
         }
         let data = std::fs::read(path).map_err(|e| format!("GIF okunamadı: {e}"))?;
         // Geçerli bir GIF 2'den az veya 194'ten çok kare içeriyorsa işi kabul etme
-        // (tek karelik GIF sabit resim akışına yönlendirilir).
-        if let Ok(frames) = apex_screen::count_gif_frames(&data) {
-            if frames < 2 {
-                return Err("GIF en az 2 kare olmalı".into());
-            }
-            if frames > 194 {
-                return Err(format!("GIF en fazla 194 kare içerebilir: '{path}'"));
-            }
+        // (tek karelik GIF sabit resim akışına yönlendirilir). Doğrulama sayacı artırmadan,
+        // resmi silmeden ve bekleme işini başlatmadan önce yapılır.
+        let frames = apex_screen::count_gif_frames(&data)?;
+        if frames < 2 {
+            return Err("GIF en az 2 kare olmalı".into());
+        }
+        if frames > 194 {
+            return Err(format!("GIF en fazla 194 kare içerebilir: '{path}'"));
         }
         // Hub istemciden gelen değerleri kırpar (zoom 100..=800, makul kaydırma).
         let zoom = clamp_zoom(zoom);
@@ -617,6 +617,37 @@ mod tests {
         }
     }
 
+    /// Geçerli en küçük GIF: 1×1, istenen sayıda kare.
+    fn make_gif(frame_count: usize) -> Vec<u8> {
+        let mut b: Vec<u8> = Vec::new();
+        b.extend_from_slice(b"GIF89a");
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.push(0xF0);
+        b.push(0);
+        b.push(0);
+        b.extend_from_slice(&[0, 0, 0, 255, 255, 255]);
+        for _ in 0..frame_count {
+            b.extend_from_slice(&[0x21, 0xF9, 4, 0]);
+            b.extend_from_slice(&10u16.to_le_bytes());
+            b.extend_from_slice(&[0, 0]);
+            b.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
+            b.push(2);
+            b.push(2);
+            b.extend_from_slice(&[0x4C, 0x01]);
+            b.push(0);
+        }
+        b.push(0x3B);
+        b
+    }
+
+    fn gif_err(r: Result<Outcome, String>) -> String {
+        match r {
+            Err(e) => e,
+            Ok(_) => panic!("GIF kabul edilmemeliydi"),
+        }
+    }
+
     fn cfg(kind: WidgetKind) -> ScreenCfg {
         ScreenCfg {
             designs: vec![Design {
@@ -740,13 +771,93 @@ mod tests {
         };
         assert!(err.contains("en az 2"), "{err}");
         assert_eq!(c.status(&cfg(WidgetKind::Dpi), now(0)).writes_total, 0);
+        // Bozuk ya da geçersiz yapıdaki GIF sayacı artırmadan reddedilir.
+        let path = t.0.join("bozuk.gif");
+        std::fs::write(&path, b"GIF degil").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let mut c = ScreenCtl::new(t.0.clone(), now(0));
+        assert!(c
+            .send_gif(
+                &path,
+                Fit::Contain,
+                GifQuality::Full,
+                100,
+                0,
+                0,
+                false,
+                false,
+                now(0)
+            )
+            .is_err());
+        let st = c.status(&cfg(WidgetKind::Dpi), now(0));
+        assert_eq!(st.writes_total, 0);
+        assert!(!st.busy);
+        assert_eq!(st.gif, None);
+
+        // 1×1 ama 2048'den büyük ya da 0 kenarlı GIF'lere de sayaç artmadan hata.
+        for (w, h) in [(2049u16, 1u16), (1, 2049), (0, 1), (1, 0)] {
+            let mut bytes = make_gif(2);
+            bytes[6..8].copy_from_slice(&w.to_le_bytes());
+            bytes[8..10].copy_from_slice(&h.to_le_bytes());
+            let p = t.0.join(format!("boyut-{w}x{h}.gif"));
+            std::fs::write(&p, bytes).unwrap();
+            let err = gif_err(c.send_gif(
+                &p.to_string_lossy(),
+                Fit::Contain,
+                GifQuality::Full,
+                100,
+                0,
+                0,
+                false,
+                false,
+                now(0),
+            ));
+            assert!(err.contains("GIF"), "{err}");
+            assert_eq!(c.status(&cfg(WidgetKind::Dpi), now(0)).writes_total, 0);
+        }
+
+        // 195 kareli GIF de sınır aşımı nedeniyle sayaç artmadan reddedilir.
+        let p = t.0.join("cok.gif");
+        std::fs::write(&p, make_gif(195)).unwrap();
+        let err = gif_err(c.send_gif(
+            &p.to_string_lossy(),
+            Fit::Contain,
+            GifQuality::Full,
+            100,
+            0,
+            0,
+            false,
+            false,
+            now(0),
+        ));
+        assert!(err.contains("194"), "{err}");
+        assert_eq!(c.status(&cfg(WidgetKind::Dpi), now(0)).writes_total, 0);
+
+        // Sonlandırıcı baytı eksik GIF'i asıl çözücü de reddettiğinden sayaç artmadan hata.
+        let mut bytes = make_gif(2);
+        assert_eq!(bytes.pop(), Some(0x3B));
+        let p = t.0.join("sonlandiricisiz.gif");
+        std::fs::write(&p, bytes).unwrap();
+        let err = gif_err(c.send_gif(
+            &p.to_string_lossy(),
+            Fit::Contain,
+            GifQuality::Full,
+            100,
+            0,
+            0,
+            false,
+            false,
+            now(0),
+        ));
+        assert!(err.contains("GIF"), "{err}");
+        assert_eq!(c.status(&cfg(WidgetKind::Dpi), now(0)).writes_total, 0);
     }
 
     #[test]
     fn gif_preview_is_saved_as_gif_png_for_thumbnails() {
         let t = Tmp::new("gif-thumb");
         let path = t.0.join("a.gif");
-        std::fs::write(&path, "GIF89a").unwrap();
+        std::fs::write(&path, make_gif(2)).unwrap();
         let path = path.to_string_lossy().into_owned();
         let mut c = ScreenCtl::new(t.0.clone(), now(0));
         assert!(matches!(
@@ -776,7 +887,7 @@ mod tests {
     fn successful_gif_forgets_layer_hashes() {
         let t = Tmp::new("gifhash");
         let path = t.0.join("a.gif");
-        std::fs::write(&path, "GIF89a").unwrap();
+        std::fs::write(&path, make_gif(2)).unwrap();
         let path = path.to_string_lossy().into_owned();
         let cfg = cfg(WidgetKind::Dpi);
         let mut c = ScreenCtl::new(t.0.clone(), now(0));
@@ -845,7 +956,7 @@ mod tests {
     fn gif_is_accepted_with_default_config() {
         let t = Tmp::new("gif");
         let path = t.0.join("a.gif");
-        std::fs::write(&path, "GIF89a").unwrap();
+        std::fs::write(&path, make_gif(2)).unwrap();
         let path = path.to_string_lossy().into_owned();
         let mut c = ScreenCtl::new(t.0.clone(), now(0));
         assert!(matches!(
@@ -885,7 +996,7 @@ mod tests {
         // Aynı dosya, farklı ayar: "aynı içerik" sayılmaz; değerler kırpılır.
         let t = Tmp::new("gif-hash");
         let path = t.0.join("a.gif");
-        std::fs::write(&path, "GIF89a").unwrap();
+        std::fs::write(&path, make_gif(2)).unwrap();
         let path = path.to_string_lossy().into_owned();
         let mut c = ScreenCtl::new(t.0.clone(), now(0));
         assert!(matches!(
