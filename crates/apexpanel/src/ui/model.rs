@@ -1,9 +1,7 @@
 //! Ayar penceresinin düzenleme durumu (Slint'siz, birim testli): yerel `Config` kopyası, düzenlenen
 //! profil ve "kaydedilmedi" bayrağı; DPI kademesi düzenleme yardımcıları.
 
-use super::client::ClientError;
 use crate::config::{Config, GameBinding, OsdPosition, Profile, ScreenCfg, MAX_STAGES};
-use crate::ipc::StatusData;
 use crate::logic::screen_policy::MIN_AUTO_MINUTES;
 use apex_screen::{Design, Widget, WidgetKind};
 
@@ -694,42 +692,6 @@ fn backup_stamp(name: &str) -> Option<(u32, u32, u32, u32, u32)> {
     ))
 }
 
-/// Durum şeridi: (ana satır, bağlı mı, hata satırı). Hata satırı yalnızca `last_error` doluyken.
-pub fn status_line(r: &Result<StatusData, ClientError>) -> (String, bool, Option<String>) {
-    match r {
-        Err(e) => (e.to_string(), false, None),
-        Ok(st) => {
-            let err = st.last_error.clone().filter(|e| !e.is_empty());
-            if st.driver_conflict && st.driver_leftover {
-                return (
-                    "iot_driver süreci açık — yazma durduruldu".into(),
-                    false,
-                    err,
-                );
-            }
-            if st.driver_conflict {
-                return (
-                    "Orijinal sürücü çalışıyor — yazma durduruldu".into(),
-                    false,
-                    err,
-                );
-            }
-            if !st.connected {
-                return ("Bağlı değil".into(), false, err);
-            }
-            if !st.mouse_awake {
-                return ("Fare uyuyor".into(), true, err);
-            }
-            let mut t = String::from("Bağlı");
-            if let Some(b) = st.battery {
-                t.push_str(&format!(" · Pil %{b}"));
-            }
-            t.push_str(&format!(" · Profil: {}", st.active_profile));
-            (t, true, err)
-        }
-    }
-}
-
 fn default_selection(cfg: &Config) -> String {
     if cfg.profile(&cfg.default_profile).is_some() {
         cfg.default_profile.clone()
@@ -832,44 +794,6 @@ mod tests {
         assert_eq!(p.dpi_stages[0], 50);
         set_stage(&mut p, 9, 800);
         assert_eq!(p.dpi_stages.len(), 2);
-    }
-
-    #[test]
-    fn status_line_cases() {
-        let st = |f: &dyn Fn(&mut StatusData)| {
-            let mut s = StatusData {
-                connected: true,
-                mouse_awake: true,
-                battery: Some(80),
-                active_profile: "CS2".into(),
-                ..Default::default()
-            };
-            f(&mut s);
-            status_line(&Ok(s))
-        };
-        assert_eq!(
-            st(&|_| {}),
-            ("Bağlı · Pil %80 · Profil: CS2".into(), true, None)
-        );
-        assert_eq!(st(&|s| s.battery = None).0, "Bağlı · Profil: CS2");
-        assert_eq!(st(&|s| s.mouse_awake = false).0, "Fare uyuyor");
-        assert_eq!(st(&|s| s.connected = false).0, "Bağlı değil");
-        let c = st(&|s| {
-            s.connected = false;
-            s.driver_conflict = true;
-            s.last_error = Some("x".into());
-        });
-        assert_eq!(c.0, "Orijinal sürücü çalışıyor — yazma durduruldu");
-        assert_eq!(c.2.as_deref(), Some("x"));
-        let l = st(&|s| {
-            s.driver_conflict = true;
-            s.driver_leftover = true;
-        });
-        assert_eq!(l.0, "iot_driver süreci açık — yazma durduruldu");
-        assert_eq!(
-            status_line(&Err(ClientError::NoServer)),
-            ("Arka plan çalışmıyor".into(), false, None)
-        );
     }
 
     #[test]

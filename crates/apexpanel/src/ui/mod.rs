@@ -5,6 +5,8 @@ mod about_page;
 mod battery_page;
 mod bridge;
 mod client;
+#[cfg(any(debug_assertions, test))]
+mod devopts;
 mod filedlg;
 mod keys;
 mod keys_page;
@@ -12,6 +14,7 @@ mod model;
 mod mouse_page;
 mod profiles_page;
 mod screen_page;
+mod view;
 
 use crate::ipc::{PipeRequest, PipeResponse, StatusData, PIPE_NAME};
 use bridge::Bridge;
@@ -67,13 +70,6 @@ const APPLY_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
 /// Kapanışta kaydın cevabı için en uzun bekleme.
 pub(crate) const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Alt şeritteki durum metni; `pending` iken düğmeler gizlenir.
-fn set_status(win: &AppWindow, pending: bool, text: &str, error: bool) {
-    win.set_auto_pending(pending);
-    win.set_apply_status(text.into());
-    win.set_apply_error(error);
-}
-
 type Done = Box<dyn FnOnce(&Rc<Shell>, Result<PipeResponse, ClientError>)>;
 
 thread_local! {
@@ -107,6 +103,16 @@ pub struct Shell {
     seen: RefCell<Option<crate::config::Config>>,
     /// Cevabı beklenen kayıt.
     inflight: RefCell<Option<crate::config::Config>>,
+    /// Alt durum satırının kaynağı olan son uygulama durumu.
+    apply: RefCell<view::Apply>,
+    /// Kullanıcıya yönelik bilgi/hata bandı: (metin, hata mı, yeniden dene düğmesi).
+    banner: RefCell<(String, bool, bool)>,
+    /// Son durum cevabındaki hub hatası.
+    hub_error: RefCell<Option<String>>,
+    /// Kullanıcının "Kapat" ile susturduğu hub hatası.
+    dismissed_hub: RefCell<Option<String>>,
+    /// Son alınan hub durumu (yeniden uygulama ve Genel bakış için).
+    last_status: RefCell<Option<StatusData>>,
     /// "Ekran" sayfasının geçici durumu.
     screen: screen_page::View,
 }
@@ -143,11 +149,81 @@ impl Shell {
         }
     }
 
-    /// Bilgi çubuğunu gösterir (`error` kırmızımsı); boş metin gizler.
+    /// Bilgi/hata bandını gösterir (`error` kırmızımsı); boş metin bilgiyi temizler.
     pub fn info(&self, text: impl Into<String>, error: bool) {
+        *self.banner.borrow_mut() = (text.into(), error, false);
+        self.show_banner();
+    }
+
+    /// Yeniden dene düğmeli hata bandı gösterir.
+    fn info_retry(&self, text: String) {
+        *self.banner.borrow_mut() = (text, true, true);
+        self.show_banner();
+    }
+
+    /// Bilgi/hata iletisi ve kapatılmamış hub hatasına göre üst bandı günceller.
+    fn show_banner(&self) {
+        let Some(w) = self.win.upgrade() else {
+            return;
+        };
+        let (text, err, retry) = &*self.banner.borrow();
+        let hub = self.hub_error.borrow();
+        let dis = self.dismissed_hub.borrow();
+        let v = view::banner_view(text, *err, *retry, hub.as_deref(), dis.as_deref());
+        let s = w.global::<ShellState>();
+        s.set_banner_text(v.text.into());
+        s.set_banner_kind(v.kind);
+        s.set_banner_retry(v.retry);
+    }
+
+    /// Mevcut uygulama durumu ve bağlantı bilgisine göre alt durum satırını yazar.
+    fn refresh_status_bar(&self) {
+        let Some(w) = self.win.upgrade() else {
+            return;
+        };
+        let s = w.global::<ShellState>();
+        let v = view::status_view(&self.apply.borrow(), s.get_connected());
+        s.set_status_text(v.text.into());
+        s.set_status_kind(v.kind);
+        s.set_status_actions(v.actions);
+        s.set_status_save(v.save);
+    }
+
+    fn set_apply(&self, a: view::Apply) {
+        *self.apply.borrow_mut() = a;
+        self.refresh_status_bar();
+    }
+
+    /// Ekran değişikliği kaydedilmemişse onu korur; yoksa uygulama saatini döndürür.
+    fn applied_or_unsaved(&self) -> view::Apply {
+        if self.state.borrow().screen_unsaved() {
+            view::Apply::Unsaved
+        } else {
+            let now = crate::screen_store::local_now().0;
+            view::Apply::Applied {
+                hour: now.hour,
+                minute: now.minute,
+            }
+        }
+    }
+
+    /// Ekran tuvali sürüklenirken/metin düzenlenirken `dirty` ve kaydedilmemiş durumunu eşitler.
+    pub fn sync_screen_dirty(&self) {
+        let (dirty, screen_unsaved) = {
+            let st = self.state.borrow();
+            (st.dirty, st.screen_unsaved())
+        };
         if let Some(w) = self.win.upgrade() {
-            w.set_info_text(text.into().into());
-            w.set_info_error(error);
+            w.global::<ShellState>().set_dirty(dirty);
+        }
+        if !self.saving.get()
+            && screen_unsaved
+            && !matches!(
+                *self.apply.borrow(),
+                view::Apply::Pending | view::Apply::Failed | view::Apply::Blocked(_)
+            )
+        {
+            self.set_apply(view::Apply::Unsaved);
         }
     }
 
@@ -185,7 +261,7 @@ impl Shell {
             return;
         };
         let st = self.state.borrow();
-        win.set_dirty(st.dirty);
+        win.global::<ShellState>().set_dirty(st.dirty);
         let names = st.profile_names();
         mouse_page::refresh(&win, &names, &st.selected, st.profile());
         keys_page::refresh(&win, &names, &st.selected, st.profile());
@@ -194,7 +270,7 @@ impl Shell {
         let ready = self.loaded.get() && !st.cfg.profiles.is_empty();
         screen_page::refresh(self, &win, &st, ready);
         battery_page::refresh(&win, &st, ready);
-        about_page::refresh(&win, &st, self.background_running.get());
+        about_page::refresh(&win, &st);
         drop(st);
         self.schedule_apply(&win);
     }
@@ -210,11 +286,16 @@ impl Shell {
             self.debounce.stop();
             self.seen.replace(None);
             if !self.saving.get() {
-                let mut st = self.state.borrow_mut();
-                st.dirty = st.cfg != st.saved;
-                win.set_dirty(st.dirty);
-                if win.get_auto_pending() {
-                    set_status(win, false, "", false);
+                let (dirty, screen_unsaved) = {
+                    let mut st = self.state.borrow_mut();
+                    st.dirty = st.cfg != st.saved;
+                    (st.dirty, st.screen_unsaved())
+                };
+                win.global::<ShellState>().set_dirty(dirty);
+                if screen_unsaved {
+                    self.set_apply(view::Apply::Unsaved);
+                } else if !matches!(*self.apply.borrow(), view::Apply::Applied { .. }) {
+                    self.set_apply(view::Apply::Idle);
                 }
             }
             return;
@@ -223,7 +304,7 @@ impl Shell {
             return;
         }
         self.seen.replace(next);
-        set_status(win, true, "Uygulanıyor…", false);
+        self.set_apply(view::Apply::Pending);
         self.debounce
             .start(slint::TimerMode::SingleShot, APPLY_DELAY, || {
                 if let Some(sh) = SHELL.with(|s| s.borrow().clone()) {
@@ -258,9 +339,7 @@ impl Shell {
             return;
         };
         if let Some(why) = self.blocked() {
-            if let Some(w) = self.win.upgrade() {
-                set_status(&w, false, &why, true);
-            }
+            self.set_apply(view::Apply::Blocked(why));
             return;
         }
         let original = sent.clone();
@@ -269,6 +348,43 @@ impl Shell {
             move |st, returned| st.apply_auto_saved(&original, returned),
             |_, _| {},
         );
+    }
+
+    /// Başarısız uygulamayı ya da hub hatasını yeniden dener (ekranı/flash'ı yazmaz).
+    fn retry(self: &Rc<Self>) {
+        if self.saving.get() {
+            return;
+        }
+        if self.state.borrow().auto_save_config().is_some() {
+            self.seen.replace(None);
+            self.auto_save();
+            return;
+        }
+        let profile = self
+            .last_status
+            .borrow()
+            .as_ref()
+            .map(|s| s.active_profile.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| {
+                let st = self.state.borrow();
+                (!st.cfg.default_profile.is_empty()).then(|| st.cfg.default_profile.clone())
+            });
+        if let Some(name) = profile {
+            self.set_apply(view::Apply::Pending);
+            self.request(PipeRequest::ApplyProfile { name }, |sh, res| {
+                match Shell::ok_data(res) {
+                    Ok(_) => {
+                        sh.info("", false);
+                        sh.set_apply(sh.applied_or_unsaved());
+                    }
+                    Err(e) => {
+                        sh.set_apply(view::Apply::Failed);
+                        sh.info_retry(format!("Uygulanamadı: {e}"));
+                    }
+                }
+            });
+        }
     }
 
     /// Pencere kapandı: bekleyen değişikliği gönderir ve süren kaydın bitmesini bekler. Olay
@@ -296,25 +412,49 @@ impl Shell {
 
     fn handle_status(self: &Rc<Self>, r: Result<StatusData, ClientError>) {
         let running = r.is_ok();
-        let (text, connected, err) = model::status_line(&r);
-        if let Some(w) = self.win.upgrade() {
-            w.set_status_text(text.into());
-            w.set_connected(connected);
-            w.set_error_text(err.unwrap_or_default().into());
-            let st = r.as_ref().ok();
-            w.set_driver_conflict(st.is_some_and(|s| s.driver_conflict));
-            w.set_driver_leftover(st.is_some_and(|s| s.driver_leftover));
-            about_page::refresh(&w, &self.state.borrow(), running);
-        }
-        self.background_running.set(running);
-        // Etkin profil değişince Profiller sayfasındaki "şu an farede" işareti güncellenir.
-        // Fare bağlı değilken arka plan yine son profil adını bildirir; o zaman işaret gösterilmez.
+        let cv = view::conn_view(&r);
+        // Fare bağlı değilken ya da çakışma varken etkin profil işareti gösterilmez.
         let active = r
             .as_ref()
             .ok()
             .filter(|s| s.connected && !s.driver_conflict)
             .map(|s| s.active_profile.clone())
             .unwrap_or_default();
+        let hub_err = r
+            .as_ref()
+            .ok()
+            .and_then(|s| s.last_error.clone())
+            .filter(|e| !e.is_empty());
+
+        *self.last_status.borrow_mut() = r.as_ref().ok().cloned();
+        self.background_running.set(running);
+
+        let hub_changed = *self.hub_error.borrow() != hub_err;
+        if hub_changed {
+            if hub_err.is_none() {
+                *self.dismissed_hub.borrow_mut() = None;
+            }
+            *self.hub_error.borrow_mut() = hub_err;
+        }
+
+        if let Some(w) = self.win.upgrade() {
+            let s = w.global::<ShellState>();
+            s.set_connected(cv.connected);
+            s.set_stand(cv.stand);
+            s.set_background_running(running);
+            s.set_conn_title(cv.title.into());
+            s.set_conn_detail(cv.detail.into());
+            s.set_active_profile(active.as_str().into());
+            let st = r.as_ref().ok();
+            s.set_driver_conflict(st.is_some_and(|s| s.driver_conflict));
+            s.set_driver_leftover(st.is_some_and(|s| s.driver_leftover));
+            about_page::refresh(&w, &self.state.borrow());
+        }
+        self.refresh_status_bar();
+        if hub_changed {
+            self.show_banner();
+        }
+
         let changed = self.active_profile.borrow().as_str() != active.as_str();
         if changed {
             *self.active_profile.borrow_mut() = active;
@@ -378,6 +518,7 @@ impl Shell {
             return;
         }
         if let Some(why) = self.blocked() {
+            self.set_apply(view::Apply::Blocked(why.clone()));
             self.info(why, true);
             return;
         }
@@ -424,10 +565,7 @@ impl Shell {
     ) {
         self.saving.set(true);
         self.inflight.replace(Some(sent.clone()));
-        if let Some(w) = self.win.upgrade() {
-            w.set_saving(true);
-            set_status(&w, true, "Uygulanıyor…", false);
-        }
+        self.set_apply(view::Apply::Pending);
         self.request(
             PipeRequest::SetConfig {
                 config: Box::new(sent),
@@ -436,17 +574,12 @@ impl Shell {
                 sh.saving.set(false);
                 let sent = sh.inflight.take();
                 sh.save_gen.set(sh.save_gen.get() + 1);
-                if let Some(w) = sh.win.upgrade() {
-                    w.set_saving(false);
-                }
                 let mut ok = false;
                 match Shell::ok_data(res) {
                     Err(e) => {
                         let text = format!("Kaydedilemedi: {e}");
-                        if let Some(w) = sh.win.upgrade() {
-                            set_status(&w, false, &text, true);
-                        }
-                        sh.info(text, true);
+                        sh.set_apply(view::Apply::Failed);
+                        sh.info_retry(text);
                         // Arada yeni düzenleme yapıldıysa o da gönderilir; aynısı yinelenmez.
                         if sent.is_some_and(|s| sh.state.borrow().has_unsent(&s)) {
                             sh.seen.replace(None);
@@ -465,9 +598,7 @@ impl Shell {
                             Some(returned) => {
                                 apply(&mut sh.state.borrow_mut(), returned);
                                 sh.seen.replace(None);
-                                if let Some(w) = sh.win.upgrade() {
-                                    set_status(&w, false, "Uygulandı", false);
-                                }
+                                sh.set_apply(sh.applied_or_unsaved());
                                 sh.refresh_all();
                                 if !warnings.is_empty() {
                                     sh.info(format!("Kaydedildi. {}", warnings.join(" · ")), false);
@@ -475,9 +606,8 @@ impl Shell {
                                 ok = true;
                             }
                             None => {
-                                if let Some(w) = sh.win.upgrade() {
-                                    set_status(&w, false, "Kaydedildi ama cevap çözülemedi.", true);
-                                }
+                                sh.set_apply(view::Apply::Failed);
+                                sh.info_retry("Kaydedildi ama cevap çözülemedi.".into());
                             }
                         }
                     }
@@ -488,17 +618,23 @@ impl Shell {
     }
 
     fn install(self: &Rc<Self>, win: &AppWindow) {
+        let s = win.global::<ShellState>();
+        s.set_version(env!("CARGO_PKG_VERSION").into());
+
         let sh = self.clone();
-        win.on_save_clicked(move || sh.save());
+        s.on_save_clicked(move || sh.save());
         let sh = self.clone();
-        win.on_revert_clicked(move || {
+        s.on_retry_clicked(move || sh.retry());
+        let sh = self.clone();
+        s.on_revert_clicked(move || {
             sh.state.borrow_mut().revert();
             sh.reset_transient();
             sh.info("", false);
+            sh.set_apply(view::Apply::Idle);
             sh.refresh_all();
         });
         let sh = self.clone();
-        win.on_kill_helper_clicked(move || {
+        s.on_kill_helper_clicked(move || {
             sh.request(PipeRequest::KillHelper, |sh, res| {
                 if let Err(e) = Shell::ok_data(res) {
                     sh.info(e, true);
@@ -506,7 +642,14 @@ impl Shell {
             });
         });
         let sh = self.clone();
-        win.on_info_dismissed(move || sh.info("", false));
+        s.on_banner_dismissed(move || {
+            if sh.banner.borrow().0.is_empty() {
+                *sh.dismissed_hub.borrow_mut() = sh.hub_error.borrow().clone();
+            } else {
+                *sh.banner.borrow_mut() = (String::new(), false, false);
+            }
+            sh.show_banner();
+        });
     }
 }
 
@@ -553,6 +696,11 @@ pub fn run() -> i32 {
         debounce: Default::default(),
         seen: RefCell::new(None),
         inflight: RefCell::new(None),
+        apply: RefCell::new(view::Apply::Idle),
+        banner: RefCell::new((String::new(), false, false)),
+        hub_error: RefCell::new(None),
+        dismissed_hub: RefCell::new(None),
+        last_status: RefCell::new(None),
         screen: Default::default(),
     });
     SHELL.with(|s| *s.borrow_mut() = Some(shell.clone()));
@@ -564,6 +712,25 @@ pub fn run() -> i32 {
     battery_page::install(&shell, &pencere);
     about_page::install(&shell, &pencere);
     shell.refresh_all();
+
+    #[cfg(debug_assertions)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        let opts = devopts::parse(&args);
+        if let Some(page) = opts.page {
+            pencere.global::<ShellState>().set_page(page);
+        }
+        if let Some(dark) = opts.dark {
+            pencere
+                .global::<Theme>()
+                .set_force_scheme(if dark { 2 } else { 1 });
+        }
+        if let Some((w, h)) = opts.size {
+            pencere
+                .window()
+                .set_size(slint::LogicalSize::new(w as f32, h as f32));
+        }
+    }
 
     // İlk durum ve config yoklamayı beklemeden istenir (yoklama 1 sn sonra başlar).
     shell.request(PipeRequest::Status, |sh, res| {

@@ -495,6 +495,7 @@ impl Hub {
             active_stage: d.active_stage,
             config_broken: self.config_broken,
             last_error: self.last_error.clone(),
+            via_receiver: self.device.as_ref().map(|d| d.screen),
         }
     }
 

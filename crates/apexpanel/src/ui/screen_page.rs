@@ -2,7 +2,7 @@
 //! parçasının çizdiği kodla), eklenen öğeler, gönderme ve ilerleme yoklaması.
 
 use super::model::{Drag, EditState};
-use super::{filedlg, AppWindow, ScreenState, ScreenThumb, Shell};
+use super::{filedlg, AppWindow, ScreenState, ScreenThumb, Shell, ShellState};
 use crate::ipc::{PipeRequest, ScreenStatus, StatusData};
 use apex_screen::{Background, Design, Fit, Renderer, Values, WidgetKind};
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 /// `app.slint` sayfa listesindeki sıra.
-const PAGE: i32 = 3;
+const PAGE: i32 = 4;
 /// Öğe türleri; sıra `screen.slint`teki "ekle" düğmeleri ve `widget-kind` ile aynı. Son tür
 /// (resim) eklenmez, yalnızca eski config'te bulunabilir.
 const KINDS: [WidgetKind; 7] = [
@@ -378,9 +378,7 @@ fn edit(sh: &Shell, f: impl FnOnce(&mut EditState)) {
 
 /// Sürükleme ve kaydırıcı sırasında: yalnızca tuval ve "kaydedilmedi" durumu.
 fn redraw(sh: &Shell) {
-    if let Some(w) = sh.win.upgrade() {
-        w.set_dirty(sh.state.borrow().dirty);
-    }
+    sh.sync_screen_dirty();
     draw(sh);
 }
 
@@ -392,7 +390,7 @@ fn draw(sh: &Shell) {
 
 /// Tuvali ve seçim çerçevesini çizer (sayfa görünmüyorsa atlanır: yazı tipi yüklenmesin).
 fn draw_with(sh: &Shell, win: &AppWindow, st: &EditState) {
-    if win.get_current_page() != PAGE {
+    if win.global::<ShellState>().get_page() != PAGE {
         return;
     }
     let g = win.global::<ScreenState>();
@@ -566,7 +564,7 @@ fn drop_file(sh: &Shell, path: &Path) {
     let Some(win) = sh.win.upgrade() else {
         return;
     };
-    if win.get_current_page() != PAGE || !win.global::<ScreenState>().get_ready() {
+    if win.global::<ShellState>().get_page() != PAGE || !win.global::<ScreenState>().get_ready() {
         return;
     }
     let supported = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -701,7 +699,7 @@ fn poll(sh: &Rc<Shell>) {
     let visible = sh
         .win
         .upgrade()
-        .is_some_and(|w| w.get_current_page() == PAGE);
+        .is_some_and(|w| w.global::<ShellState>().get_page() == PAGE);
     if !visible || !sh.background_running.get() || sh.screen.polling.replace(true) {
         return;
     }
