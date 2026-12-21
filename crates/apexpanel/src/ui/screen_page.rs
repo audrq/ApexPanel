@@ -157,6 +157,9 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_canvas_released(move || {
         let widget = s.screen.drag.take().is_some();
         let image = s.screen.image_drag.take().is_some();
+        if image && is_gif(&s) {
+            refresh_gif_estimates(&s);
+        }
         if widget || image {
             s.refresh_all();
         }
@@ -413,6 +416,13 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_picture_zoom_set(move |v| {
         let zoom = v.round().clamp(100.0, 400.0) as u16;
         zoom_to(&s, zoom);
+    });
+    let s = sh.clone();
+    g.on_picture_zoom_released(move |_v| {
+        if is_gif(&s) {
+            refresh_gif_estimates(&s);
+            sync_send(&s);
+        }
     });
     let s = sh.clone();
     g.on_picture_zoomed(move |dir| zoom_step(&s, dir));
@@ -862,6 +872,40 @@ fn apply_placement(sh: &Shell, p: Placement) -> bool {
     }
 }
 
+/// İlk karenin verilen yerleştirmeyle çiziminden (yaklaşık) süreler; kare sayıları korunur.
+fn gif_estimate_ms(
+    first: &RgbaImage,
+    fit: Fit,
+    zoom: u16,
+    offset_x: i16,
+    offset_y: i16,
+    counts: [usize; 3],
+) -> [u64; 3] {
+    let rgb = apex_screen::render_placed(first, [0, 0, 0], fit, zoom, offset_x, offset_y);
+    counts.map(|count| apex_screen::duration_ms_for_rgb(count, &rgb))
+}
+
+/// GIF'in ilk karesinin güncel yerleştirmeyle çiziminden (yaklaşık) süreleri yeniler;
+/// tüm kareleri yeniden çözmez. Contain'de zoom, içerik dikdörtgenini değiştirir.
+fn refresh_gif_estimates(sh: &Shell) -> bool {
+    let Some(win) = sh.win.upgrade() else {
+        return false;
+    };
+    if !win.global::<ScreenState>().get_show_gif() {
+        return false;
+    }
+    let mut held = sh.screen.gif.borrow_mut();
+    let Some(s) = held.as_mut() else {
+        return false;
+    };
+    let counts = s.stats.map(|stat| stat.0);
+    let ms = gif_estimate_ms(&s.first, s.fit, s.zoom, s.offset_x, s.offset_y, counts);
+    for (stat, ms) in s.stats.iter_mut().zip(ms) {
+        stat.1 = ms;
+    }
+    true
+}
+
 /// GIF'in akıcılık özetlerini güncel yerleştirmeyle yeniden hesaplar.
 fn recompute_gif_stats(sh: &Shell) -> bool {
     if !is_gif(sh) {
@@ -920,6 +964,10 @@ fn zoom_step(sh: &Shell, dir: i32) {
     let current = i32::from(p.zoom.clamp(100, 400));
     let next = (current + dir.signum() * 10).clamp(100, 400) as u16;
     zoom_to(sh, next);
+    if is_gif(sh) {
+        refresh_gif_estimates(sh);
+        sync_send(sh);
+    }
 }
 
 fn center_image(sh: &Shell) {
@@ -935,6 +983,10 @@ fn center_image(sh: &Shell) {
     cancel_confirm(sh);
     apply_placement(sh, next);
     redraw(sh);
+    if is_gif(sh) {
+        refresh_gif_estimates(sh);
+        sync_send(sh);
+    }
 }
 
 fn move_image_by(sh: &Shell, dx: i32, dy: i32) {
@@ -955,6 +1007,10 @@ fn move_image_by(sh: &Shell, dx: i32, dy: i32) {
     cancel_confirm(sh);
     if apply_placement(sh, next) {
         redraw(sh);
+        if is_gif(sh) {
+            refresh_gif_estimates(sh);
+            sync_send(sh);
+        }
     }
 }
 
@@ -1276,7 +1332,6 @@ fn sync_send(sh: &Shell) {
     let steps = view::screen_steps(ready, has_media, is_gif, stand, busy);
     g.set_step1_state(steps.step1);
     g.set_step2_enabled(steps.step2_enabled);
-    g.set_show_slots(steps.show_slots);
     g.set_send_enabled(steps.send_enabled);
 
     let slot = g.get_slot().clamp(0, SLOTS as i32 - 1) as u8;
@@ -1591,6 +1646,16 @@ mod tests {
         assert_eq!(default_gif_quality(60), GifQuality::Full);
         assert_eq!(default_gif_quality(61), GifQuality::Balanced);
         assert_eq!(default_gif_quality(194), GifQuality::Balanced);
+    }
+
+    #[test]
+    fn gif_estimates_follow_contain_zoom() {
+        let first = RgbaImage::from_pixel(2, 1, image::Rgba([255, 255, 255, 255]));
+        let small = gif_estimate_ms(&first, Fit::Contain, 100, 0, 0, [95, 95, 95]);
+        let large = gif_estimate_ms(&first, Fit::Contain, 200, 0, 0, [95, 95, 95]);
+        // 2×1 görsel Contain %100'de 128×64'ü, %200'de 128×128'i kaplar.
+        assert!(large[0] > small[0], "{small:?} → {large:?}");
+        assert_eq!(small, [small[0]; 3]);
     }
 
     #[test]

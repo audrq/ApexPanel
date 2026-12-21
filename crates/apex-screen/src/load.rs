@@ -337,13 +337,18 @@ fn frames_rect<'a>(frames: impl Iterator<Item = &'a (Vec<u8>, u8)>) -> Rect {
 }
 
 /// Kare sayısı ve içerik dikdörtgeninden süre tahmini: `upload`daki gibi tek birleşik
-/// dikdörtgen, 56 baytlık paketler ve ölçülen ~3,92 ms/paket (2300/586 ms).
+/// dikdörtgen, 56 baytlık paketler ve ölçülen ~3,48 ms/paket (2026-12-21).
 pub fn duration_ms_for(frame_count: usize, rect: Rect) -> u64 {
     let w = u64::from(rect.right.saturating_sub(rect.left));
     let h = u64::from(rect.bottom.saturating_sub(rect.top));
     let packets = (w * h * 2).div_ceil(CHUNK as u64);
     let total = frame_count as u64 * packets;
-    (total * 2300) / 586
+    (total * 348) / 100
+}
+
+/// Bir RGB karesinin içerik dikdörtgeninden süre tahmini (ms); ilk kare yaklaşımı için.
+pub fn duration_ms_for_rgb(frame_count: usize, rgb: &[u8]) -> u64 {
+    duration_ms_for(frame_count, content_rect(rgb))
 }
 
 /// Karelerin `content_rect` birleşiminden gönderim süresi tahmini (ms).
@@ -594,16 +599,16 @@ mod tests {
         let frames190: Vec<_> = (1..=190u16)
             .map(|i| (vec![(i % 250) as u8 + 1; 128 * 128 * 3], 20u8))
             .collect();
-        assert_eq!(estimate_duration_ms(&frames190), 437_000);
+        assert_eq!(estimate_duration_ms(&frames190), 387_463);
         let frames95: Vec<_> = (1..=95u16)
             .map(|i| (vec![(i % 250) as u8 + 1; 128 * 128 * 3], 20u8))
             .collect();
-        assert_eq!(estimate_duration_ms(&frames95), 218_500);
+        assert_eq!(estimate_duration_ms(&frames95), 193_731);
 
         // Dengeli 190 → 95 kare; süre tahmini 95 tam ekran kareyle aynı.
         assert_eq!(
             decimated_stats(&frames190, GifQuality::Balanced),
-            (95, 218_500)
+            (95, 193_731)
         );
 
         // Dikdörtgen karelerin content_rect birleşimidir.
@@ -614,7 +619,17 @@ mod tests {
         b[(10 * 128 + 10) * 3..][..3].copy_from_slice(&[255, 0, 0]);
         let frames = vec![(a, 10u8), (b, 10u8)];
         let packets = (11u64 * 11 * 2).div_ceil(56);
-        assert_eq!(estimate_duration_ms(&frames), 2 * packets * 2300 / 586);
+        assert_eq!(estimate_duration_ms(&frames), 2 * packets * 348 / 100);
+    }
+
+    #[test]
+    fn first_frame_rect_estimate_changes_with_contain_zoom() {
+        let img = RgbaImage::from_pixel(2, 1, image::Rgba([255, 255, 255, 255]));
+        let small = crate::render_placed(&img, [0, 0, 0], Fit::Contain, 100, 0, 0);
+        let large = crate::render_placed(&img, [0, 0, 0], Fit::Contain, 200, 0, 0);
+        // 2×1 görsel Contain %100'de 128×64 (ekranın yarısı), %200'de ekranı doldurur.
+        assert!(duration_ms_for_rgb(95, &large) > duration_ms_for_rgb(95, &small));
+        assert_eq!(duration_ms_for_rgb(0, &large), 0);
     }
 
     #[test]
