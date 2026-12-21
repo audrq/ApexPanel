@@ -132,6 +132,7 @@ component ProfileListRow inherits Rectangle {
             horizontal-stretch: 0;
             alignment: center;
             RadioDot {
+                label: root.name;
                 checked: root.on-mouse;
                 enabled: root.enabled;
                 tier: root.tier;

@@ -294,6 +294,7 @@ export component KeysPage inherits Rectangle {
     capture-scope := FocusScope {
         width: 0px;
         height: 0px;
+        focus-on-tab-navigation: false;
         key-pressed(event) => {
             if (KeysState.capture-row < 0) {
                 return reject;

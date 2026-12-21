@@ -16,6 +16,7 @@ mod overview_page;
 mod profiles_page;
 mod screen_page;
 mod view;
+mod winsize;
 
 use crate::ipc::{PipeRequest, PipeResponse, StatusData, PIPE_NAME};
 use bridge::Bridge;
@@ -872,6 +873,7 @@ pub fn run() -> i32 {
 
     apply_fonts(&pencere.global::<Theme>());
     pencere_simgesi(&pencere);
+    winsize::apply(&pencere);
 
     let shell = Rc::new(Shell {
         win: pencere.as_weak(),
