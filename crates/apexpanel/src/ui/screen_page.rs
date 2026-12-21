@@ -1,19 +1,21 @@
 //! "Ekran" sayfasının Slint ↔ `EditState` bağlantısı: önizleme (`apex_screen` ile, arka plan
 //! parçasının çizdiği kodla), eklenen öğeler, gönderme ve ilerleme yoklaması.
 
-use super::model::{Drag, EditState};
-use super::{filedlg, AppWindow, ScreenState, ScreenThumb, Shell};
+use super::model::{self, Drag, EditState};
+use super::{filedlg, view, AppWindow, ScreenState, ScreenThumb, Shell, ShellState};
 use crate::ipc::{PipeRequest, ScreenStatus, StatusData};
 use apex_screen::{Background, Design, Fit, Renderer, Values, WidgetKind};
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
-use slint::{ComponentHandle, Image, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{
+    ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, VecModel,
+};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 /// `app.slint` sayfa listesindeki sıra.
-const PAGE: i32 = 3;
+const PAGE: i32 = 4;
 /// Öğe türleri; sıra `screen.slint`teki "ekle" düğmeleri ve `widget-kind` ile aynı. Son tür
 /// (resim) eklenmez, yalnızca eski config'te bulunabilir.
 const KINDS: [WidgetKind; 7] = [
@@ -40,9 +42,15 @@ pub struct View {
     gif: RefCell<Option<String>>,
     /// Seçilen resmin asıl adı (config'teki yol kopyaya döner).
     picture_name: RefCell<Option<String>>,
+    /// Son okunan resmin piksel boyutları (`file-info` için).
+    picture_size: Cell<Option<(u32, u32)>>,
+    /// `picture_size` önbelleğinin hangi dosya yoluna ait olduğu.
+    picture_path: RefCell<Option<String>>,
     /// Gönderme isteği cevap bekliyor; bu sırada gelen ilerleme eskidir.
     sending: Cell<bool>,
     busy: Cell<bool>,
+    progress: Cell<u8>,
+    last_stand: Cell<bool>,
     polling: Cell<bool>,
     ticks: Cell<u32>,
     writes_today: Cell<u32>,
@@ -62,10 +70,12 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_shown(move || {
         draw(&s);
         poll(&s);
+        sync_send(&s);
     });
 
     let s = sh.clone();
     g.on_canvas_pressed(move |x, y| {
+        s.commit_pending_spin();
         let bounds = bounds(&s);
         let drag = s
             .state
@@ -91,10 +101,14 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         }
     });
     let s = sh.clone();
-    g.on_widget_delete(move || edit(&s, EditState::delete_widget));
+    g.on_widget_delete(move || {
+        s.clear_spin_if(&model::SpinTarget::ScreenWidgetSize);
+        edit(&s, EditState::delete_widget);
+    });
     let s = sh.clone();
-    g.on_widget_toggle(move |i| {
-        let Some(&kind) = usize::try_from(i).ok().and_then(|i| KINDS.get(i)) else {
+    g.on_chip_clicked(move |i| {
+        s.commit_pending_spin();
+        let Some(&kind) = usize::try_from(i).ok().and_then(|i| KINDS[..6].get(i)) else {
             return;
         };
         let text = if kind == WidgetKind::Text {
@@ -102,13 +116,55 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         } else {
             String::new()
         };
-        edit(&s, |st| st.toggle_widget(kind, text));
+        edit(&s, |st| st.chip_clicked(kind, text));
+    });
+    let s = sh.clone();
+    g.on_chip_removed(move |i| {
+        s.commit_pending_spin();
+        let Some(&kind) = usize::try_from(i).ok().and_then(|i| KINDS[..6].get(i)) else {
+            return;
+        };
+        edit(&s, |st| st.remove_widget_kind(kind));
+    });
+    let s = sh.clone();
+    g.on_widget_aligned(move |i| {
+        let align = match i {
+            0 => view::Align::TopLeft,
+            1 => view::Align::TopRight,
+            2 => view::Align::BottomLeft,
+            3 => view::Align::BottomRight,
+            4 => view::Align::Center,
+            _ => return,
+        };
+        let Some((w, h)) = selected_size(&s) else {
+            return;
+        };
+        let (x, y) = view::align_pos(align, w, h);
+        edit(&s, |st| st.place_widget(x, y));
+    });
+    let s = sh.clone();
+    g.on_widget_nudged(move |dx, dy| {
+        let Some((w, h)) = selected_size(&s) else {
+            return;
+        };
+        s.state.borrow_mut().nudge_widget(dx, dy, w, h);
+        redraw(&s);
     });
     let s = sh.clone();
     g.on_widget_resized(move |size| {
+        s.clear_spin_if(&model::SpinTarget::ScreenWidgetSize);
         edit(&s, |st| {
             st.edit_widget(|w| w.size = size.clamp(8, 96) as u8)
         })
+    });
+    let s = sh.clone();
+    g.on_widget_size_draft(move |text| {
+        s.set_spin_draft(
+            model::SpinTarget::ScreenWidgetSize,
+            text.as_str(),
+            model::WIDGET_SIZE_RANGE.0,
+            model::WIDGET_SIZE_RANGE.1,
+        );
     });
     let s = sh.clone();
     g.on_widget_color(move |r, g, b| {
@@ -125,6 +181,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_send(move || {
+        s.commit_pending_spin();
         let (design, Some(w)) = (
             s.state.borrow().design().map(|d| d.name.clone()),
             s.win.upgrade(),
@@ -156,18 +213,37 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             return;
         };
         hold_slot(&s, slot);
-        // Bekleyen onay eski yuva içindi.
+        // Bekleyen onay ve önceki sonuç eski yuva içindi.
         cancel_confirm(&s);
         if let Some(w) = s.win.upgrade() {
-            w.global::<ScreenState>().set_slot(i);
+            let g = w.global::<ScreenState>();
+            g.set_slot(i);
+            g.set_result("".into());
         }
         edit(&s, |st| st.move_auto(slot));
     });
     let s = sh.clone();
     g.on_send_confirmed(move || {
-        let req = s.screen.confirm.borrow_mut().take();
-        if let Some(req) = req {
-            submit(&s, req);
+        let ready = s
+            .win
+            .upgrade()
+            .is_some_and(|w| w.global::<ScreenState>().get_ready());
+        match submit_verdict(
+            ready,
+            s.stand_connected(),
+            s.screen.busy.get(),
+            s.screen.sending.get(),
+        ) {
+            SubmitVerdict::Allow => {
+                let req = s.screen.confirm.borrow_mut().take();
+                if let Some(req) = req {
+                    submit(&s, req);
+                }
+            }
+            SubmitVerdict::NoStand => {
+                s.info("Stand bağlı değil; bağlanınca gönderebilirsiniz.", true);
+            }
+            SubmitVerdict::Busy | SubmitVerdict::NotReady => {}
         }
     });
     let s = sh.clone();
@@ -207,6 +283,13 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_media_pick(move || {
+        if let Some(w) = s.win.upgrade() {
+            let g = w.global::<ScreenState>();
+            if is_screen_busy(s.screen.busy.get() || g.get_busy(), s.screen.sending.get()) {
+                s.info(busy_media_message(g.get_erasing()), false);
+                return;
+            }
+        }
         if let Some(path) = filedlg::pick_media(filedlg::active_window()) {
             choose_media(&s, path);
         }
@@ -226,6 +309,8 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                     st.edit_screen(|c| c.designs[i].background.fit = fit_of(choice));
                 }
             });
+        } else {
+            sync_send(&s);
         }
     });
     let s = sh.clone();
@@ -261,6 +346,12 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         move || {
             let ticks = s.screen.ticks.get().wrapping_add(1);
             s.screen.ticks.set(ticks);
+            // Stand bağlantı durumu arka plan kapanınca da eşitlensin.
+            if let Some(w) = s.win.upgrade() {
+                if w.global::<ShellState>().get_stand() != s.screen.last_stand.get() {
+                    sync_send(&s);
+                }
+            }
             // Yükleme sürerken her vuruşta, boşta 3 saniyede bir.
             if s.screen.busy.get() || ticks.is_multiple_of(6) {
                 poll(&s);
@@ -279,6 +370,12 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
     g.set_widget_on(ModelRc::new(VecModel::from(on)));
 
     let widget = st.widget();
+    let selected_kind = widget.map(|(_, w)| w.kind);
+    let sel: Vec<bool> = KINDS[..6]
+        .iter()
+        .map(|&k| selected_kind == Some(k))
+        .collect();
+    g.set_widget_selected(ModelRc::new(VecModel::from(sel)));
     g.set_widget_index(widget.map_or(-1, |(i, _)| i as i32));
     if let Some((_, w)) = widget {
         g.set_widget_kind(KINDS.iter().position(|&k| k == w.kind).unwrap_or(0) as i32);
@@ -293,6 +390,21 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
     g.set_has_picture(image.is_some() || picture.is_some_and(|d| !d.widgets.is_empty()));
     let name = image.map(|p| picture_label(sh.screen.picture_name.borrow().as_deref(), p));
     g.set_picture_name(name.unwrap_or_default().into());
+    match image {
+        Some(p) => {
+            if sh.screen.picture_path.borrow().as_deref() != Some(p) {
+                let dims = apex_screen::load_image(Path::new(p))
+                    .ok()
+                    .map(|img| (img.width(), img.height()));
+                sh.screen.picture_size.set(dims);
+                *sh.screen.picture_path.borrow_mut() = Some(p.to_string());
+            }
+        }
+        None => {
+            sh.screen.picture_size.set(None);
+            *sh.screen.picture_path.borrow_mut() = None;
+        }
+    }
     if let Some(d) = picture.filter(|d| d.background.image.is_some()) {
         if !g.get_show_gif() {
             g.set_picture_fit(choice_of(d.background.fit));
@@ -304,6 +416,7 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
     suggest_slot(sh, &g, false);
 
     draw_with(sh, win, st);
+    sync_send(sh);
 }
 
 /// Sabitlenmemiş yuva seçimini yeniler. Kendiliğinden güncelleme açıkken eldeki resmin yuvası
@@ -345,7 +458,10 @@ fn hold_slot(sh: &Shell, slot: u8) {
 pub fn reset_transient(sh: &Shell, win: &AppWindow) {
     sh.screen.drag.set(None);
     sh.screen.confirm.borrow_mut().take();
-    win.global::<ScreenState>().set_confirm_text("".into());
+    let g = win.global::<ScreenState>();
+    g.set_confirm_text("".into());
+    g.set_overlay(0);
+    sync_send(sh);
 }
 
 /// Arka planın durum cevabından canlı değerleri alır; bilinmeyen değer eskisini silmez.
@@ -369,6 +485,7 @@ pub fn on_status(sh: &Shell, st: &StatusData) {
     if changed {
         draw(sh);
     }
+    sync_send(sh);
 }
 
 fn edit(sh: &Shell, f: impl FnOnce(&mut EditState)) {
@@ -378,9 +495,7 @@ fn edit(sh: &Shell, f: impl FnOnce(&mut EditState)) {
 
 /// Sürükleme ve kaydırıcı sırasında: yalnızca tuval ve "kaydedilmedi" durumu.
 fn redraw(sh: &Shell) {
-    if let Some(w) = sh.win.upgrade() {
-        w.set_dirty(sh.state.borrow().dirty);
-    }
+    sh.sync_screen_dirty();
     draw(sh);
 }
 
@@ -392,7 +507,7 @@ fn draw(sh: &Shell) {
 
 /// Tuvali ve seçim çerçevesini çizer (sayfa görünmüyorsa atlanır: yazı tipi yüklenmesin).
 fn draw_with(sh: &Shell, win: &AppWindow, st: &EditState) {
-    if win.get_current_page() != PAGE {
+    if win.global::<ShellState>().get_page() != PAGE {
         return;
     }
     let g = win.global::<ScreenState>();
@@ -478,6 +593,19 @@ fn bounds(sh: &Shell) -> Vec<(i16, i16, u16, u16)> {
     }
 }
 
+/// Seçili parçacığın piksel boyutları (genişlik, yükseklik).
+fn selected_size(sh: &Shell) -> Option<(u16, u16)> {
+    let st = sh.state.borrow();
+    let (_, widget) = st.widget()?;
+    let values = sh.screen.live.borrow();
+    let mut slot = sh.screen.renderer.borrow_mut();
+    if slot.is_none() {
+        *slot = Renderer::new().ok();
+    }
+    let (_, _, w, h) = slot.as_mut()?.bounds(widget, &values);
+    Some((w, h))
+}
+
 fn file_name(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -491,7 +619,11 @@ fn check_image(sh: &Shell, path: &str) -> bool {
         r.clear_cache();
     }
     match apex_screen::load_image(Path::new(path)) {
-        Ok(_) => true,
+        Ok(img) => {
+            sh.screen.picture_size.set(Some((img.width(), img.height())));
+            *sh.screen.picture_path.borrow_mut() = Some(path.to_string());
+            true
+        }
         Err(e) => {
             sh.info(e, true);
             false
@@ -524,6 +656,61 @@ fn choose_gif(sh: &Shell, path: String) {
     g.set_gif_chosen(true);
     g.set_show_gif(true);
     *sh.screen.gif.borrow_mut() = Some(path);
+    sync_send(sh);
+}
+
+/// Gönderim ya da silme sürerken dosya değiştirmeyi engelleyen kararlar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaDrop {
+    Ignore,
+    Busy,
+    Unsupported,
+    Accept,
+}
+
+fn is_screen_busy(busy: bool, sending: bool) -> bool {
+    busy || sending
+}
+
+fn busy_media_message(erasing: bool) -> &'static str {
+    if erasing {
+        "Silme işlemi sürerken resim değiştirilemez."
+    } else {
+        "Gönderim sürerken resim değiştirilemez."
+    }
+}
+
+fn media_drop_decision(on_page: bool, ready: bool, busy: bool, supported: bool) -> MediaDrop {
+    if !on_page || !ready {
+        MediaDrop::Ignore
+    } else if busy {
+        MediaDrop::Busy
+    } else if !supported {
+        MediaDrop::Unsupported
+    } else {
+        MediaDrop::Accept
+    }
+}
+
+/// Standa gönderim ya da silme isteğinden önce bağlantı ve meşguliyet denetimi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubmitVerdict {
+    Allow,
+    NotReady,
+    NoStand,
+    Busy,
+}
+
+fn submit_verdict(ready: bool, stand: bool, busy: bool, sending: bool) -> SubmitVerdict {
+    if !ready {
+        SubmitVerdict::NotReady
+    } else if is_screen_busy(busy, sending) {
+        SubmitVerdict::Busy
+    } else if !stand {
+        SubmitVerdict::NoStand
+    } else {
+        SubmitVerdict::Allow
+    }
 }
 
 /// GIF ise GIF gönderimine, resimse "Resim" tasarımının arka planına (eklenen öğeler kalır).
@@ -532,6 +719,10 @@ fn choose_media(sh: &Shell, path: String) {
         return;
     };
     let g = win.global::<ScreenState>();
+    if is_screen_busy(sh.screen.busy.get() || g.get_busy(), sh.screen.sending.get()) {
+        sh.info(busy_media_message(g.get_erasing()), false);
+        return;
+    }
     cancel_confirm(sh);
     g.set_result("".into());
     // Yeni dosya: yuva yeniden önerilir.
@@ -566,18 +757,21 @@ fn drop_file(sh: &Shell, path: &Path) {
     let Some(win) = sh.win.upgrade() else {
         return;
     };
-    if win.get_current_page() != PAGE || !win.global::<ScreenState>().get_ready() {
-        return;
-    }
+    let on_page = win.global::<ShellState>().get_page() == PAGE;
+    let g = win.global::<ScreenState>();
+    let busy = is_screen_busy(sh.screen.busy.get() || g.get_busy(), sh.screen.sending.get());
     let supported = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
         ["png", "jpg", "jpeg", "gif"]
             .iter()
             .any(|s| e.eq_ignore_ascii_case(s))
     });
-    if supported {
-        choose_media(sh, path.to_string_lossy().into_owned());
-    } else {
-        sh.info("Yalnızca png, jpg ve gif dosyaları kullanılabilir.", true);
+    match media_drop_decision(on_page, g.get_ready(), busy, supported) {
+        MediaDrop::Ignore => {}
+        MediaDrop::Busy => sh.info(busy_media_message(g.get_erasing()), false),
+        MediaDrop::Unsupported => {
+            sh.info("Yalnızca png, jpg ve gif dosyaları kullanılabilir.", true);
+        }
+        MediaDrop::Accept => choose_media(sh, path.to_string_lossy().into_owned()),
     }
 }
 
@@ -607,12 +801,14 @@ fn set_result(sh: &Shell, text: &str, error: bool) {
         g.set_result_error(error);
         g.set_result(text.into());
     }
+    sync_send(sh);
 }
 
 fn set_confirm(sh: &Shell, text: &str) {
     if let Some(w) = sh.win.upgrade() {
         w.global::<ScreenState>().set_confirm_text(text.into());
     }
+    sync_send(sh);
 }
 
 fn cancel_confirm(sh: &Shell) {
@@ -621,27 +817,114 @@ fn cancel_confirm(sh: &Shell) {
 }
 
 fn set_busy(sh: &Shell, busy: bool, percent: u8) {
+    let pct = percent.min(100);
     sh.screen.busy.set(busy);
+    sh.screen.progress.set(pct);
     if let Some(w) = sh.win.upgrade() {
         let g = w.global::<ScreenState>();
         g.set_busy(busy);
-        g.set_progress(f32::from(percent.min(100)) / 100.0);
+        g.set_progress(f32::from(pct) / 100.0);
     }
+    sync_send(sh);
+}
+
+/// Adım durumlarını, dosya özetini ve gönder çubuğu metin/tonunu eşitler.
+fn sync_send(sh: &Shell) {
+    let Some(w) = sh.win.upgrade() else {
+        return;
+    };
+    let stand = w.global::<ShellState>().get_stand();
+    sh.screen.last_stand.set(stand);
+    let g = w.global::<ScreenState>();
+    let ready = g.get_ready();
+    let is_gif = g.get_show_gif();
+    let has_media = if is_gif {
+        g.get_gif_chosen()
+    } else {
+        g.get_has_picture()
+    };
+    let busy = g.get_busy();
+
+    let steps = view::screen_steps(ready, has_media, is_gif, stand, busy);
+    g.set_step1_state(steps.step1);
+    g.set_step2_enabled(steps.step2_enabled);
+    g.set_show_slots(steps.show_slots);
+    g.set_send_enabled(steps.send_enabled);
+
+    let slot = g.get_slot().clamp(0, SLOTS as i32 - 1) as u8;
+    let slot_filled = g
+        .get_thumbs()
+        .row_data(usize::from(slot))
+        .is_some_and(|t| t.present);
+    let confirm = g.get_confirm_text();
+    let raw_result = g.get_result();
+    let raw_error = g.get_error();
+    let (result_str, result_error) = if !raw_result.is_empty() {
+        (raw_result.as_str(), g.get_result_error())
+    } else if !raw_error.is_empty() {
+        (raw_error.as_str(), true)
+    } else {
+        ("", false)
+    };
+    let (text, tone) = view::send_line(&view::SendIn {
+        has_media,
+        is_gif,
+        stand,
+        busy,
+        erasing: g.get_erasing(),
+        progress: sh.screen.progress.get(),
+        result: result_str,
+        result_error,
+        confirm: confirm.as_str(),
+        slot,
+        slot_filled,
+    });
+    g.set_send_text(text.into());
+    g.set_send_tone(tone);
+
+    let info = if is_gif {
+        let gi = g.get_gif_info();
+        if gi.is_empty() {
+            String::new()
+        } else {
+            format!("{gi} · gönderimi yaklaşık 2 dakika sürer")
+        }
+    } else if let Some((pw, ph)) = sh.screen.picture_size.get() {
+        view::file_info(pw, ph, g.get_picture_fit() == 1)
+    } else {
+        String::new()
+    };
+    g.set_file_info(info.into());
 }
 
 /// Kaydedilmemiş ekran değişikliği varsa önce kaydeder (arka plan tasarımı config'ten okur).
 fn submit(sh: &Rc<Shell>, req: PipeRequest) {
-    if sh.screen.sending.replace(true) {
-        return;
+    let ready = sh
+        .win
+        .upgrade()
+        .is_some_and(|w| w.global::<ScreenState>().get_ready());
+    match submit_verdict(
+        ready,
+        sh.stand_connected(),
+        sh.screen.busy.get(),
+        sh.screen.sending.get(),
+    ) {
+        SubmitVerdict::Allow => {}
+        SubmitVerdict::NoStand => {
+            sh.info("Stand bağlı değil; işlem gönderilmedi.", true);
+            return;
+        }
+        SubmitVerdict::Busy | SubmitVerdict::NotReady => return,
     }
+    sh.screen.sending.set(true);
     cancel_confirm(sh);
-    set_busy(sh, true, 0);
     if let Some(w) = sh.win.upgrade() {
         let g = w.global::<ScreenState>();
         g.set_erasing(req == PipeRequest::ScreenErase);
         g.set_error("".into());
         g.set_result("".into());
     }
+    set_busy(sh, true, 0);
     let unsaved = sh.state.borrow().screen_unsaved();
     if unsaved {
         sh.save_screen_then(move |sh, ok| {
@@ -658,6 +941,12 @@ fn submit(sh: &Rc<Shell>, req: PipeRequest) {
 }
 
 fn transmit(sh: &Rc<Shell>, req: PipeRequest) {
+    if !sh.stand_connected() {
+        sh.screen.sending.set(false);
+        set_busy(sh, false, 0);
+        set_result(sh, "Gönderilemedi: stand bağlı değil.", true);
+        return;
+    }
     sh.request(req.clone(), move |sh, res| {
         sh.screen.sending.set(false);
         // `next`: onaylanırsa yollanacak istek (sorulan onayın bayrağı işli).
@@ -701,7 +990,7 @@ fn poll(sh: &Rc<Shell>) {
     let visible = sh
         .win
         .upgrade()
-        .is_some_and(|w| w.get_current_page() == PAGE);
+        .is_some_and(|w| w.global::<ShellState>().get_page() == PAGE);
     if !visible || !sh.background_running.get() || sh.screen.polling.replace(true) {
         return;
     }
@@ -729,33 +1018,25 @@ fn apply_status(sh: &Shell, st: ScreenStatus) {
     }
     let finished = sh.screen.busy.get() && !st.busy;
     let erased = g.get_erasing();
-    set_busy(sh, st.busy, st.progress);
     g.set_erasing(st.erasing);
+    set_busy(sh, st.busy, st.progress);
     if finished && st.error.is_none() {
         let done = if erased {
             "Ekran temizlendi."
         } else {
-            "Yükleme tamamlandı."
+            "✓ Gönderildi. Standın tuşuyla resim ekranına geçin."
         };
         set_result(sh, done, false);
     }
     g.set_error(st.error.or(st.warning).unwrap_or_default().into());
+    sync_send(sh);
 }
 
 fn write_info(st: &ScreenStatus) -> String {
-    let mut text = format!(
-        "Ekran içeriği kalıcı belleğe yazılır; ömrü korumak için güncellemeler sınırlıdır: bugün \
-         {}/{} otomatik. Elle gönderimlerle bugün {} (50'yi aşınca her gönderimde onay sorulur), \
-         toplam {}.",
-        st.auto_today, st.daily_cap, st.writes_today, st.writes_total
-    );
-    if let Some(s) = st.next_auto_s.filter(|&s| s > 0) {
-        text.push_str(&format!(
-            " Sonraki otomatik yazma en erken {} dk sonra.",
-            s.div_ceil(60)
-        ));
-    }
-    text
+    format!(
+        "Bugün {} yazma · toplam {}.",
+        st.writes_today, st.writes_total
+    )
 }
 
 /// Küçük resimleri yalnızca dosyalar değiştiyse yeniden okur.
@@ -791,7 +1072,7 @@ fn set_thumbs(g: &ScreenState<'_>, paths: &[Option<&str>]) {
                 .and_then(|p| apex_screen::load_image(Path::new(p)).ok());
             ScreenThumb {
                 label: if i < 5 {
-                    format!("Katman {}", i + 1).into()
+                    format!("Yuva {}", i + 1).into()
                 } else {
                     "GIF".into()
                 },
@@ -851,5 +1132,43 @@ mod tests {
         assert_eq!(picture_label(Some("a.png"), "x/img-1.png"), "a.png");
         assert_eq!(picture_label(None, "x/img-1.png"), "Kayıtlı resim");
         assert_eq!(picture_label(None, "x/kedi.png"), "kedi.png");
+    }
+
+    #[test]
+    fn write_info_is_short_summary() {
+        let st = ScreenStatus {
+            writes_today: 3,
+            writes_total: 12,
+            ..ScreenStatus::default()
+        };
+        assert_eq!(write_info(&st), "Bugün 3 yazma · toplam 12.");
+    }
+
+    #[test]
+    fn submit_verdict_checks_ready_busy_and_stand() {
+        assert_eq!(submit_verdict(false, true, false, false), SubmitVerdict::NotReady);
+        assert_eq!(submit_verdict(true, true, true, false), SubmitVerdict::Busy);
+        assert_eq!(submit_verdict(true, true, false, true), SubmitVerdict::Busy);
+        assert_eq!(submit_verdict(true, false, true, false), SubmitVerdict::Busy);
+        assert_eq!(submit_verdict(true, false, false, false), SubmitVerdict::NoStand);
+        assert_eq!(submit_verdict(true, true, false, false), SubmitVerdict::Allow);
+    }
+
+    #[test]
+    fn media_drop_decision_blocks_while_busy() {
+        // Başka sayfada ya da hazır değilken bırakılan dosya yok sayılır.
+        assert_eq!(media_drop_decision(false, true, false, true), MediaDrop::Ignore);
+        assert_eq!(media_drop_decision(true, false, false, true), MediaDrop::Ignore);
+        assert_eq!(media_drop_decision(false, true, true, true), MediaDrop::Ignore);
+        // Gönderim/silme sürerken desteklenen veya desteklenmeyen tüm bırakmalar engellenir.
+        assert_eq!(media_drop_decision(true, true, true, true), MediaDrop::Busy);
+        assert_eq!(media_drop_decision(true, true, true, false), MediaDrop::Busy);
+        // Boştayken normal uzantı denetimi.
+        assert_eq!(media_drop_decision(true, true, false, false), MediaDrop::Unsupported);
+        assert_eq!(media_drop_decision(true, true, false, true), MediaDrop::Accept);
+        assert!(is_screen_busy(true, false));
+        assert!(is_screen_busy(false, true));
+        assert!(!is_screen_busy(false, false));
+        assert_ne!(busy_media_message(false), busy_media_message(true));
     }
 }

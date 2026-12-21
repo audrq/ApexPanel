@@ -1,22 +1,46 @@
-// "Sade" görsel yönünün renk belirteçleri; Windows'un açık/koyu ayarını izler.
+// v0.3 renk ve yazı belirteçleri (tasarım §3.4); Windows'un açık/koyu ayarını izler.
 import { Palette } from "std-widgets.slint";
 
 export global Theme {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-    out property <color> bg: dark ? #1f1c1a : #fbf9f6;
-    out property <color> strip: dark ? #191715 : #f3efea;
-    out property <color> surface: dark ? #262220 : #ffffff;
-    out property <color> field: dark ? #2d2926 : #ffffff;
-    out property <color> line: dark ? #3a3531 : #e4ddd5;
+    // 0: sistemi izle, 1: açık, 2: koyu. Yalnız geliştirme (`--tema=`) için; normalde 0.
+    // `Palette.color-scheme` de güncellenir ki std `ScrollView` aynı temayı izlesin.
+    in property <int> force-scheme: 0;
+    changed force-scheme => {
+        Palette.color-scheme = force-scheme == 2 ? ColorScheme.dark
+            : force-scheme == 1 ? ColorScheme.light : ColorScheme.unknown;
+    }
+    out property <bool> dark: force-scheme == 2 || (force-scheme == 0 && Palette.color-scheme == ColorScheme.dark);
+
+    out property <color> bg: dark ? #1f1c1a : #faf8f5;
+    // Kenar çubuğu, kurulum sol paneli/alt çubuğu.
+    out property <color> side: dark ? #181614 : #f2eee9;
+    out property <color> surface: dark ? #272321 : #ffffff;
+    out property <color> field: dark ? #2f2b28 : #ffffff;
+    // Kart kenarı, satır ayırıcı.
+    out property <color> line: dark ? #37322e : #e6dfd7;
+    // Denetim kenarı (düğme, giriş, anahtar).
+    out property <color> line2: dark ? #4a443f : #d3c9be;
     out property <color> fg: dark ? #f5efe9 : #231e1a;
     out property <color> muted: dark ? #aea49a : #6b625a;
     out property <color> accent: dark ? #ff8a4c : #c2500c;
     out property <color> on-accent: dark ? #2a1204 : #ffffff;
     out property <color> selected: dark ? #3a2a20 : #fbeadd;
-    out property <color> hover: dark ? #ffffff12 : #0000000d;
+    out property <color> hover: dark ? #ffffff14 : #0000000a;
     out property <color> danger: dark ? #ff6b60 : #c0362c;
-    out property <color> ok: #3fbf6f;
+    out property <color> danger-bg: dark ? #3d2321 : #fbe9e6;
+    out property <color> ok: dark ? #4cc38a : #2e8b57;
+    out property <color> ok-bg: dark ? #1f3328 : #e5f4ea;
+    out property <color> warn: dark ? #f2b45a : #8a5a00;
+    out property <color> warn-bg: dark ? #3a2f1a : #fdf1dc;
+    // Kaydırıcı/ilerleme/anahtar kapalı zemini.
+    out property <color> track: dark ? #3d3733 : #e1d9cf;
+
+    // Denetim köşesi (kart 8, hap/rozet 11, profil çipi 18 bileşenlerde sabit).
     out property <length> radius: 6px;
+
+    // Yazı tipleri; Rust, sistemde olmayanı düşürür (`font_families`).
+    in property <string> font-text: "Segoe UI Variable Text";
+    in property <string> font-display: "Segoe UI Variable Display";
     // Windows 10'da Fluent Icons yoktur; Rust, MDL2'ye çevirir (kod noktaları aynı).
     in property <string> icon-font: "Segoe Fluent Icons";
 }

@@ -21,18 +21,6 @@ export component ErrorText inherits Text {
     wrap: word-wrap;
 }
 
-export component SectionTitle inherits Text {
-    color: Theme.fg;
-    font-size: 13px;
-    font-weight: 700;
-    vertical-alignment: center;
-}
-
-export component Divider inherits Rectangle {
-    height: 1px;
-    background: Theme.line;
-}
-
 export component Icon inherits Text {
     color: Theme.fg;
     font-family: Theme.icon-font;
@@ -42,7 +30,7 @@ export component Icon inherits Text {
 }
 
 // Klavye odağı; denetimi dolduran çerçeve (vurgu zeminli düğmede de görünsün diye yazı renginde).
-component FocusRing inherits Rectangle {
+export component FocusRing inherits Rectangle {
     border-width: 2px;
     border-color: Theme.fg;
     border-radius: Theme.radius;
@@ -58,11 +46,15 @@ export component Button {
     in property <bool> enabled: true;
     // Sayfanın ana eylemi: daha yüksek.
     in property <bool> large: false;
+    // Tehlikeli eylem: kenar/yazı `danger`; `primary` ile birlikte dolgu `danger`.
+    in property <bool> danger: false;
     callback clicked();
 
     property <color> ink: !root.enabled ? Theme.muted.with-alpha(0.6)
-        : root.primary ? Theme.on-accent
+        : root.primary ? (root.danger ? #ffffff : Theme.on-accent)
+        : root.danger ? Theme.danger
         : root.flat ? Theme.accent : Theme.fg;
+    property <color> fill: root.danger ? Theme.danger : Theme.accent;
 
     min-height: root.large ? 40px : 32px;
     max-height: root.large ? 40px : 32px;
@@ -77,11 +69,11 @@ export component Button {
     Rectangle {
         border-radius: Theme.radius;
         border-width: root.flat || (root.primary && root.enabled) ? 0px : 1px;
-        border-color: Theme.line;
+        border-color: root.danger && root.enabled ? Theme.danger : Theme.line2;
         background: root.flat ? (touch.has-hover && root.enabled ? Theme.hover : transparent)
             : !root.enabled ? transparent
-            : root.primary ? (touch.pressed ? Theme.accent.darker(15%) : touch.has-hover ? Theme.accent.brighter(8%) : Theme.accent)
-            : touch.pressed ? Theme.line : touch.has-hover ? Theme.line.mix(Theme.field, 0.5) : Theme.field;
+            : root.primary ? (touch.pressed ? root.fill.darker(15%) : touch.has-hover ? root.fill.brighter(8%) : root.fill)
+            : touch.pressed ? Theme.line : touch.has-hover ? Theme.selected : Theme.field;
     }
     HorizontalLayout {
         padding-left: root.flat ? 6px : 16px;
@@ -95,8 +87,8 @@ export component Button {
         Text {
             text: root.text;
             color: root.ink;
-            font-size: 13px;
-            font-weight: root.primary ? 700 : 400;
+            font-size: root.large ? 14px : 13px;
+            font-weight: root.primary ? 600 : 400;
             vertical-alignment: center;
             accessible-role: none;
         }
@@ -127,8 +119,8 @@ export component IconButton {
     in property <bool> enabled: true;
     callback clicked();
 
-    width: 28px;
-    min-height: 28px;
+    width: 32px;
+    min-height: 32px;
     max-height: 32px;
     forward-focus: fs;
 
@@ -196,8 +188,8 @@ export component Toggle {
     Rectangle {
         border-radius: 11px;
         border-width: root.checked ? 0px : 1px;
-        border-color: Theme.muted;
-        background: !root.checked ? Theme.field
+        border-color: Theme.line2;
+        background: !root.checked ? Theme.track
             : root.enabled ? Theme.accent : Theme.accent.with-alpha(0.4);
     }
     Rectangle {
@@ -236,7 +228,7 @@ export component Slider {
     callback changed(float);
     callback released(float);
 
-    property <length> knob: 14px;
+    property <length> knob: 16px;
     property <float> ratio: root.maximum > root.minimum
         ? clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0, 1) : 0;
 
@@ -275,7 +267,7 @@ export component Slider {
         width: parent.width;
         height: 4px;
         border-radius: 2px;
-        background: Theme.line;
+        background: Theme.track;
     }
     Rectangle {
         x: 0;
@@ -292,7 +284,7 @@ export component Slider {
         height: root.knob;
         border-radius: root.knob / 2;
         border-width: 2px;
-        border-color: fs.has-focus ? Theme.fg : Theme.bg;
+        border-color: fs.has-focus ? Theme.fg : Theme.surface;
         background: root.enabled ? Theme.accent : Theme.muted;
     }
     TouchArea {
@@ -364,8 +356,8 @@ export component Segmented {
     in property <string> label;
     callback selected(int);
 
-    min-height: 36px;
-    max-height: 36px;
+    min-height: 30px;
+    max-height: 30px;
     horizontal-stretch: 0;
     forward-focus: fs;
 
@@ -384,27 +376,35 @@ export component Segmented {
     Rectangle {
         border-radius: Theme.radius;
         border-width: 1px;
-        border-color: fs.has-focus ? Theme.accent : Theme.line;
+        border-color: fs.has-focus ? Theme.accent : Theme.line2;
         background: Theme.surface;
     }
     HorizontalLayout {
-        padding: 3px;
-        spacing: 2px;
+        padding: 1px;
+        spacing: 0px;
         for item[i] in root.model: Rectangle {
             property <bool> on: root.current-index == i;
-            min-width: max(48px, t.preferred-width + 18px);
-            border-radius: Theme.radius - 2px;
+            min-width: max(34px, t.preferred-width + 20px);
+            border-radius: Theme.radius - 1px;
             background: self.on ? (root.enabled ? Theme.accent : Theme.line)
                 : seg.has-hover && root.enabled ? Theme.hover : transparent;
             t := Text {
                 width: 100%;
                 height: 100%;
                 text: item;
-                color: parent.on && root.enabled ? Theme.on-accent : root.enabled ? Theme.muted : Theme.muted.with-alpha(0.6);
+                color: parent.on && root.enabled ? Theme.on-accent : root.enabled ? Theme.fg : Theme.muted.with-alpha(0.6);
                 font-size: 13px;
-                font-weight: parent.on ? 700 : 400;
+                font-weight: parent.on ? 600 : 400;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+            }
+            // Seçili olmayan komşu segmentler arasında ince ayırıcı.
+            if i > 0 && root.current-index != i && root.current-index != i - 1: Rectangle {
+                x: 0;
+                width: 1px;
+                y: 6px;
+                height: parent.height - 12px;
+                background: Theme.line;
             }
             seg := TouchArea {
                 enabled: root.enabled;
@@ -469,8 +469,8 @@ export component ComboBox {
     Rectangle {
         border-radius: Theme.radius;
         border-width: 1px;
-        border-color: fs.has-focus ? Theme.accent : Theme.line;
-        background: touch.has-hover && root.enabled ? Theme.line.mix(Theme.field, 0.35) : Theme.field;
+        border-color: fs.has-focus ? Theme.accent : Theme.line2;
+        background: touch.has-hover && root.enabled ? Theme.selected : Theme.field;
     }
     HorizontalLayout {
         padding-left: 12px;
@@ -559,7 +559,7 @@ export component ComboBox {
             Rectangle {
                 border-radius: Theme.radius;
                 border-width: 1px;
-                border-color: Theme.line;
+                border-color: Theme.line2;
                 background: Theme.surface;
                 ScrollView {
                     x: 1px;
@@ -599,6 +599,11 @@ export component ComboBox {
     }
 }
 
+// Tüm SpinBox örneklerini tek seferde mevcut değere döndürmek için (Geri al / yeniden yükleme).
+export global SpinBoxBus {
+    in-out property <int> reset-seq: 0;
+}
+
 export component SpinBox {
     in property <int> minimum;
     in property <int> maximum: 100;
@@ -609,8 +614,13 @@ export component SpinBox {
     in property <string> label;
     in-out property <int> value: minimum;
     callback edited(int);
+    // Yazarken geçici metni bildirir (sayfa geçişi / pencere kapanışı için); kesinleşince "".
+    callback draft-changed(string);
 
     property <bool> focused: input.has-focus;
+    property <bool> dirty: false;
+    property <string> draft-text: root.value;
+    property <int> reset-seq: SpinBoxBus.reset-seq;
 
     min-width: 76px;
     preferred-width: 120px;
@@ -626,11 +636,18 @@ export component SpinBox {
     accessible-value-minimum: root.minimum;
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step-size;
-    accessible-action-set-value(v) => { if (v.is-float()) { root.update-value(v.to-float()); } }
+    accessible-action-set-value(v) => {
+        if (v.is-float()) {
+            root.dirty = false;
+            root.draft-changed("");
+            root.update-value(Math.round(v.to-float()));
+            root.show-value();
+        }
+    }
     accessible-action-increment => { root.step(root.step-size); }
     accessible-action-decrement => { root.step(-root.step-size); }
 
-    // std SpinBox davranışı: sınır dışı yazılan sayı değeri değiştirmez, odak gidince metin eski değere döner.
+    // Yazarken metin ezilmez; Enter ya da odak kaybında geçerli sayı kesinleşir, sınır dışıysa eski değere döner.
     function update-value(v: int) {
         if (!root.enabled) {
             return;
@@ -644,24 +661,64 @@ export component SpinBox {
     }
     function show-value() {
         input.text = root.value;
+        root.draft-text = input.text;
+    }
+    public function commit() {
+        if (!root.enabled) {
+            root.dirty = false;
+            root.draft-changed("");
+            root.show-value();
+            return;
+        }
+        if (!root.dirty) {
+            root.show-value();
+            return;
+        }
+        root.dirty = false;
+        root.draft-changed("");
+        if (input.text.is-float()) {
+            let raw = input.text.to-float();
+            if (raw == Math.floor(raw) && raw >= root.minimum && raw <= root.maximum) {
+                root.update-value(Math.round(raw));
+            }
+        }
+        root.show-value();
     }
     function step(by: int) {
-        root.update-value(root.value + by);
+        if (!root.enabled) {
+            return;
+        }
+        let base = root.dirty && input.text.is-float()
+            && input.text.to-float() == Math.floor(input.text.to-float())
+            && input.text.to-float() >= root.minimum
+            && input.text.to-float() <= root.maximum
+            ? Math.round(input.text.to-float()) : root.value;
+        root.dirty = false;
+        root.draft-changed("");
+        root.update-value(base + by);
         root.show-value();
         input.set-selection-offsets(input.text.character-count, input.text.character-count);
     }
 
-    changed value => { root.show-value(); }
-    changed focused => {
-        if (!root.focused) {
+    changed value => {
+        if (!root.focused || !root.dirty) {
             root.show-value();
         }
+    }
+    changed focused => {
+        if (!root.focused) {
+            root.commit();
+        }
+    }
+    changed reset-seq => {
+        root.dirty = false;
+        root.show-value();
     }
 
     Rectangle {
         border-radius: Theme.radius;
         border-width: 1px;
-        border-color: input.has-focus ? Theme.accent : Theme.line;
+        border-color: input.has-focus ? Theme.accent : Theme.line2;
         background: Theme.field;
     }
     TouchArea {
@@ -705,15 +762,22 @@ export component SpinBox {
                 }
                 reject
             }
-            accepted => { root.step(0); }
+            accepted => {
+                root.commit();
+                self.set-selection-offsets(self.text.character-count, self.text.character-count);
+            }
             edited => {
-                if (self.text.is-float() && self.text.to-float() != root.value) {
-                    if (self.text.to-float() >= root.minimum && self.text.to-float() <= root.maximum) {
-                        root.update-value(self.text.to-float());
-                    }
-                } else if (!self.text.is-float() && self.text != "" && !(root.minimum < 0 && self.text == "-")) {
-                    // Eksi sayı yazılırken tek başına "-" kalır; Enter ya da odak çıkışı değere döndürür.
-                    root.show-value();
+                let ok = self.text == ""
+                    || (root.minimum < 0 && self.text == "-")
+                    || (self.text.is-float() && self.text.to-float() == Math.floor(self.text.to-float())
+                        && (root.minimum < 0 || self.text.to-float() >= 0));
+                if (ok) {
+                    root.dirty = true;
+                    root.draft-text = self.text;
+                    root.draft-changed(self.text);
+                } else {
+                    self.text = root.draft-text;
+                    self.set-selection-offsets(self.text.character-count, self.text.character-count);
                 }
             }
         }
@@ -765,7 +829,7 @@ export component TextField {
     Rectangle {
         border-radius: Theme.radius;
         border-width: 1px;
-        border-color: input.has-focus ? Theme.accent : Theme.line;
+        border-color: input.has-focus ? Theme.accent : Theme.line2;
         background: Theme.field;
     }
     Rectangle {
@@ -830,253 +894,20 @@ export component TextField {
 
 export component ProgressBar inherits Rectangle {
     in property <float> progress;
-    height: 4px;
-    border-radius: 2px;
-    background: Theme.line;
+    in property <length> bar-height: 8px;
+    in property <color> fill: Theme.accent;
+    height: root.bar-height;
+    border-radius: root.bar-height / 2;
+    background: Theme.track;
     accessible-role: progress-indicator;
     accessible-value: root.progress;
+    // Yuvarlak kap içinde `clip` yok: dolgunun kendi köşesi var.
     Rectangle {
         x: 0;
         width: parent.width * clamp(root.progress, 0, 1);
-        border-radius: 2px;
-        background: Theme.accent;
+        border-radius: root.bar-height / 2;
+        background: root.fill;
     }
-}
-
-export component Tab {
-    in property <string> text;
-    in property <bool> active;
-    callback clicked();
-
-    accessible-role: tab;
-    accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
-
-    // Genişlik kalın yazıya göre ayrılır; etkin sekme değişince sekmeler kaymaz.
-    width: ghost.preferred-width + 4px;
-    height: 36px;
-    ghost := Text {
-        visible: false;
-        text: root.text;
-        font-size: 13px;
-        font-weight: 700;
-    }
-    Text {
-        width: 100%;
-        height: 100%;
-        text: root.text;
-        color: root.active || touch.has-hover ? Theme.fg : Theme.muted;
-        font-size: 13px;
-        font-weight: root.active ? 700 : 400;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-    Rectangle {
-        y: parent.height - self.height;
-        height: 3px;
-        background: root.active ? Theme.accent : transparent;
-    }
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
-}
-
-// Kaydırılabilir sayfa gövdesi: 32 px yan boşluk.
-// Kaydırılan sayfa gövdesi: en çok 920 px, ortalı, kartlar alt alta.
-export component Page inherits Rectangle {
-    sv := ScrollView {
-        HorizontalLayout {
-            alignment: center;
-            VerticalLayout {
-                width: min(sv.visible-width, 920px);
-                padding-left: 32px;
-                padding-right: 32px;
-                padding-top: 10px;
-                padding-bottom: 16px;
-                spacing: 8px;
-                alignment: start;
-                @children
-            }
-        }
-    }
-}
-
-// 26 px başlık, sağında (varsa) seçici; altında ayırıcı.
-export component PageHeader {
-    in property <string> title;
-    VerticalLayout {
-        spacing: 10px;
-        HorizontalLayout {
-            min-height: 36px;
-            spacing: 12px;
-            cross-axis-alignment: center;
-            Text {
-                text: root.title;
-                color: Theme.fg;
-                font-size: 26px;
-                font-weight: 600;
-                horizontal-stretch: 1;
-            }
-            @children
-        }
-        Divider { }
-    }
-}
-
-// Solda ad ve kısa açıklama, sağda denetim; altında ince ayırıcı.
-export component SettingRow {
-    in property <string> title;
-    in property <string> description;
-    in property <bool> divider: true;
-    VerticalLayout {
-        HorizontalLayout {
-            padding-top: 11px;
-            padding-bottom: 11px;
-            spacing: 16px;
-            cross-axis-alignment: center;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 2px;
-                Text {
-                    text: root.title;
-                    color: Theme.fg;
-                    font-size: 13px;
-                    font-weight: 700;
-                    wrap: word-wrap;
-                }
-                if root.description != "": Hint { text: root.description; }
-            }
-            HorizontalLayout {
-                horizontal-stretch: 0;
-                spacing: 10px;
-                cross-axis-alignment: center;
-                @children
-            }
-        }
-        if root.divider: Divider { }
-    }
-}
-
-// Başlıklı bölüm (sayfa içi grup).
-export component Section {
-    in property <string> title;
-    VerticalLayout {
-        spacing: 8px;
-        padding-top: 12px;
-        SectionTitle { text: root.title; }
-        @children
-        Divider { }
-    }
-}
-
-// Sayfaların ortak kartı.
-export component Card inherits Rectangle {
-    in property <length> gap: 4px;
-    in property <length> inner: 10px;
-    background: Theme.surface;
-    border-width: 1px;
-    border-color: Theme.line;
-    border-radius: 10px;
-    VerticalLayout {
-        padding: root.inner;
-        spacing: root.gap;
-        alignment: start;
-        @children
-    }
-}
-
-export component CardTitle inherits Text {
-    color: Theme.fg;
-    font-size: 15px;
-    font-weight: 700;
-}
-
-// Kesik çizgili ekleme düğmesi; tıklayınca eylemi çalıştırır.
-export component DashedAdd inherits Rectangle {
-    in property <string> text;
-    in property <string> suffix;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    property <color> ink: root.enabled ? Theme.accent : Theme.muted.with-alpha(0.5);
-    height: 36px;
-    border-radius: 8px;
-    background: touch.has-hover && root.enabled ? Theme.hover : transparent;
-    forward-focus: fs;
-    accessible-role: button;
-    accessible-enabled: root.enabled;
-    accessible-label: root.suffix == "" ? root.text : root.text + " " + root.suffix;
-    accessible-action-default => { touch.clicked(); }
-
-    for i in floor(root.width / 13px): Rectangle {
-        x: i * 13px;
-        y: 0;
-        width: 8px;
-        height: 2px;
-        background: Theme.muted.with-alpha(0.5);
-    }
-    for i in floor(root.width / 13px): Rectangle {
-        x: i * 13px;
-        y: root.height - 2px;
-        width: 8px;
-        height: 2px;
-        background: Theme.muted.with-alpha(0.5);
-    }
-    for i in floor(root.height / 13px): Rectangle {
-        x: 0;
-        y: i * 13px + 4px;
-        width: 2px;
-        height: 8px;
-        background: Theme.muted.with-alpha(0.5);
-    }
-    for i in floor(root.height / 13px): Rectangle {
-        x: root.width - 2px;
-        y: i * 13px + 4px;
-        width: 2px;
-        height: 8px;
-        background: Theme.muted.with-alpha(0.5);
-    }
-    VerticalLayout {
-        alignment: center;
-        HorizontalLayout {
-            alignment: center;
-            spacing: 4px;
-            Text {
-                text: root.text;
-                color: root.ink;
-                font-size: 13px;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-            if root.suffix != "": Text {
-                text: root.suffix;
-                color: Theme.muted;
-                font-size: 12px;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-        }
-    }
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: MouseCursor.pointer;
-        clicked => { root.clicked(); }
-    }
-    fs := FocusScope {
-        x: 0;
-        width: 0px;
-        enabled: root.enabled;
-        key-pressed(event) => {
-            if (event.text == Key.Space || event.text == Key.Return) {
-                root.clicked();
-                return accept;
-            }
-            reject
-        }
-    }
-    if fs.has-focus && root.enabled: Rectangle { border-width: 2px; border-color: Theme.fg; border-radius: 8px; }
 }
 
 // Oyun satırındaki "✕" düğmesi.

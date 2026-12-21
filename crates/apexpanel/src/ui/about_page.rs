@@ -1,14 +1,22 @@
-//! "Yedek ve hakkında" sayfasının Slint ↔ `Shell` bağlantısı: yedek etiketi, yedekten geri
-//! yükleme, sürüm bilgisi ve arka planı başlatma.
+//! "Uygulama" sayfasının Slint ↔ `Shell` bağlantısı: açılışta başlatma, arka planı başlatma,
+//! yedek etiketi ve geri yükleme, kaldırma sihirbazını başlatma.
 
 use super::{model, AboutState, AppWindow, Shell};
 use crate::ipc::PipeRequest;
 use slint::ComponentHandle;
 use std::rc::Rc;
 
+#[cfg(debug_assertions)]
+const UNINSTALL_ARG: &str = "--kaldir-deneme";
+#[cfg(not(debug_assertions))]
+const UNINSTALL_ARG: &str = "--kaldir";
+
+fn uninstall_args() -> [&'static str; 2] {
+    [UNINSTALL_ARG, "--ayardan"]
+}
+
 pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     let g = win.global::<AboutState>();
-    g.set_version(env!("CARGO_PKG_VERSION").into());
 
     let s = sh.clone();
     g.on_restore_confirmed(move || {
@@ -52,14 +60,47 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             Err(e) => s.info(e, true),
         }
     });
+
+    let s = sh.clone();
+    g.on_autostart_toggled(move |on| {
+        s.state.borrow_mut().set_autostart(on);
+        s.refresh_all();
+    });
+
+    let s = sh.clone();
+    g.on_uninstall_clicked(move || {
+        match std::env::current_exe().map_err(|e| format!("Program yolu bulunamadı: {e}")) {
+            Ok(exe) => match std::process::Command::new(exe)
+                .args(uninstall_args())
+                .spawn()
+            {
+                Ok(_) => {}
+                Err(e) => s.info(format!("Kaldırma sihirbazı başlatılamadı: {e}"), true),
+            },
+            Err(e) => s.info(e, true),
+        }
+    });
 }
 
-/// Yedek etiketini ve arka plan durumunu arayüze yazar.
-pub fn refresh(win: &AppWindow, st: &model::EditState, background_running: bool) {
+/// Yedek etiketini ve açılışta başlatma durumunu arayüze yazar.
+pub fn refresh(win: &AppWindow, st: &model::EditState) {
     let g = win.global::<AboutState>();
     let label = model::backup_label(st.cfg.backup_path.as_deref());
     if g.get_backup_label().as_str() != label.as_str() {
         g.set_backup_label(label.into());
     }
-    g.set_background_running(background_running);
+    g.set_autostart(st.cfg.autostart);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uninstall_args_match_build_mode() {
+        #[cfg(debug_assertions)]
+        assert_eq!(uninstall_args(), ["--kaldir-deneme", "--ayardan"]);
+        #[cfg(not(debug_assertions))]
+        assert_eq!(uninstall_args(), ["--kaldir", "--ayardan"]);
+    }
 }

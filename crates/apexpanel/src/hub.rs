@@ -145,6 +145,16 @@ fn track_error(cur: &mut Option<String>, ev: &AppEvent) {
     }
 }
 
+/// Orijinal sürücü arka plan sürecini kapatma hatasının kullanıcı metni (hub ve sihirbaz ortak).
+pub(crate) fn kill_error_text(err: KillError) -> &'static str {
+    match err {
+        KillError::UiRunning => "Orijinal Ajazz programı çalışıyor; önce onu kapatın.",
+        KillError::Failed => {
+            "Süreç kapatılamadı. Görev Yöneticisi'nden iot_driver sürecini sonlandırın."
+        }
+    }
+}
+
 struct Hub {
     hwnd: HWND,
     cfg: Config,
@@ -495,6 +505,7 @@ impl Hub {
             active_stage: d.active_stage,
             config_broken: self.config_broken,
             last_error: self.last_error.clone(),
+            via_receiver: self.device.as_ref().map(|d| d.screen),
         }
     }
 
@@ -536,12 +547,7 @@ impl Hub {
                     self.send_cmd(DeviceCmd::Rescan);
                     PipeResponse::ok_empty()
                 }
-                Err(KillError::UiRunning) => {
-                    PipeResponse::err("Orijinal yazılım çalışıyor; önce onu kapatın.")
-                }
-                Err(KillError::Failed) => PipeResponse::err(
-                    "Süreç kapatılamadı. Görev Yöneticisi'nden iot_driver sürecini sonlandırın.",
-                ),
+                Err(e) => PipeResponse::err(kill_error_text(e)),
             },
             PipeRequest::ScreenStatus => {
                 PipeResponse::from_data(Ok(self.screen.status(&self.cfg.screen, Now::read())))
@@ -1187,5 +1193,17 @@ mod tests {
     fn no_warn_without_battery_or_thresholds() {
         assert!(!is_warn(None, &[20]));
         assert!(!is_warn(Some(1), &[]));
+    }
+
+    #[test]
+    fn kill_error_texts_match_spec() {
+        assert_eq!(
+            kill_error_text(KillError::UiRunning),
+            "Orijinal Ajazz programı çalışıyor; önce onu kapatın."
+        );
+        assert_eq!(
+            kill_error_text(KillError::Failed),
+            "Süreç kapatılamadı. Görev Yöneticisi'nden iot_driver sürecini sonlandırın."
+        );
     }
 }

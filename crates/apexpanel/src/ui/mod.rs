@@ -5,13 +5,17 @@ mod about_page;
 mod battery_page;
 mod bridge;
 mod client;
+#[cfg(any(debug_assertions, test))]
+pub(crate) mod devopts;
 mod filedlg;
 mod keys;
 mod keys_page;
 mod model;
 mod mouse_page;
+mod overview_page;
 mod profiles_page;
 mod screen_page;
+mod view;
 
 use crate::ipc::{PipeRequest, PipeResponse, StatusData, PIPE_NAME};
 use bridge::Bridge;
@@ -67,13 +71,6 @@ const APPLY_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
 /// Kapanışta kaydın cevabı için en uzun bekleme.
 pub(crate) const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Alt şeritteki durum metni; `pending` iken düğmeler gizlenir.
-fn set_status(win: &AppWindow, pending: bool, text: &str, error: bool) {
-    win.set_auto_pending(pending);
-    win.set_apply_status(text.into());
-    win.set_apply_error(error);
-}
-
 type Done = Box<dyn FnOnce(&Rc<Shell>, Result<PipeResponse, ClientError>)>;
 
 thread_local! {
@@ -107,6 +104,22 @@ pub struct Shell {
     seen: RefCell<Option<crate::config::Config>>,
     /// Cevabı beklenen kayıt.
     inflight: RefCell<Option<crate::config::Config>>,
+    /// Alt durum satırının kaynağı olan son uygulama durumu.
+    apply: RefCell<view::Apply>,
+    /// Kullanıcıya yönelik bilgi/hata bandı: (metin, hata mı, yeniden dene düğmesi).
+    banner: RefCell<(String, bool, bool)>,
+    /// Son durum cevabındaki hub hatası.
+    hub_error: RefCell<Option<String>>,
+    /// Kullanıcının "Kapat" ile susturduğu hub hatası.
+    dismissed_hub: RefCell<Option<String>>,
+    /// Son alınan hub durumu (yeniden uygulama ve Genel bakış için).
+    last_status: RefCell<Option<StatusData>>,
+    /// Son durum cevabından türetilen bağlantı görünümü (Genel bakış için).
+    last_conn: RefCell<view::ConnView>,
+    /// Odaktaki `SpinBox`ta yazılı henüz kesinleşmemiş geçerli sayı (sayfa geçişi/kapanış için).
+    pending_spin: RefCell<Option<model::PendingSpin>>,
+    /// Bildirimler sayfasındaki "Yeni eşik (%)" kutusunun henüz kesinleşmemiş değeri.
+    pending_threshold: Cell<Option<i32>>,
     /// "Ekran" sayfasının geçici durumu.
     screen: screen_page::View,
 }
@@ -143,17 +156,164 @@ impl Shell {
         }
     }
 
-    /// Bilgi çubuğunu gösterir (`error` kırmızımsı); boş metin gizler.
+    /// Bilgi/hata bandını gösterir (`error` kırmızımsı); boş metin bilgiyi temizler.
     pub fn info(&self, text: impl Into<String>, error: bool) {
+        *self.banner.borrow_mut() = (text.into(), error, false);
+        self.show_banner();
+    }
+
+    /// Yeniden dene düğmeli hata bandı gösterir.
+    fn info_retry(&self, text: String) {
+        *self.banner.borrow_mut() = (text, true, true);
+        self.show_banner();
+    }
+
+    /// Bilgi/hata iletisi ve kapatılmamış hub hatasına göre üst bandı günceller.
+    fn show_banner(&self) {
+        let Some(w) = self.win.upgrade() else {
+            return;
+        };
+        let v = {
+            let (text, err, retry) = self.banner.borrow().clone();
+            let hub = self.hub_error.borrow().clone();
+            let dis = self.dismissed_hub.borrow().clone();
+            view::banner_view(&text, err, retry, hub.as_deref(), dis.as_deref())
+        };
+        {
+            let s = w.global::<ShellState>();
+            s.set_banner_text(v.text.into());
+            s.set_banner_kind(v.kind);
+            s.set_banner_retry(v.retry);
+        }
+        self.refresh_status_bar();
+    }
+
+    /// Mevcut uygulama durumu ve bağlantı bilgisine göre alt durum satırını yazar.
+    fn refresh_status_bar(&self) {
+        let Some(w) = self.win.upgrade() else {
+            return;
+        };
+        let detail_above = {
+            let (text, err, retry) = self.banner.borrow().clone();
+            let hub = self.hub_error.borrow().clone();
+            let dis = self.dismissed_hub.borrow().clone();
+            view::banner_view(&text, err, retry, hub.as_deref(), dis.as_deref()).kind == 2
+        };
+        let apply = self.apply.borrow().clone();
+        let s = w.global::<ShellState>();
+        let v = view::status_view(&apply, s.get_connected(), detail_above);
+        s.set_status_text(v.text.into());
+        s.set_status_kind(v.kind);
+        s.set_status_actions(v.actions);
+        s.set_status_save(v.save);
+    }
+
+    fn set_apply(&self, a: view::Apply) {
+        *self.apply.borrow_mut() = a;
+        self.refresh_status_bar();
+    }
+
+    /// Ekran değişikliği kaydedilmemişse onu korur; yoksa uygulama saatini döndürür.
+    fn applied_or_unsaved(&self) -> view::Apply {
+        let unsaved = {
+            let st = self.state.borrow();
+            st.screen_unsaved()
+        };
+        if unsaved {
+            view::Apply::Unsaved
+        } else {
+            let now = crate::screen_store::local_now().0;
+            view::Apply::Applied {
+                hour: now.hour,
+                minute: now.minute,
+            }
+        }
+    }
+
+    /// Ekran tuvali sürüklenirken/metin düzenlenirken `dirty` ve kaydedilmemiş durumunu eşitler.
+    pub fn sync_screen_dirty(&self) {
+        let (dirty, next_apply) = {
+            let st = self.state.borrow();
+            let current = self.apply.borrow();
+            view::screen_sync(&st.cfg, &st.saved, &current, self.saving.get())
+        };
+        self.state.borrow_mut().dirty = dirty;
         if let Some(w) = self.win.upgrade() {
-            w.set_info_text(text.into().into());
-            w.set_info_error(error);
+            w.global::<ShellState>().set_dirty(dirty);
+        }
+        if let Some(a) = next_apply {
+            self.set_apply(a);
+        }
+    }
+
+    /// Stand alıcısının bağlı olup olmadığı (son durum cevabına göre).
+    pub(super) fn stand_connected(&self) -> bool {
+        self.last_conn.borrow().stand
+    }
+
+    /// Odaktaki `SpinBox`ın yazdığı geçici metni kaydeder (yalnız aralıktaki geçerli tam sayı).
+    pub(super) fn set_spin_draft(&self, target: model::SpinTarget, text: &str, min: i32, max: i32) {
+        let mut slot = self.pending_spin.borrow_mut();
+        match model::parse_spin_input(text, min, max) {
+            Some(value) => *slot = Some(model::PendingSpin { target, value }),
+            None if slot.as_ref().is_some_and(|p| p.target == target) => *slot = None,
+            None => {}
+        }
+    }
+
+    /// Aynı hedef kesinleştiğinde ya da sıfırlandığında bekleyen taslağı temizler.
+    pub(super) fn clear_spin_if(&self, target: &model::SpinTarget) {
+        let mut slot = self.pending_spin.borrow_mut();
+        if slot.as_ref().is_some_and(|p| p.target == *target) {
+            *slot = None;
+        }
+    }
+
+    pub(super) fn set_pending_threshold(&self, text: &str) {
+        self.pending_threshold
+            .set(model::parse_spin_input(text, 1, 100));
+    }
+
+    pub(super) fn clear_pending_threshold(&self) {
+        self.pending_threshold.set(None);
+    }
+
+    /// Bekleyen `SpinBox` taslağını `EditState`'e işler (arayüz yenilemesi yapmadan).
+    fn apply_pending_spin(&self) -> bool {
+        if let Some(v) = self.pending_threshold.take() {
+            if let Some(w) = self.win.upgrade() {
+                w.global::<BatteryState>().set_new_threshold(v);
+            }
+        }
+        let Some(pending) = self.pending_spin.borrow_mut().take() else {
+            return false;
+        };
+        pending.apply(&mut self.state.borrow_mut())
+    }
+
+    /// Bekleyen `SpinBox` taslağını uygular ve değişiklik olduysa arayüzü yeniler.
+    pub(super) fn commit_pending_spin(&self) -> bool {
+        let changed = self.apply_pending_spin();
+        if changed {
+            self.refresh_all();
+        }
+        changed
+    }
+
+    /// Bekleyen tüm `SpinBox` taslaklarını atar ve açık kutuları mevcut değerine döndürür.
+    pub(super) fn reset_spin_inputs(&self) {
+        self.pending_spin.borrow_mut().take();
+        self.pending_threshold.set(None);
+        if let Some(w) = self.win.upgrade() {
+            let bus = w.global::<SpinBoxBus>();
+            bus.set_reset_seq(bus.get_reset_seq().wrapping_add(1));
         }
     }
 
     /// Düzenlenen profili değiştirir (Fare, Tuşlar ve Profiller sayfalarının ortak seçicisi). Açık
     /// profil kutusu (sil/kopyala/yeniden adlandır) kapanır, tuş sayfasının geçici durumu sıfırlanır.
     pub fn select_profile(&self, index: i32) {
+        self.commit_pending_spin();
         {
             let mut st = self.state.borrow_mut();
             if let Some(name) = st
@@ -171,6 +331,7 @@ impl Shell {
 
     /// Düzenlenen profil ya da config yerine geçtiğinde geçersiz kalan arayüz durumları.
     fn reset_transient(&self) {
+        self.reset_spin_inputs();
         if let Some(win) = self.win.upgrade() {
             profiles_page::close_dialog(&win);
             keys_page::reset_transient(&win);
@@ -185,16 +346,26 @@ impl Shell {
             return;
         };
         let st = self.state.borrow();
-        win.set_dirty(st.dirty);
+        win.global::<ShellState>().set_dirty(st.dirty);
         let names = st.profile_names();
+        overview_page::refresh(
+            &win,
+            &st,
+            self.last_status.borrow().as_ref(),
+            &self.last_conn.borrow(),
+        );
         mouse_page::refresh(&win, &names, &st.selected, st.profile());
         keys_page::refresh(&win, &names, &st.selected, st.profile());
-        profiles_page::refresh(&win, &st, &self.active_profile.borrow());
+        let active = self.active_profile.borrow();
+        profiles_page::refresh(&win, &st, &active);
+        let strip = view::profile_strip(&st.selected, &active).unwrap_or_default();
+        win.global::<ShellState>().set_strip_text(strip.into());
+        drop(active);
         // Profil yokken (fare henüz bağlanmadı) config boştur; kaydetmek yeni profilleri silerdi.
         let ready = self.loaded.get() && !st.cfg.profiles.is_empty();
         screen_page::refresh(self, &win, &st, ready);
         battery_page::refresh(&win, &st, ready);
-        about_page::refresh(&win, &st, self.background_running.get());
+        about_page::refresh(&win, &st);
         drop(st);
         self.schedule_apply(&win);
     }
@@ -210,11 +381,16 @@ impl Shell {
             self.debounce.stop();
             self.seen.replace(None);
             if !self.saving.get() {
-                let mut st = self.state.borrow_mut();
-                st.dirty = st.cfg != st.saved;
-                win.set_dirty(st.dirty);
-                if win.get_auto_pending() {
-                    set_status(win, false, "", false);
+                let (dirty, screen_unsaved) = {
+                    let mut st = self.state.borrow_mut();
+                    st.dirty = st.cfg != st.saved;
+                    (st.dirty, st.screen_unsaved())
+                };
+                win.global::<ShellState>().set_dirty(dirty);
+                if screen_unsaved {
+                    self.set_apply(view::Apply::Unsaved);
+                } else if !matches!(*self.apply.borrow(), view::Apply::Applied { .. }) {
+                    self.set_apply(view::Apply::Idle);
                 }
             }
             return;
@@ -223,7 +399,7 @@ impl Shell {
             return;
         }
         self.seen.replace(next);
-        set_status(win, true, "Uygulanıyor…", false);
+        self.set_apply(view::Apply::Pending);
         self.debounce
             .start(slint::TimerMode::SingleShot, APPLY_DELAY, || {
                 if let Some(sh) = SHELL.with(|s| s.borrow().clone()) {
@@ -258,9 +434,7 @@ impl Shell {
             return;
         };
         if let Some(why) = self.blocked() {
-            if let Some(w) = self.win.upgrade() {
-                set_status(&w, false, &why, true);
-            }
+            self.set_apply(view::Apply::Blocked(why));
             return;
         }
         let original = sent.clone();
@@ -271,9 +445,64 @@ impl Shell {
         );
     }
 
+    /// Başarısız uygulamayı ya da hub hatasını yeniden dener (ekranı/flash'ı yazmaz).
+    fn retry(self: &Rc<Self>) {
+        if self.saving.get() {
+            return;
+        }
+        let (has_auto_save, screen_unsaved, hub_error) = {
+            let st = self.state.borrow();
+            (
+                st.auto_save_config().is_some(),
+                st.screen_unsaved(),
+                self.hub_error
+                    .borrow()
+                    .as_deref()
+                    .is_some_and(|e| !e.is_empty()),
+            )
+        };
+        match view::retry_action(has_auto_save, screen_unsaved, hub_error) {
+            view::RetryAction::AutoSave => {
+                self.seen.replace(None);
+                self.auto_save();
+            }
+            view::RetryAction::Save => self.save(),
+            view::RetryAction::ApplyProfile => {
+                let profile = {
+                    let last = self.last_status.borrow();
+                    last.as_ref()
+                        .map(|s| s.active_profile.clone())
+                        .filter(|n| !n.is_empty())
+                        .or_else(|| {
+                            let st = self.state.borrow();
+                            (!st.cfg.default_profile.is_empty())
+                                .then(|| st.cfg.default_profile.clone())
+                        })
+                };
+                if let Some(name) = profile {
+                    self.set_apply(view::Apply::Pending);
+                    self.request(PipeRequest::ApplyProfile { name }, |sh, res| {
+                        match Shell::ok_data(res) {
+                            Ok(_) => {
+                                sh.info("", false);
+                                sh.set_apply(sh.applied_or_unsaved());
+                            }
+                            Err(e) => {
+                                sh.set_apply(view::Apply::Failed);
+                                sh.info_retry(format!("Uygulanamadı: {e}"));
+                            }
+                        }
+                    });
+                }
+            }
+            view::RetryAction::None => {}
+        }
+    }
+
     /// Pencere kapandı: bekleyen değişikliği gönderir ve süren kaydın bitmesini bekler. Olay
     /// döngüsü durduğu için cevap köprü iş parçacığından doğrudan alınır.
     fn flush(&self) {
+        self.apply_pending_spin();
         let pending = self
             .state
             .borrow()
@@ -296,31 +525,69 @@ impl Shell {
 
     fn handle_status(self: &Rc<Self>, r: Result<StatusData, ClientError>) {
         let running = r.is_ok();
-        let (text, connected, err) = model::status_line(&r);
-        if let Some(w) = self.win.upgrade() {
-            w.set_status_text(text.into());
-            w.set_connected(connected);
-            w.set_error_text(err.unwrap_or_default().into());
-            let st = r.as_ref().ok();
-            w.set_driver_conflict(st.is_some_and(|s| s.driver_conflict));
-            w.set_driver_leftover(st.is_some_and(|s| s.driver_leftover));
-            about_page::refresh(&w, &self.state.borrow(), running);
-        }
-        self.background_running.set(running);
-        // Etkin profil değişince Profiller sayfasındaki "şu an farede" işareti güncellenir.
-        // Fare bağlı değilken arka plan yine son profil adını bildirir; o zaman işaret gösterilmez.
+        let cv = view::conn_view(&r);
+        // Fare bağlı değilken ya da çakışma varken etkin profil işareti gösterilmez.
         let active = r
             .as_ref()
             .ok()
             .filter(|s| s.connected && !s.driver_conflict)
             .map(|s| s.active_profile.clone())
             .unwrap_or_default();
-        let changed = self.active_profile.borrow().as_str() != active.as_str();
+        let hub_err = r
+            .as_ref()
+            .ok()
+            .and_then(|s| s.last_error.clone())
+            .filter(|e| !e.is_empty());
+
+        *self.last_status.borrow_mut() = r.as_ref().ok().cloned();
+        *self.last_conn.borrow_mut() = cv.clone();
+        self.background_running.set(running);
+
+        let hub_changed = {
+            let current = self.hub_error.borrow();
+            *current != hub_err
+        };
+        let dismissed = {
+            let current = self.dismissed_hub.borrow().clone();
+            view::dismissed_hub_after(hub_changed, current)
+        };
+        *self.dismissed_hub.borrow_mut() = dismissed;
+        if hub_changed {
+            *self.hub_error.borrow_mut() = hub_err;
+        }
+
+        if let Some(w) = self.win.upgrade() {
+            let s = w.global::<ShellState>();
+            s.set_connected(cv.connected);
+            s.set_stand(cv.stand);
+            s.set_background_running(running);
+            s.set_conn_title(cv.title.as_str().into());
+            s.set_conn_detail(cv.detail.as_str().into());
+            s.set_active_profile(active.as_str().into());
+            let st = r.as_ref().ok();
+            s.set_driver_conflict(st.is_some_and(|s| s.driver_conflict));
+            s.set_driver_leftover(st.is_some_and(|s| s.driver_leftover));
+            let edit = self.state.borrow();
+            overview_page::refresh(&w, &edit, st, &cv);
+            about_page::refresh(&w, &edit);
+        }
+        self.refresh_status_bar();
+        if hub_changed {
+            self.show_banner();
+        }
+
+        let changed = {
+            let current = self.active_profile.borrow();
+            current.as_str() != active.as_str()
+        };
         if changed {
             *self.active_profile.borrow_mut() = active;
             if let Some(w) = self.win.upgrade() {
                 let st = self.state.borrow();
-                profiles_page::refresh(&w, &st, &self.active_profile.borrow());
+                let act = self.active_profile.borrow();
+                profiles_page::refresh(&w, &st, &act);
+                let strip = view::profile_strip(&st.selected, &act).unwrap_or_default();
+                w.global::<ShellState>().set_strip_text(strip.into());
             }
         }
         if let Ok(status) = &r {
@@ -374,10 +641,19 @@ impl Shell {
     }
 
     fn save(self: &Rc<Self>) {
-        if self.saving.get() || !self.state.borrow().dirty {
+        if self.saving.get() {
+            return;
+        }
+        self.commit_pending_spin();
+        let dirty = {
+            let st = self.state.borrow();
+            st.dirty
+        };
+        if !dirty {
             return;
         }
         if let Some(why) = self.blocked() {
+            self.set_apply(view::Apply::Blocked(why.clone()));
             self.info(why, true);
             return;
         }
@@ -394,9 +670,13 @@ impl Shell {
     /// Yalnızca ekran bölümünü kaydeder (öteki sayfaların bekleyen düzenlemeleri uygulanmaz);
     /// sonucu `then`e bildirir.
     fn save_screen_then(self: &Rc<Self>, then: impl FnOnce(&Rc<Shell>, bool) + 'static) {
+        let profiles_empty = {
+            let st = self.state.borrow();
+            st.saved.profiles.is_empty()
+        };
         let refuse = if self.saving.get() {
             Some("Kayıt sürüyor; bitince yeniden deneyin.")
-        } else if self.state.borrow().saved.profiles.is_empty() {
+        } else if profiles_empty {
             Some("Henüz profil yok (fare bağlanınca oluşur); tasarım kaydedilemez.")
         } else {
             None
@@ -424,10 +704,7 @@ impl Shell {
     ) {
         self.saving.set(true);
         self.inflight.replace(Some(sent.clone()));
-        if let Some(w) = self.win.upgrade() {
-            w.set_saving(true);
-            set_status(&w, true, "Uygulanıyor…", false);
-        }
+        self.set_apply(view::Apply::Pending);
         self.request(
             PipeRequest::SetConfig {
                 config: Box::new(sent),
@@ -436,19 +713,18 @@ impl Shell {
                 sh.saving.set(false);
                 let sent = sh.inflight.take();
                 sh.save_gen.set(sh.save_gen.get() + 1);
-                if let Some(w) = sh.win.upgrade() {
-                    w.set_saving(false);
-                }
                 let mut ok = false;
                 match Shell::ok_data(res) {
                     Err(e) => {
                         let text = format!("Kaydedilemedi: {e}");
-                        if let Some(w) = sh.win.upgrade() {
-                            set_status(&w, false, &text, true);
-                        }
-                        sh.info(text, true);
+                        sh.set_apply(view::Apply::Failed);
+                        sh.info_retry(text);
                         // Arada yeni düzenleme yapıldıysa o da gönderilir; aynısı yinelenmez.
-                        if sent.is_some_and(|s| sh.state.borrow().has_unsent(&s)) {
+                        let has_unsent = {
+                            let st = sh.state.borrow();
+                            sent.as_ref().is_some_and(|s| st.has_unsent(s))
+                        };
+                        if has_unsent {
                             sh.seen.replace(None);
                             sh.refresh_all();
                         }
@@ -465,19 +741,21 @@ impl Shell {
                             Some(returned) => {
                                 apply(&mut sh.state.borrow_mut(), returned);
                                 sh.seen.replace(None);
-                                if let Some(w) = sh.win.upgrade() {
-                                    set_status(&w, false, "Uygulandı", false);
-                                }
+                                sh.set_apply(sh.applied_or_unsaved());
                                 sh.refresh_all();
-                                if !warnings.is_empty() {
-                                    sh.info(format!("Kaydedildi. {}", warnings.join(" · ")), false);
+                                let next_banner = {
+                                    let current = sh.banner.borrow();
+                                    view::banner_after_save(&current, &warnings)
+                                };
+                                if let Some(next) = next_banner {
+                                    *sh.banner.borrow_mut() = next;
+                                    sh.show_banner();
                                 }
                                 ok = true;
                             }
                             None => {
-                                if let Some(w) = sh.win.upgrade() {
-                                    set_status(&w, false, "Kaydedildi ama cevap çözülemedi.", true);
-                                }
+                                sh.set_apply(view::Apply::Failed);
+                                sh.info_retry("Kaydedildi ama cevap çözülemedi.".into());
                             }
                         }
                     }
@@ -488,17 +766,30 @@ impl Shell {
     }
 
     fn install(self: &Rc<Self>, win: &AppWindow) {
+        let s = win.global::<ShellState>();
+        s.set_version(env!("CARGO_PKG_VERSION").into());
+
         let sh = self.clone();
-        win.on_save_clicked(move || sh.save());
+        s.on_select_page(move |p| {
+            sh.commit_pending_spin();
+            if let Some(w) = sh.win.upgrade() {
+                w.global::<ShellState>().set_page(p);
+            }
+        });
         let sh = self.clone();
-        win.on_revert_clicked(move || {
+        s.on_save_clicked(move || sh.save());
+        let sh = self.clone();
+        s.on_retry_clicked(move || sh.retry());
+        let sh = self.clone();
+        s.on_revert_clicked(move || {
             sh.state.borrow_mut().revert();
             sh.reset_transient();
             sh.info("", false);
+            sh.set_apply(view::Apply::Idle);
             sh.refresh_all();
         });
         let sh = self.clone();
-        win.on_kill_helper_clicked(move || {
+        s.on_kill_helper_clicked(move || {
             sh.request(PipeRequest::KillHelper, |sh, res| {
                 if let Err(e) = Shell::ok_data(res) {
                     sh.info(e, true);
@@ -506,7 +797,26 @@ impl Shell {
             });
         });
         let sh = self.clone();
-        win.on_info_dismissed(move || sh.info("", false));
+        s.on_banner_dismissed(move || {
+            let text_empty = {
+                let banner = sh.banner.borrow();
+                banner.0.is_empty()
+            };
+            if text_empty {
+                let hub = sh.hub_error.borrow().clone();
+                *sh.dismissed_hub.borrow_mut() = hub;
+            } else {
+                *sh.banner.borrow_mut() = (String::new(), false, false);
+            }
+            sh.show_banner();
+        });
+        let sh = self.clone();
+        s.on_strip_activate(move || {
+            let sel = sh.state.borrow().selected.clone();
+            if !sel.is_empty() {
+                profiles_page::apply_profile(&sh, sel);
+            }
+        });
     }
 }
 
@@ -529,7 +839,7 @@ pub fn run() -> i32 {
         Err(_) => return 1,
     };
 
-    simge_yazi_tipi(&pencere);
+    apply_fonts(&pencere.global::<Theme>());
     pencere_simgesi(&pencere);
 
     let shell = Rc::new(Shell {
@@ -553,10 +863,19 @@ pub fn run() -> i32 {
         debounce: Default::default(),
         seen: RefCell::new(None),
         inflight: RefCell::new(None),
+        apply: RefCell::new(view::Apply::Idle),
+        banner: RefCell::new((String::new(), false, false)),
+        hub_error: RefCell::new(None),
+        dismissed_hub: RefCell::new(None),
+        last_status: RefCell::new(None),
+        last_conn: RefCell::new(view::conn_view(&Err(ClientError::NoServer))),
+        pending_spin: RefCell::new(None),
+        pending_threshold: Cell::new(None),
         screen: Default::default(),
     });
     SHELL.with(|s| *s.borrow_mut() = Some(shell.clone()));
     shell.install(&pencere);
+    overview_page::install(&shell, &pencere);
     mouse_page::install(&shell, &pencere);
     keys_page::install(&shell, &pencere);
     profiles_page::install(&shell, &pencere);
@@ -564,6 +883,25 @@ pub fn run() -> i32 {
     battery_page::install(&shell, &pencere);
     about_page::install(&shell, &pencere);
     shell.refresh_all();
+
+    #[cfg(debug_assertions)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        let opts = devopts::parse(&args);
+        if let Some(page) = opts.page {
+            pencere.global::<ShellState>().set_page(page);
+        }
+        if let Some(dark) = opts.dark {
+            pencere
+                .global::<Theme>()
+                .set_force_scheme(if dark { 2 } else { 1 });
+        }
+        if let Some((w, h)) = opts.size {
+            pencere
+                .window()
+                .set_size(slint::LogicalSize::new(w as f32, h as f32));
+        }
+    }
 
     // İlk durum ve config yoklamayı beklemeden istenir (yoklama 1 sn sonra başlar).
     shell.request(PipeRequest::Status, |sh, res| {
@@ -579,22 +917,37 @@ pub fn run() -> i32 {
     std::process::exit(i32::from(!ok));
 }
 
-/// Windows 10'da "Segoe Fluent Icons" yoktur; aynı kod noktaları MDL2 Assets'te de vardır.
-fn simge_yazi_tipi(pencere: &AppWindow) {
+/// Yazı tipi ailelerini sistemde olana göre seçer: (gövde, başlık, simge).
+/// Windows 11'de "Segoe UI Variable" (`SegUIVar.ttf`) ve "Segoe Fluent Icons" (`SegoeIcons.ttf`)
+/// vardır; Windows 10'da "Segoe UI" ve "Segoe MDL2 Assets" (kod noktaları aynı) kullanılır.
+pub(crate) fn font_families(
+    fonts_dir: &std::path::Path,
+) -> (&'static str, &'static str, &'static str) {
+    let (text, display) = if fonts_dir.join("SegUIVar.ttf").exists() {
+        ("Segoe UI Variable Text", "Segoe UI Variable Display")
+    } else {
+        ("Segoe UI", "Segoe UI")
+    };
+    let icon = if fonts_dir.join("SegoeIcons.ttf").exists() {
+        "Segoe Fluent Icons"
+    } else {
+        "Segoe MDL2 Assets"
+    };
+    (text, display, icon)
+}
+
+/// `Theme` yazı tiplerini sistemdeki yazı tiplerine göre ayarlar.
+pub(crate) fn apply_fonts(tema: &Theme<'_>) {
     let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
-    if !std::path::Path::new(&windows)
-        .join("Fonts\\SegoeIcons.ttf")
-        .exists()
-    {
-        pencere
-            .global::<Theme>()
-            .set_icon_font("Segoe MDL2 Assets".into());
-    }
+    let (text, display, icon) = font_families(&std::path::Path::new(&windows).join("Fonts"));
+    tema.set_font_text(text.into());
+    tema.set_font_display(display.into());
+    tema.set_icon_font(icon.into());
 }
 
 /// Başlık çubuğu ve görev çubuğu simgesini exe kaynağından verir. winit penceresi olay döngüsü
 /// başlayınca oluştuğundan beklenir.
-fn pencere_simgesi(pencere: &AppWindow) {
+pub(crate) fn pencere_simgesi<W: ComponentHandle + 'static>(pencere: &W) {
     let zayif = pencere.as_weak();
     let _ = slint::spawn_local(async move {
         let Some(pencere) = zayif.upgrade() else {
@@ -623,6 +976,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn font_families_fall_back_when_files_missing() {
+        let dir = std::env::temp_dir().join(format!("apx-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(font_families(&dir), ("Segoe UI", "Segoe UI", "Segoe MDL2 Assets"));
+        std::fs::write(dir.join("SegUIVar.ttf"), b"").unwrap();
+        std::fs::write(dir.join("SegoeIcons.ttf"), b"").unwrap();
+        assert_eq!(
+            font_families(&dir),
+            ("Segoe UI Variable Text", "Segoe UI Variable Display", "Segoe Fluent Icons")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn mutex_exists_only_while_held() {
         let name = format!("Local\\ApexPanel-Test-{}", std::process::id());
         assert!(!mutex_exists(&name));
@@ -633,5 +1000,310 @@ mod tests {
         // SAFETY: az önce oluşturulan tutamaç.
         unsafe { CloseHandle(h) };
         assert!(!mutex_exists(&name));
+    }
+
+    thread_local! {
+        static TEST_WIN: RefCell<Option<Rc<slint::platform::software_renderer::MinimalSoftwareWindow>>> =
+            const { RefCell::new(None) };
+    }
+
+    struct TestPlatform;
+
+    impl slint::platform::Platform for TestPlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            let win = slint::platform::software_renderer::MinimalSoftwareWindow::new(
+                slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+            );
+            win.set_size(slint::PhysicalSize::new(960, 640));
+            TEST_WIN.with(|w| *w.borrow_mut() = Some(win.clone()));
+            Ok(win)
+        }
+    }
+
+    fn init_test_platform() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = slint::platform::set_platform(Box::new(TestPlatform));
+        });
+    }
+
+    fn pump() {
+        thread_local! {
+            static BUF: RefCell<Vec<slint::platform::software_renderer::Rgb565Pixel>> =
+                RefCell::new(vec![slint::platform::software_renderer::Rgb565Pixel(0); 960 * 640]);
+        }
+        slint::platform::update_timers_and_animations();
+        TEST_WIN.with(|w| {
+            if let Some(win) = w.borrow().as_ref() {
+                BUF.with(|b| {
+                    let mut buf = b.borrow_mut();
+                    win.draw_if_needed(|renderer| {
+                        renderer.render(&mut buf, 960);
+                    });
+                });
+            }
+        });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn press_key(win: &AppWindow, key: slint::SharedString) {
+        win.window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.clone() });
+        win.window()
+            .dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key });
+        pump();
+    }
+
+    fn type_text(win: &AppWindow, s: &str) {
+        for ch in s.chars() {
+            press_key(win, ch.into());
+        }
+    }
+
+    #[test]
+    fn slint_modal_esc_focus_trap_and_spinbox_regressions() {
+        use slint::{Model, ModelRc, VecModel};
+
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        let win_weak = win.as_weak();
+        win.global::<ShellState>().on_select_page(move |p| {
+            if let Some(w) = win_weak.upgrade() {
+                w.global::<ShellState>().set_page(p);
+            }
+        });
+        win.show().unwrap();
+        pump();
+
+        // --- 1. Ekran Gelişmiş ve Silme onayı: Esc 2 -> 1 -> 0 ve Tab kaçışı yok ---
+        win.global::<ShellState>().set_page(4);
+        win.global::<ScreenState>().set_ready(true);
+        win.global::<ShellState>().set_stand(true);
+        pump();
+
+        win.global::<ScreenState>().set_overlay(1);
+        pump();
+
+        // Çocuk denetime Tab ile geçip Esc'e basınca Gelişmiş kapanmalı.
+        press_key(&win, slint::platform::Key::Tab.into());
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ScreenState>().get_overlay(), 0);
+
+        // Silme onayından Esc önce Gelişmiş'e, ikinci Esc sayfaya dönmeli (Tab olmadan doğrudan!).
+        win.global::<ScreenState>().set_overlay(2);
+        pump();
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ScreenState>().get_overlay(), 1);
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ScreenState>().get_overlay(), 0);
+
+        // Çocuk denetime Tab ile geçip Esc'e basınca da silme onayı -> Gelişmiş -> sayfa çalışmalı.
+        win.global::<ScreenState>().set_overlay(2);
+        pump();
+        press_key(&win, slint::platform::Key::Tab.into());
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ScreenState>().get_overlay(), 1);
+        press_key(&win, slint::platform::Key::Tab.into());
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ScreenState>().get_overlay(), 0);
+
+        // Ekran penceresi açıkken Tab+Space kenar çubuğuna geçememeli.
+        for mode in [1, 2] {
+            for n in 1..=12 {
+                win.global::<ShellState>().set_page(4);
+                win.global::<ScreenState>().set_overlay(0);
+                pump();
+                win.global::<ScreenState>().set_overlay(mode);
+                pump();
+                for _ in 0..n {
+                    press_key(&win, slint::platform::Key::Tab.into());
+                }
+                press_key(&win, slint::platform::Key::Space.into());
+                assert_eq!(
+                    win.global::<ShellState>().get_page(),
+                    4,
+                    "Ekran overlay={mode} Tab#{n} arka plana geçti"
+                );
+            }
+        }
+        win.global::<ScreenState>().set_overlay(0);
+        pump();
+
+        // --- 2. Ekran "Sil" düğmesi stand yokken etkin olmamalı ---
+        let erased = Rc::new(Cell::new(false));
+        let erased2 = erased.clone();
+        win.global::<ScreenState>().on_erase(move || erased2.set(true));
+        win.global::<ShellState>().set_stand(false);
+        win.global::<ScreenState>().set_overlay(2);
+        pump();
+        for _ in 0..6 {
+            press_key(&win, slint::platform::Key::Tab.into());
+            press_key(&win, slint::platform::Key::Space.into());
+            if win.global::<ScreenState>().get_overlay() != 2 {
+                win.global::<ScreenState>().set_overlay(2);
+                pump();
+            }
+        }
+        assert!(!erased.get(), "stand yokken Sil düğmesi tetiklenmemeli");
+        win.global::<ScreenState>().set_overlay(0);
+        pump();
+
+        // --- 3. Profiller iletişim penceresi: ilk odak metin kutusunda, Tab/Shift+Tab kaçmaz ---
+        win.global::<ShellState>().set_page(3);
+        win.global::<ProfilesState>().set_switch_delay(1234);
+        win.global::<ProfilesState>().set_dialog_text("".into());
+        win.global::<ProfilesState>().set_dialog_mode(1);
+        pump();
+        type_text(&win, "FPS");
+        assert_eq!(
+            win.global::<ProfilesState>().get_dialog_text().as_str(),
+            "FPS",
+            "metin kutusu ilk odağı almalı"
+        );
+        // Metin kutusu odaktayken Esc pencereyi kapatmalı.
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ProfilesState>().get_dialog_mode(), 0);
+        // Sayfa durumu (girilen değer) korunmalı.
+        assert_eq!(win.global::<ProfilesState>().get_switch_delay(), 1234);
+
+        // Tekrar aç, Tab ve Shift+Tab arka plana kaçmamalı.
+        win.global::<ProfilesState>().set_dialog_mode(1);
+        pump();
+        for key in [slint::platform::Key::Tab, slint::platform::Key::Backtab] {
+            for _ in 0..12 {
+                press_key(&win, key.into());
+                press_key(&win, slint::platform::Key::Space.into());
+                assert_eq!(
+                    win.global::<ShellState>().get_page(),
+                    3,
+                    "Profiller penceresi açıkken arka plan tetiklendi"
+                );
+                if win.global::<ProfilesState>().get_dialog_mode() == 0 {
+                    win.global::<ProfilesState>().set_dialog_mode(1);
+                    pump();
+                }
+            }
+        }
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ProfilesState>().get_dialog_mode(), 0);
+
+        // Profil silme onayı (mode=4): doğrudan Esc kapatmalı.
+        win.global::<ProfilesState>().set_dialog_mode(4);
+        pump();
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ProfilesState>().get_dialog_mode(), 0);
+
+        // --- 4. Yedekten geri yükle penceresi: doğrudan Esc kapatır, Tab kaçmaz ---
+        win.global::<ShellState>().set_page(6);
+        win.global::<AboutState>().set_restore_confirm(true);
+        pump();
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert!(!win.global::<AboutState>().get_restore_confirm());
+        win.global::<AboutState>().set_restore_confirm(true);
+        pump();
+        for _ in 0..10 {
+            press_key(&win, slint::platform::Key::Tab.into());
+            press_key(&win, slint::platform::Key::Space.into());
+            assert_eq!(
+                win.global::<ShellState>().get_page(),
+                6,
+                "Yedek penceresi açıkken arka plan tetiklendi"
+            );
+            if !win.global::<AboutState>().get_restore_confirm() {
+                win.global::<AboutState>().set_restore_confirm(true);
+                pump();
+            }
+        }
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert!(!win.global::<AboutState>().get_restore_confirm());
+        pump();
+        // Kapanınca arka plan kenar çubuğu Tab+Space ile yeniden çalışmalı.
+        let mut bg_works = false;
+        for _ in 0..10 {
+            press_key(&win, slint::platform::Key::Tab.into());
+            press_key(&win, slint::platform::Key::Space.into());
+            if win.global::<ShellState>().get_page() != 6 {
+                bg_works = true;
+                break;
+            }
+        }
+        assert!(bg_works, "pencere kapanınca arka plan yeniden çalışmalı");
+
+        // --- 5. Fare DPI SpinBox: "1600" yazarken "160" -> "150" ezilmez, Enter/odak kaybında kesinleşir ---
+        win.global::<ShellState>().set_page(1);
+        let stages = Rc::new(VecModel::from(vec![StageRow {
+            dpi: 800,
+            pos: view::dpi_to_slider(800),
+        }]));
+        let mg = win.global::<MouseState>();
+        mg.set_ready(true);
+        mg.set_stages(ModelRc::from(stages.clone()));
+        let commits: Rc<RefCell<Vec<i32>>> = Rc::default();
+        let drafts: Rc<RefCell<Vec<String>>> = Rc::default();
+        let c2 = commits.clone();
+        let st2 = stages.clone();
+        mg.on_stage_changed(move |i, v| {
+            c2.borrow_mut().push(v);
+            let rounded = model::round_dpi(v.max(0) as u32);
+            st2.set_row_data(
+                i as usize,
+                StageRow {
+                    dpi: rounded as i32,
+                    pos: view::dpi_to_slider(rounded),
+                },
+            );
+        });
+        let d2 = drafts.clone();
+        mg.on_stage_draft(move |_i, t| d2.borrow_mut().push(t.to_string()));
+        pump();
+
+        // DPI SpinBox'a odaklanana kadar Tab ile ilerle (draft callback tetiklenince kutudayız).
+        let mut found_spin = false;
+        for _ in 0..20 {
+            press_key(&win, slint::platform::Key::Tab.into());
+            drafts.borrow_mut().clear();
+            press_key(&win, slint::platform::Key::Backspace.into());
+            if !drafts.borrow().is_empty() {
+                found_spin = true;
+                break;
+            }
+        }
+        assert!(found_spin, "Fare sayfasında DPI SpinBox odağı alınamadı");
+
+        // Kalan rakamları silip "1600" yaz: yazarken hiç commit olmamalı ("160" -> "150" ezilmemeli).
+        for _ in 0..4 {
+            press_key(&win, slint::platform::Key::Backspace.into());
+        }
+        type_text(&win, "160");
+        assert!(
+            commits.borrow().is_empty(),
+            "160 yazılırken yuvarlama/commit yapılmamalı: {:?}",
+            commits.borrow()
+        );
+        type_text(&win, "0");
+        assert!(commits.borrow().is_empty());
+        assert_eq!(drafts.borrow().last().map(String::as_str), Some("1600"));
+
+        // Enter ile 1600 kesinleşir.
+        press_key(&win, slint::platform::Key::Return.into());
+        assert_eq!(*commits.borrow(), vec![1600]);
+        assert_eq!(stages.row_data(0).unwrap().dpi, 1600);
+
+        // Yukarı ok hemen +50 uygular.
+        press_key(&win, slint::platform::Key::UpArrow.into());
+        assert_eq!(*commits.borrow(), vec![1600, 1650]);
+        assert_eq!(stages.row_data(0).unwrap().dpi, 1650);
+
+        // "160" yazıp Tab ile odak çıkınca 150'ye yuvarlanır.
+        for _ in 0..5 {
+            press_key(&win, slint::platform::Key::Backspace.into());
+        }
+        type_text(&win, "160");
+        assert_eq!(commits.borrow().len(), 2);
+        press_key(&win, slint::platform::Key::Tab.into());
+        assert_eq!(*commits.borrow(), vec![1600, 1650, 160]);
+        assert_eq!(stages.row_data(0).unwrap().dpi, 150);
     }
 }

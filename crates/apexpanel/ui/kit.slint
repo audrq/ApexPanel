@@ -1,0 +1,695 @@
+// v0.3 ortak düzen bileşenleri (tasarım §3.5, maket CSS'i). Yalnız düz Rectangle/Text/TouchArea/
+// FocusScope: yazılım çizicide gölge, degrade, kesik kenarlık ve yuvarlak kap içinde `clip` yok.
+import { Theme } from "theme.slint";
+import { ShellState } from "state.slint";
+import { Button, Icon, FocusRing } from "widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+
+// Kart: `surface` dolgu, 1 px `line`, köşe 8. `title` varsa 48 px başlık satırı; satırı ayıran
+// çizgiyi ilk SettingRow'un üst çizgisi çizer. `inner` yan, `inner-y` üst/alt iç boşluk.
+export component Card inherits Rectangle {
+    in property <string> title;
+    // Başlığın sağında yardımcı yazı.
+    in property <string> note;
+    in property <length> inner: 16px;
+    in property <length> inner-y: 0px;
+
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 8px;
+
+    VerticalLayout {
+        padding-left: root.inner;
+        padding-right: root.inner;
+        padding-top: root.inner-y;
+        padding-bottom: root.inner-y;
+        alignment: start;
+        if root.title != "": HorizontalLayout {
+            height: 48px;
+            spacing: 8px;
+            Text {
+                text: root.title;
+                color: Theme.fg;
+                font-family: Theme.font-display;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            if root.note != "": Text {
+                text: root.note;
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                overflow: elide;
+                horizontal-stretch: 0;
+            }
+        }
+        @children
+    }
+}
+
+// Ayar satırı: solda etiket (+ tek satır açıklama; sütun esner), sağda denetim alanı. Denetim
+// sağa hizalı ve etiketin altına inmez. `enabled: false` yalnız etiketi soluklaştırır; çocuk
+// denetimlerin kendi `enabled`'ı ayrıca bağlanır.
+export component SettingRow {
+    in property <string> label;
+    in property <string> help;
+    in property <bool> enabled: true;
+    // İlk satırda kart başlığından ayıran çizgi; başlıksız kartın ilk satırında `false`.
+    in property <bool> top-line: true;
+
+    VerticalLayout {
+        if root.top-line: Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+        HorizontalLayout {
+            min-height: 52px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 0px;
+                Text {
+                    text: root.label;
+                    color: root.enabled ? Theme.fg : Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                if root.help != "": Text {
+                    text: root.help;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: 8px;
+                alignment: end;
+                @children
+            }
+        }
+    }
+}
+
+// Sayfa başlığı bandı: solda başlık + 1 satır açıklama, sağda eylem alanı. En az 56 px; altında
+// toplam 16 px boşluk bırakır (4 px burada + PageBody'nin kartlar arası 12 px'i).
+export component PageHeader {
+    in property <string> title;
+    in property <string> subtitle;
+
+    HorizontalLayout {
+        min-height: 56px;
+        padding-bottom: 4px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: end;
+            Text {
+                text: root.title;
+                color: Theme.fg;
+                font-family: Theme.font-display;
+                font-size: 22px;
+                font-weight: 600;
+                height: 28px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                color: Theme.muted;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: end;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                @children
+            }
+        }
+    }
+}
+
+// Sayfa gövdesi: sol/sağ 24, üst 20, en çok 760 px genişlik, sola yaslı, kartlar arası 12.
+// `scroll: false` ise içerik görünür alana sığdırılır (Ekran sayfası kendi kaydırmasını yapar).
+export component PageBody inherits Rectangle {
+    in property <bool> scroll: true;
+
+    sv := ScrollView {
+        HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            alignment: start;
+            VerticalLayout {
+                width: min(sv.visible-width - 48px, 760px);
+                height: root.scroll ? self.preferred-height : sv.visible-height;
+                padding-top: 20px;
+                padding-bottom: 12px;
+                spacing: 12px;
+                alignment: start;
+                @children
+            }
+        }
+    }
+}
+
+// Bant (40 px; uzun metinde uzar): 0 bilgi, 1 uyarı, 2 hata. Çocuklar sağdaki düğmeler.
+export component Banner inherits Rectangle {
+    in property <int> kind: 0;
+    in property <string> text;
+
+    background: root.kind == 2 ? Theme.danger-bg : root.kind == 1 ? Theme.warn-bg : Theme.selected;
+    min-height: 40px;
+
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 12px;
+        Icon {
+            width: 16px;
+            text: root.kind == 0 ? "\u{E946}" : "\u{E7BA}";
+            font-size: 16px;
+            color: root.kind == 2 ? Theme.danger : root.kind == 1 ? Theme.warn : Theme.accent;
+        }
+        Text {
+            text: root.text;
+            color: Theme.fg;
+            font-size: 13px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            spacing: 8px;
+            alignment: end;
+            @children
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+// Rozet: 22 px, köşe 11. tone 0 nötr, 1 yeşil, 2 sarı, 3 kırmızı.
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <int> tone: 0;
+    in property <bool> dot: true;
+
+    property <color> ink: root.tone == 1 ? Theme.ok : root.tone == 2 ? Theme.warn
+        : root.tone == 3 ? Theme.danger : Theme.muted;
+
+    height: 22px;
+    border-radius: 11px;
+    background: root.tone == 1 ? Theme.ok-bg : root.tone == 2 ? Theme.warn-bg
+        : root.tone == 3 ? Theme.danger-bg : Theme.hover;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        alignment: center;
+        if root.dot: Rectangle {
+            width: 6px;
+            height: 6px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            background: root.ink;
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-size: 12px;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// Çipin üç görünümü:
+//  - overlay: Ekran'daki yer paylaşımı çipi. `added` → `selected` zemin + 1 px `accent` kenar +
+//    `accent` yazı; `added && selected` (şu an seçili) → dolgulu `accent`. ✕ için `removable` bağlanır.
+//  - profile: Profiller'deki profil çipi. `selected` → `selected` zemin + 1 px `accent` kenar + 600
+//    (`added` kullanılmaz); `live-dot` etkin profilde yeşil nokta.
+//  - removable: bildirim/eşik çipi; seçim yok, yalnız ✕ ile kaldırılır.
+export enum ChipStyle { overlay, profile, removable }
+
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <ChipStyle> style: ChipStyle.overlay;
+    in property <bool> added;
+    in property <bool> selected;
+    in property <bool> removable;
+    in property <bool> live-dot;
+    in property <bool> enabled: true;
+    callback clicked();
+    callback removed();
+
+    // Çip "açık" mı (zemin vurgulu)?
+    property <bool> on: root.style == ChipStyle.overlay ? root.added
+        : root.style == ChipStyle.profile ? root.selected : false;
+    // Dolgulu vurgu yalnız Ekran'da, eklenmiş ve seçili çipte.
+    property <bool> solid: root.style == ChipStyle.overlay && root.added && root.selected;
+    property <color> ink: !root.enabled ? Theme.muted.with-alpha(0.6)
+        : root.solid ? Theme.on-accent
+        : root.style == ChipStyle.overlay && root.added ? Theme.accent : Theme.fg;
+
+    height: 36px;
+    border-radius: 18px;
+    border-width: 1px;
+    border-color: root.solid ? Theme.accent : root.on ? Theme.accent : Theme.line2;
+    background: root.solid ? Theme.accent
+        : root.on ? Theme.selected
+        : body.has-hover && root.enabled ? Theme.selected
+        : root.style == ChipStyle.overlay ? Theme.field : Theme.surface;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.text;
+    accessible-action-default => { body.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: root.removable ? 8px : 14px;
+        spacing: 8px;
+        if root.live-dot: Rectangle {
+            width: 8px;
+            height: 8px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: Theme.ok;
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-size: 13px;
+            font-weight: root.on ? 600 : 400;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.removable: Rectangle {
+            width: 20px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 10px;
+            background: x-touch.has-hover && root.enabled ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-enabled: root.enabled;
+            accessible-label: root.text + " kaldır";
+            accessible-action-default => { root.removed(); }
+            Icon {
+                width: 100%;
+                height: 100%;
+                text: "\u{E711}";
+                font-size: 12px;
+                color: root.solid ? Theme.on-accent : Theme.muted;
+                accessible-role: none;
+            }
+            x-touch := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.removed(); }
+            }
+        }
+    }
+    body := TouchArea {
+        // Çip gövdesi ✕ alanını (8 + 20 px) kapsamaz; ✕ kendi TouchArea'sına sahiptir.
+        width: root.removable ? parent.width - 28px : parent.width;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (root.removable && (event.text == Key.Delete || event.text == Key.Backspace)) {
+                root.removed();
+                return accept;
+            }
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus && root.enabled: FocusRing { border-radius: 18px; }
+}
+
+// Radyo noktası: 18 px.
+export component RadioDot {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 18px;
+    height: 18px;
+    forward-focus: fs;
+    accessible-role: radio-button;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { touch.clicked(); }
+
+    Rectangle {
+        border-radius: 9px;
+        border-width: 2px;
+        border-color: !root.enabled ? Theme.line : root.checked ? Theme.accent : Theme.line2;
+        background: Theme.field;
+    }
+    if root.checked: Rectangle {
+        x: 5px;
+        y: 5px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: root.enabled ? Theme.accent : Theme.muted.with-alpha(0.5);
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus && root.enabled: FocusRing { border-radius: 9px; }
+}
+
+// Ekran adımı başlığı: 26 px daire + başlık + sağda etiket.
+// state 0 normal, 1 vurgulu (`accent` kenar), 2 bitti (yeşil ✓), 3 soluk (kilitli).
+export component StepHeader {
+    in property <int> number;
+    in property <int> state: 0;
+    in property <string> title;
+    in property <string> tag;
+
+    property <float> fade: root.state == 3 ? 0.55 : 1.0;
+
+    height: 26px;
+    HorizontalLayout {
+        spacing: 12px;
+        Rectangle {
+            width: 26px;
+            height: 26px;
+            border-radius: 13px;
+            border-width: root.state == 2 ? 0px : 2px;
+            border-color: root.state == 1 ? Theme.accent : Theme.line2.with-alpha(root.fade);
+            background: root.state == 2 ? Theme.ok : transparent;
+            if root.state == 2: Icon {
+                width: 100%;
+                height: 100%;
+                text: "\u{E73E}";
+                font-size: 12px;
+                color: #ffffff;
+            }
+            if root.state != 2: Text {
+                width: 100%;
+                height: 100%;
+                text: root.number;
+                font-size: 12px;
+                font-weight: 600;
+                color: root.state == 1 ? Theme.accent : Theme.muted.with-alpha(root.fade);
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.title;
+            color: Theme.fg.with-alpha(root.fade);
+            font-family: Theme.font-display;
+            font-size: 15px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.tag != "": Text {
+            text: root.tag;
+            color: Theme.muted.with-alpha(root.fade);
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+    }
+}
+
+// Tıklanır kart (resim ekle, dosya seç): 64 px, 1 px düz `line`, `bg` dolgu, üzerine gelince `selected`.
+export component ClickCard inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> help;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    min-height: 64px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: touch.has-hover && root.enabled ? Theme.selected : Theme.bg;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.help == "" ? root.title : root.title + ". " + root.help;
+    accessible-action-default => { touch.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+        if root.icon != "": Icon {
+            width: 20px;
+            text: root.icon;
+            font-size: 18px;
+            color: root.enabled ? Theme.accent : Theme.muted.with-alpha(0.6);
+            accessible-role: none;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.title;
+                color: root.enabled ? Theme.fg : Theme.muted.with-alpha(0.6);
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+                accessible-role: none;
+            }
+            if root.help != "": Text {
+                text: root.help;
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus && root.enabled: FocusRing { border-radius: 8px; }
+}
+
+// Onay penceresi: pencere kökündeki `PopupWindow` içinde konumlanır; `#000000a0` örtü +
+// ortada kart (iç 20). Çocuklar gövde ve sağa dizili düğmeler; örtü altındaki pencereye
+// tıklamayı geçirmez ve Esc kapatır.
+export component DialogOverlay inherits Rectangle {
+    in property <string> title;
+    in property <length> card-width: 420px;
+    callback dismissed();
+
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    background: #000000a0;
+    forward-focus: dlg-fs;
+
+    TouchArea {
+        clicked => { dlg-fs.focus(); }
+    }
+    dlg-fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismissed();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: root.card-width;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.line2;
+                    border-radius: 8px;
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 8px;
+                        Text {
+                            text: root.title;
+                            color: Theme.fg;
+                            font-family: Theme.font-display;
+                            font-size: 17px;
+                            font-weight: 600;
+                            min-height: 24px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                        @children
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Yüklenmemiş sayfanın başındaki tek yardımcı metin.
+export component LoadingNote inherits Text {
+    text: "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir.";
+    color: Theme.muted;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+// Kenar çubuğu öğesi: 40 px; seçiliyken `selected` dolgu, 600 yazı, solda 3 px `accent` çubuk.
+export component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 40px;
+    border-radius: 6px;
+    background: root.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    forward-focus: fs;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { touch.clicked(); }
+
+    if root.selected: Rectangle {
+        x: 0;
+        y: 10px;
+        width: 3px;
+        height: parent.height - 20px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        Icon {
+            width: 16px;
+            text: root.icon;
+            font-size: 16px;
+            color: root.selected ? Theme.accent : Theme.muted;
+            accessible-role: none;
+        }
+        Text {
+            text: root.text;
+            color: Theme.fg;
+            font-size: 13px;
+            font-weight: root.selected ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        x: 0;
+        width: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus: FocusRing { border-radius: 6px; }
+}
+
+// Düzenlenen profil şeridi: düzenlenen profil farede etkin olandan farklıysa 32 px şerit.
+export component ProfileStrip inherits Rectangle {
+    height: ShellState.strip-text != "" ? 32px : 0px;
+    border-radius: Theme.radius;
+    background: ShellState.strip-text != "" ? Theme.selected : transparent;
+
+    if ShellState.strip-text != "": HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 8px;
+        Text {
+            text: ShellState.strip-text;
+            color: Theme.fg;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: "Etkinleştir";
+            flat: true;
+            enabled: ShellState.connected;
+            clicked => { ShellState.strip-activate(); }
+        }
+    }
+}
