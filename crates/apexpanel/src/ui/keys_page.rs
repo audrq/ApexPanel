@@ -19,6 +19,8 @@ thread_local! {
     /// "Klavye" türü seçilmiş ama henüz tuş yakalanmamış satırlar (kod `[0;4]` iken tür
     /// "Devre dışı" görünürdü). Yalnızca arayüz durumudur, config'e girmez.
     static PENDING: Cell<[bool; USER_KEYS]> = const { Cell::new([false; USER_KEYS]) };
+    /// Bekleyen "Klavye" satırlarında seçilen değiştirici taslağı (HID kodu; 0 = yok).
+    static PENDING_MOD: Cell<[u8; USER_KEYS]> = const { Cell::new([0; USER_KEYS]) };
     /// Son "Fareden oku" sonucu; anahtar kapalıyken açılınca varsayılan yerine bu kullanılır.
     static LAST_READ: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
@@ -37,8 +39,24 @@ fn set_pending(row: usize, on: bool) {
     });
 }
 
+fn set_pending_modifier(row: usize, modifier: u8) {
+    PENDING_MOD.with(|p| {
+        let mut a = p.get();
+        if let Some(x) = a.get_mut(row) {
+            *x = modifier;
+        }
+        p.set(a);
+    });
+}
+
+fn clear_pending_row(row: usize) {
+    set_pending(row, false);
+    set_pending_modifier(row, 0);
+}
+
 fn clear_pending() {
     PENDING.with(|p| p.set([false; USER_KEYS]));
+    PENDING_MOD.with(|p| p.set([0; USER_KEYS]));
 }
 
 /// Profil ya da config yerine geçtiğinde (seçim değişimi, geri al, arka plandan yeni config)
@@ -75,8 +93,26 @@ fn shown(mut codes: [[u8; 4]; USER_KEYS], pending: [bool; USER_KEYS]) -> [[u8; 4
     codes
 }
 
+/// Bekleyen satırların taslak değiştiricisini koda işler; tuş henüz seçilmediğinden anahtar
+/// alanları boş kalır.
+fn shown_with_modifiers(
+    codes: [[u8; 4]; USER_KEYS],
+    pending: [bool; USER_KEYS],
+    modifiers: [u8; USER_KEYS],
+) -> [[u8; 4]; USER_KEYS] {
+    let mut out = shown(codes, pending);
+    for (code, (&is_pending, &modifier)) in out.iter_mut().zip(pending.iter().zip(modifiers.iter())) {
+        if is_pending && modifier != 0 {
+            *code = keys::key_code(modifier, 0, 0);
+        }
+    }
+    out
+}
+
 fn shown_codes(sh: &Shell) -> Option<[[u8; 4]; USER_KEYS]> {
-    current_codes(sh).map(|c| shown(c, PENDING.with(Cell::get)))
+    let pending = PENDING.with(Cell::get);
+    let modifiers = PENDING_MOD.with(Cell::get);
+    current_codes(sh).map(|c| shown_with_modifiers(c, pending, modifiers))
 }
 
 /// Satırı "tuş bekliyor" durumuna alır; config'e dokunmaz. Görünen atamalarda sol tık
@@ -87,6 +123,7 @@ fn hold_row(sh: &Shell, row: usize) {
             *c = [0; 4];
             if keys::has_left_click(&codes) {
                 set_pending(row, true);
+                set_pending_modifier(row, 0);
             } else {
                 sh.info(LEFT_CLICK_MSG, true);
             }
@@ -109,8 +146,17 @@ fn apply_row(sh: &Shell, row: usize, new: [u8; 4]) -> bool {
     let Some(slot) = codes.get_mut(row) else {
         return false;
     };
+    // Bekleyen satırda tuşsuz (yalnız değiştirici/boş) kod eski atamayı ezmez; taslak kalır.
+    if pending(row) {
+        let (modifier, key, key2) = keys::key_fields(new);
+        if key == 0 && key2 == 0 {
+            set_pending_modifier(row, modifier);
+            sh.refresh_all();
+            return false;
+        }
+    }
     if *slot == new {
-        set_pending(row, false);
+        clear_pending_row(row);
         sh.refresh_all();
         return true;
     }
@@ -120,7 +166,7 @@ fn apply_row(sh: &Shell, row: usize, new: [u8; 4]) -> bool {
         sh.refresh_all();
         return false;
     }
-    set_pending(row, false);
+    clear_pending_row(row);
     change(sh, |p| p.keys = keys::to_hex(&codes));
     true
 }
@@ -154,6 +200,22 @@ fn warning_for(codes: &[[u8; 4]; USER_KEYS]) -> String {
         parts.push("Hiçbir tuş sol tık değil; bu hâliyle kaydedilirse tuş atamaları uygulanmaz.");
     }
     parts.join(" ")
+}
+
+/// "Fareden oku" yanıtı için istek anındaki hedefle güncel durumu karşılaştırır.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadGuard {
+    Apply,
+    Missing,
+    Changed,
+}
+
+fn read_guard(original: Option<&[String]>, current: Option<&[String]>) -> ReadGuard {
+    match (original, current) {
+        (Some(a), Some(b)) if a == b => ReadGuard::Apply,
+        (_, None) => ReadGuard::Missing,
+        _ => ReadGuard::Changed,
+    }
 }
 
 pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
@@ -208,7 +270,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             hold_row(&s, row);
             return;
         }
-        set_pending(row, false);
+        clear_pending_row(row);
         match keys::code_for(kind, 0) {
             Some(new) => {
                 apply_row(&s, row, new);
@@ -235,9 +297,19 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_modifier_selected(move |row, idx| {
         let row = row.max(0) as usize;
         let m = MODIFIERS.get(idx.max(0) as usize).map(|(_, m)| *m);
+        let Some(m) = m else {
+            s.refresh_all();
+            return;
+        };
+        if pending(row) {
+            // Tuş henüz seçilmedi: değiştirici yalnız taslakta tutulur, eski atama ezilmez.
+            set_pending_modifier(row, m);
+            s.refresh_all();
+            return;
+        }
         let code = shown_codes(&s).and_then(|c| c.get(row).copied());
-        match (m, code) {
-            (Some(m), Some(code)) => {
+        match code {
+            Some(code) => {
                 let (_, k1, k2) = keys::key_fields(code);
                 let new = keys::key_code(m, k1, k2);
                 // Değiştirici ve tuş birlikte boşaldıysa satır "Klavye" olarak bekler.
@@ -247,7 +319,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                     apply_row(&s, row, new);
                 }
             }
-            _ => s.refresh_all(),
+            None => s.refresh_all(),
         }
     });
 
@@ -304,8 +376,13 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_read_clicked(move || {
         let Some(win) = s.win.upgrade() else { return };
         win.global::<KeysState>().set_reading(true);
-        // Okuma sürerken seçim değişebilir: sonuç yalnızca okumayı başlatan profile yazılır.
-        let target = s.state.borrow().selected.clone();
+        // Okuma sürerken seçim ya da keys değişebilir: istek anındaki profil ve değeri sakla.
+        let (target, original) = {
+            let st = s.state.borrow();
+            let target = st.selected.clone();
+            let original = st.cfg.profile(&target).map(|p| p.keys.clone());
+            (target, original)
+        };
         s.request(PipeRequest::ReadKeys, move |sh, res| {
             if let Some(win) = sh.win.upgrade() {
                 win.global::<KeysState>().set_reading(false);
@@ -317,26 +394,59 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                     .unwrap_or_default();
                 keys::parse_codes(&list).ok_or_else(|| "Beklenmeyen cevap".to_string())
             });
-            match parsed {
-                Ok(codes) => {
-                    let hex = keys::to_hex(&codes);
-                    LAST_READ.with(|l| *l.borrow_mut() = Some(hex.clone()));
-                    clear_pending();
-                    if !change_named(sh, &target, |p| p.keys = hex) {
-                        sh.info(
-                            format!("Okunan atamalar uygulanmadı: \"{target}\" profili artık yok."),
-                            true,
-                        );
+            let codes = match parsed {
+                Ok(codes) => match keys::validate(&codes) {
+                    Ok(()) => codes,
+                    Err(e) => {
+                        sh.info(format!("Okunan tuş atamaları geçersiz: {e}"), true);
                         return;
                     }
-                    let warn = warning_for(&codes);
-                    if warn.is_empty() {
-                        sh.info("Tuş atamaları okundu.", false);
-                    } else {
-                        sh.info(format!("Tuş atamaları okundu. {warn}"), true);
-                    }
+                },
+                Err(e) => {
+                    sh.info(format!("Tuş atamaları okunamadı: {e}"), true);
+                    return;
                 }
-                Err(e) => sh.info(format!("Tuş atamaları okunamadı: {e}"), true),
+            };
+            let current = {
+                let st = sh.state.borrow();
+                st.cfg.profile(&target).map(|p| p.keys.clone())
+            };
+            match read_guard(original.as_deref(), current.as_deref()) {
+                ReadGuard::Missing => {
+                    sh.info(
+                        format!("Okunan atamalar uygulanmadı: \"{target}\" profili artık yok."),
+                        true,
+                    );
+                    return;
+                }
+                ReadGuard::Changed => {
+                    sh.info(
+                        format!(
+                            "Okunan atamalar uygulanmadı: \"{target}\" profilinin tuşları bu sırada değişti."
+                        ),
+                        true,
+                    );
+                    return;
+                }
+                ReadGuard::Apply => {}
+            }
+            let hex = keys::to_hex(&codes);
+            if sh.state.borrow().selected == target {
+                clear_pending();
+            }
+            if !change_named(sh, &target, |p| p.keys = hex.clone()) {
+                sh.info(
+                    format!("Okunan atamalar uygulanmadı: \"{target}\" profili artık yok."),
+                    true,
+                );
+                return;
+            }
+            LAST_READ.with(|l| *l.borrow_mut() = Some(hex));
+            let warn = warning_for(&codes);
+            if warn.is_empty() {
+                sh.info("Tuş atamaları okundu.", false);
+            } else {
+                sh.info(format!("Tuş atamaları okundu. {warn}"), true);
             }
         });
     });
@@ -359,9 +469,11 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
             .map_or(-1, |i| i as i32),
     );
 
+    let pending_flags = PENDING.with(Cell::get);
+    let modifiers = PENDING_MOD.with(Cell::get);
     let codes = p
         .and_then(codes_of)
-        .map(|c| shown(c, PENDING.with(Cell::get)));
+        .map(|c| shown_with_modifiers(c, pending_flags, modifiers));
     g.set_use_keys(codes.is_some());
     g.set_warn_text(codes.as_ref().map(warning_for).unwrap_or_default().into());
 
@@ -370,7 +482,8 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
         .flatten()
         .enumerate()
         .map(|(i, &code)| {
-            let kind = keys::display_kind(code, pending(i));
+            let is_pending = pending_flags.get(i).copied().unwrap_or(false);
+            let kind = keys::display_kind(code, is_pending);
             let (m, k1, k2) = keys::key_fields(code);
             KeyRow {
                 title: ROW_TITLES[i].into(),
@@ -381,7 +494,7 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
                 other: kind == Kind::Other,
                 key1: keys::hid_name(k1).into(),
                 key2: keys::hid_name(k2).into(),
-                describe: if kind == Kind::Keyboard && code == [0; 4] {
+                describe: if kind == Kind::Keyboard && is_pending && k1 == 0 && k2 == 0 {
                     "Tuş seçilmedi (önceki atama korunuyor)".into()
                 } else {
                     keys::describe(code).into()
@@ -419,5 +532,56 @@ mod tests {
         assert_eq!(saved, DEFAULT_MATRIX);
         // Seçim atılınca (profil değişimi, kapanış) önceki atama görünür.
         assert_eq!(shown(saved, [false; USER_KEYS]), saved);
+    }
+
+    #[test]
+    fn pending_modifier_stays_draft_until_key_capture() {
+        let saved = DEFAULT_MATRIX;
+        let ctrl = MODIFIERS[1].1;
+        let mut pending = [false; USER_KEYS];
+        let mut modifiers = [0u8; USER_KEYS];
+        pending[1] = true;
+        modifiers[1] = ctrl;
+        // Yalnız değiştirici seçimi taslakta görünür; eski atama config'de korunur.
+        let rendered = shown_with_modifiers(saved, pending, modifiers);
+        assert_eq!(rendered[0], saved[0]);
+        assert_eq!(rendered[1], keys::key_code(ctrl, 0, 0));
+        assert_eq!(keys::key_fields(rendered[1]), (ctrl, 0, 0));
+        assert_eq!(saved[1], DEFAULT_MATRIX[1]);
+        // Tuş yakalanınca taslak değiştiriciyle birlikte tek kod olarak uygulanır.
+        let (m, _, k2) = keys::key_fields(rendered[1]);
+        let captured = keys::key_code(m, 6, k2);
+        assert_eq!(keys::key_fields(captured), (ctrl, 6, 0));
+        let matrix = [
+            saved[0],
+            captured,
+            saved[2],
+            saved[3],
+            saved[4],
+            saved[5],
+        ];
+        assert_eq!(keys::validate(&matrix), Ok(()));
+        // "Yok" seçilince taslak satır yine tuşsuz bekler.
+        modifiers[1] = 0;
+        assert_eq!(shown_with_modifiers(saved, pending, modifiers)[1], [0; 4]);
+    }
+
+    #[test]
+    fn read_result_guard_rejects_changed_or_missing_profile() {
+        let original = keys::to_hex(&DEFAULT_MATRIX);
+        assert_eq!(read_guard(Some(&original), Some(&original)), ReadGuard::Apply);
+        let mut changed = original.clone();
+        changed[0] = "01 00 F1 00".into();
+        assert_eq!(
+            read_guard(Some(&original), Some(&changed)),
+            ReadGuard::Changed
+        );
+        assert_eq!(read_guard(Some(&original), None), ReadGuard::Missing);
+        assert_eq!(read_guard(None, None), ReadGuard::Missing);
+        assert_eq!(read_guard(None, Some(&original)), ReadGuard::Changed);
+        // Sol tıkı olmayan okuma keys::validate'ten geçmez.
+        let mut invalid = DEFAULT_MATRIX;
+        invalid[0] = [0; 4];
+        assert!(keys::validate(&invalid).is_err());
     }
 }
