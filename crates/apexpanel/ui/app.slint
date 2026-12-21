@@ -14,7 +14,7 @@ import { ProfilesPage, ProfilesDialog, ProfilesState, ProfileRow, GameRow } from
 export { ProfilesState, ProfileRow, GameRow }
 import { BatteryPage, BatteryState } from "pages/battery.slint";
 export { BatteryState }
-import { AboutPage, AboutState } from "pages/about.slint";
+import { AboutPage, AboutRestoreDialog, AboutState } from "pages/about.slint";
 export { AboutState }
 import { ScreenPage, ScreenState, ScreenThumb } from "pages/screen.slint";
 export { ScreenState, ScreenThumb }
@@ -310,4 +310,5 @@ export component AppWindow inherits Window {
     // Pencere kökü örtü yeri: onay/gelişmiş pencereleri (`DialogOverlay`) buraya eklenir,
     // böylece kenar çubuğu dahil tüm pencereyi örter.
     if ProfilesState.dialog-mode != 0: ProfilesDialog { }
+    if AboutState.restore-confirm: AboutRestoreDialog { }
 }

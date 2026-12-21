@@ -700,17 +700,25 @@ pub fn set_osd_duration(cfg: &mut Config, ms: u32) {
     cfg.osd.duration_ms = ms.clamp(OSD_DURATION_RANGE.0, OSD_DURATION_RANGE.1);
 }
 
-/// Yedek etiketi: `backup-YYYYMMDD-HHMMSS.json` adlı dosyada "13.12.2026 23:19" gibi tarih,
-/// diğer adlarda yalnızca dosya adı; yedek yoksa "Henüz yedek alınmadı".
+/// Yedek etiketi: `backup-YYYYMMDD-HHMMSS.json` adlı dosyada "14 Ara 2026, 21:07" gibi tarih,
+/// diğer adlarda (veya geçersiz ayda) yalnızca dosya adı; yedek yoksa "Henüz yedek alınmadı".
 pub fn backup_label(path: Option<&str>) -> String {
+    const MONTHS: [&str; 12] = [
+        "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara",
+    ];
     let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
         return "Henüz yedek alınmadı".into();
     };
     let name = file_name(path);
-    match backup_stamp(name) {
-        Some((yil, ay, gun, saat, dakika)) => {
-            format!("{gun:02}.{ay:02}.{yil:04} {saat:02}:{dakika:02}")
-        }
+    match backup_stamp(name).and_then(|(year, month, day, hour, minute)| {
+        let month_name = month
+            .checked_sub(1)
+            .and_then(|i| MONTHS.get(i as usize).copied())?;
+        Some(format!(
+            "{day:02} {month_name} {year:04}, {hour:02}:{minute:02}"
+        ))
+    }) {
+        Some(formatted) => formatted,
         None => name.to_string(),
     }
 }
@@ -719,17 +727,17 @@ pub fn backup_label(path: Option<&str>) -> String {
 /// uymuyorsa `None`.
 fn backup_stamp(name: &str) -> Option<(u32, u32, u32, u32, u32)> {
     let rest = name.strip_prefix("backup-")?.strip_suffix(".json")?;
-    let (tarih, saat) = rest.split_once('-')?;
+    let (date, time) = rest.split_once('-')?;
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    if tarih.len() != 8 || saat.len() != 6 || !digits(tarih) || !digits(saat) {
+    if date.len() != 8 || time.len() != 6 || !digits(date) || !digits(time) {
         return None;
     }
     Some((
-        tarih[0..4].parse().ok()?,
-        tarih[4..6].parse().ok()?,
-        tarih[6..8].parse().ok()?,
-        saat[0..2].parse().ok()?,
-        saat[2..4].parse().ok()?,
+        date[0..4].parse().ok()?,
+        date[4..6].parse().ok()?,
+        date[6..8].parse().ok()?,
+        time[0..2].parse().ok()?,
+        time[2..4].parse().ok()?,
     ))
 }
 
@@ -1112,20 +1120,37 @@ mod tests {
             backup_label(Some(
                 r"C:\Users\kullanici\AppData\Roaming\ApexPanel\backup-20261213-231900.json"
             )),
-            "13.12.2026 23:19"
+            "13 Ara 2026, 23:19"
+        );
+        assert_eq!(
+            backup_label(Some(r"C:\x\backup-20261214-210700.json")),
+            "14 Ara 2026, 21:07"
         );
         assert_eq!(
             backup_label(Some("D:/yedekler/backup-20260101-000000.json")),
-            "01.01.2026 00:00"
+            "01 Oca 2026, 00:00"
         );
-        // Kalıba uymayan ad yalnızca dosya adı olarak gösterilir.
+        assert_eq!(
+            backup_label(Some("backup-20260105-090500.json")),
+            "05 Oca 2026, 09:05"
+        );
+        // Kalıba uymayan ad ya da geçersiz ay yalnızca dosya adı olarak gösterilir.
         assert_eq!(
             backup_label(Some(r"C:\yedekler\eski-yedek.json")),
             "eski-yedek.json"
         );
+        assert_eq!(backup_label(Some("yedek.json")), "yedek.json");
         assert_eq!(
             backup_label(Some(r"C:\yedekler\backup-2026-1213.json")),
             "backup-2026-1213.json"
+        );
+        assert_eq!(
+            backup_label(Some("backup-20261314-210700.json")),
+            "backup-20261314-210700.json"
+        );
+        assert_eq!(
+            backup_label(Some("backup-20260014-210700.json")),
+            "backup-20260014-210700.json"
         );
     }
 
