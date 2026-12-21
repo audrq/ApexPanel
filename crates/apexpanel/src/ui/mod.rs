@@ -6,7 +6,7 @@ mod battery_page;
 mod bridge;
 mod client;
 #[cfg(any(debug_assertions, test))]
-mod devopts;
+pub(crate) mod devopts;
 mod filedlg;
 mod keys;
 mod keys_page;
@@ -698,7 +698,7 @@ pub fn run() -> i32 {
         Err(_) => return 1,
     };
 
-    simge_yazi_tipi(&pencere);
+    apply_fonts(&pencere.global::<Theme>());
     pencere_simgesi(&pencere);
 
     let shell = Rc::new(Shell {
@@ -777,7 +777,9 @@ pub fn run() -> i32 {
 /// Yazı tipi ailelerini sistemde olana göre seçer: (gövde, başlık, simge).
 /// Windows 11'de "Segoe UI Variable" (`SegUIVar.ttf`) ve "Segoe Fluent Icons" (`SegoeIcons.ttf`)
 /// vardır; Windows 10'da "Segoe UI" ve "Segoe MDL2 Assets" (kod noktaları aynı) kullanılır.
-fn font_families(fonts_dir: &std::path::Path) -> (&'static str, &'static str, &'static str) {
+pub(crate) fn font_families(
+    fonts_dir: &std::path::Path,
+) -> (&'static str, &'static str, &'static str) {
     let (text, display) = if fonts_dir.join("SegUIVar.ttf").exists() {
         ("Segoe UI Variable Text", "Segoe UI Variable Display")
     } else {
@@ -792,10 +794,9 @@ fn font_families(fonts_dir: &std::path::Path) -> (&'static str, &'static str, &'
 }
 
 /// `Theme` yazı tiplerini sistemdeki yazı tiplerine göre ayarlar.
-fn simge_yazi_tipi(pencere: &AppWindow) {
+pub(crate) fn apply_fonts(tema: &Theme<'_>) {
     let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
     let (text, display, icon) = font_families(&std::path::Path::new(&windows).join("Fonts"));
-    let tema = pencere.global::<Theme>();
     tema.set_font_text(text.into());
     tema.set_font_display(display.into());
     tema.set_icon_font(icon.into());
@@ -803,7 +804,7 @@ fn simge_yazi_tipi(pencere: &AppWindow) {
 
 /// Başlık çubuğu ve görev çubuğu simgesini exe kaynağından verir. winit penceresi olay döngüsü
 /// başlayınca oluştuğundan beklenir.
-fn pencere_simgesi(pencere: &AppWindow) {
+pub(crate) fn pencere_simgesi<W: ComponentHandle + 'static>(pencere: &W) {
     let zayif = pencere.as_weak();
     let _ = slint::spawn_local(async move {
         let Some(pencere) = zayif.upgrade() else {
