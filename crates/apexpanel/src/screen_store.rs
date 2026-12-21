@@ -701,6 +701,36 @@ mod tests {
     }
 
     #[test]
+    fn gif_preview_is_saved_as_gif_png_for_thumbnails() {
+        let t = Tmp::new("gif-thumb");
+        let path = t.0.join("a.gif");
+        std::fs::write(&path, "GIF89a").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let mut c = ScreenCtl::new(t.0.clone(), now(0));
+        assert!(matches!(
+            c.send_gif(
+                &path,
+                Fit::Contain,
+                GifQuality::Full,
+                100,
+                0,
+                0,
+                false,
+                false,
+                now(0)
+            ),
+            Ok(Outcome::Upload(ScreenJob::Gif { .. }, _))
+        ));
+        c.finish(Ok(()), Some(vec![42u8; 128 * 128 * 3]));
+        let st = c.status(&cfg(WidgetKind::Dpi), now(0));
+        let gif = st.gif.expect("GIF küçük resmi yolu");
+        assert!(gif.ends_with("gif.png"), "{gif}");
+        let img = apex_screen::load_image(Path::new(&gif)).unwrap();
+        assert_eq!(img.dimensions(), (128, 128));
+        assert!(st.layers.iter().all(Option::is_none));
+    }
+
+    #[test]
     fn successful_gif_forgets_layer_hashes() {
         let t = Tmp::new("gifhash");
         let path = t.0.join("a.gif");

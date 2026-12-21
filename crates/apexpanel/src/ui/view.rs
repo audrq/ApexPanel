@@ -309,11 +309,10 @@ pub struct Steps {
     /// Adım 1 başlık durumu: 1 vurgulu, 2 bitti, 3 soluk.
     pub step1: i32,
     pub step2_enabled: bool,
-    pub show_slots: bool,
     pub send_enabled: bool,
 }
 
-/// Ekran adımlarının etkinliğini ve yuva görünürlüğünü türetir.
+/// Ekran adımlarının etkinliğini türetir.
 pub fn screen_steps(ready: bool, has_media: bool, is_gif: bool, stand: bool, busy: bool) -> Steps {
     Steps {
         step1: if !ready {
@@ -324,7 +323,6 @@ pub fn screen_steps(ready: bool, has_media: bool, is_gif: bool, stand: bool, bus
             1
         },
         step2_enabled: ready && has_media && !is_gif,
-        show_slots: !is_gif,
         send_enabled: ready && has_media && stand && !busy,
     }
 }
@@ -845,6 +843,9 @@ mod tests {
         assert_eq!(duration_text(218_500), "yaklaşık 3,5 dakika");
         // 437 sn = 7,28 dk → 7,5.
         assert_eq!(duration_text(437_000), "yaklaşık 7,5 dakika");
+        // Yeni tempo: 190 tam ekran kare 387,463 sn; 95 kare 193,731 sn.
+        assert_eq!(duration_text(387_463), "yaklaşık 6,5 dakika");
+        assert_eq!(duration_text(193_731), "yaklaşık 3 dakika");
         assert_eq!(duration_text(449_000), "yaklaşık 7,5 dakika");
         assert_eq!(duration_text(466_000), "yaklaşık 8 dakika");
     }
@@ -867,14 +868,11 @@ mod tests {
         );
         let p = screen_steps(true, true, false, true, false);
         assert_eq!(
-            (p.step1, p.step2_enabled, p.show_slots, p.send_enabled),
-            (2, true, true, true)
+            (p.step1, p.step2_enabled, p.send_enabled),
+            (2, true, true)
         );
         let g = screen_steps(true, true, true, true, false);
-        assert_eq!(
-            (g.step2_enabled, g.show_slots, g.send_enabled),
-            (false, false, true)
-        );
+        assert_eq!((g.step2_enabled, g.send_enabled), (false, true));
         assert!(!screen_steps(true, true, false, false, false).send_enabled);
         assert!(!screen_steps(true, true, false, true, true).send_enabled);
         assert!(!screen_steps(false, true, false, true, false).send_enabled);

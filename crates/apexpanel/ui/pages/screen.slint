@@ -58,7 +58,6 @@ export global ScreenState {
     // 3 adımlı akış ve gönder çubuğu durumu (`view.rs` türetir).
     in property <int> step1-state: 1;
     in property <bool> step2-enabled: false;
-    in property <bool> show-slots: true;
     in property <bool> send-enabled: false;
     in property <string> send-text;
     in property <int> send-tone: 1;
@@ -96,6 +95,7 @@ export global ScreenState {
     callback erase();
     callback picture-fit-selected(int);
     callback picture-zoom-set(float);
+    callback picture-zoom-released(float);
     callback picture-zoomed(int);
     callback picture-centered();
     callback picture-nudged(int, int);
@@ -215,29 +215,63 @@ component AlignBar inherits Rectangle {
     }
 }
 
-// Standdaki 1–5 sabit resim yuvası: 40 px keskin köşeli küçük resimler.
+// Standdaki 1–5 sabit resim yuvası + GIF: 6 kutu; genişlikle büyür. GIF kutusu tıklanmaz,
+// yuvalar GIF seçiliyken seçilemez (görüntüler tam kalır). Üstüne gelme/odak kutu önizlemesini
+// sürer; seçili hedef 2 px accent kenarladır.
 component SlotPicker inherits HorizontalLayout {
-    spacing: 8px;
+    in property <length> box-size: 40px;
+    callback box-enter(int, float, float);
+    callback box-leave(int);
+    callback box-focus(int, float, float);
+    callback box-blur(int);
+
+    spacing: root.box-size >= 72px ? 12px : root.box-size >= 48px ? 8px : 2px;
     horizontal-stretch: 0;
+
     for i in 5: VerticalLayout {
-        width: 40px;
+        width: root.box-size;
         spacing: 4px;
-        Rectangle {
-            width: 40px;
-            height: 40px;
+
+        box := Rectangle {
+            property <bool> present: ScreenState.thumbs[i].present;
+            property <bool> selectable: !ScreenState.show-gif;
+            property <bool> active: !ScreenState.show-gif && ScreenState.has-picture
+                && ScreenState.slot == i;
+            property <bool> hov: touch.has-hover;
+            property <bool> foc: fs.has-focus;
+            width: root.box-size;
+            height: root.box-size;
             background: #000000;
-            forward-focus: fs;
             accessible-role: button;
-            accessible-label: "Yuva " + (i + 1) + (ScreenState.thumbs[i].present ? ", dolu" : ", boş");
-            accessible-action-default => { ScreenState.slot-picked(i); }
+            accessible-enabled: self.selectable;
+            accessible-label: "Yuva " + (i + 1) + (self.present ? ", dolu" : ", boş");
+            accessible-action-default => {
+                if (self.selectable) { ScreenState.slot-picked(i); }
+            }
+
+            changed hov => {
+                if (self.hov) {
+                    root.box-enter(i, touch.absolute-position.x / 1px, touch.absolute-position.y / 1px);
+                } else {
+                    root.box-leave(i);
+                }
+            }
+            changed foc => {
+                if (self.foc) {
+                    root.box-focus(i, fs.absolute-position.x / 1px, fs.absolute-position.y / 1px);
+                } else {
+                    root.box-blur(i);
+                }
+            }
 
             Image {
                 width: parent.width;
                 height: parent.height;
                 source: ScreenState.thumbs[i].image;
                 image-rendering: pixelated;
+                accessible-role: none;
             }
-            if !ScreenState.thumbs[i].present: Text {
+            if !box.present: Text {
                 width: 100%;
                 height: 100%;
                 text: "boş";
@@ -248,16 +282,20 @@ component SlotPicker inherits HorizontalLayout {
                 accessible-role: none;
             }
             Rectangle {
-                border-width: ScreenState.slot == i ? 2px : 1px;
-                border-color: ScreenState.slot == i ? Theme.accent : fs.has-focus ? Theme.fg : Theme.line2;
+                border-width: parent.active ? 2px : 1px;
+                border-color: parent.active ? Theme.accent
+                    : parent.foc && parent.selectable ? Theme.fg : Theme.line2;
             }
-            TouchArea {
-                mouse-cursor: MouseCursor.pointer;
-                clicked => { ScreenState.slot-picked(i); }
+            touch := TouchArea {
+                mouse-cursor: parent.selectable ? MouseCursor.pointer : MouseCursor.default;
+                clicked => {
+                    if (parent.selectable) { ScreenState.slot-picked(i); }
+                }
             }
             fs := FocusScope {
                 x: 0;
                 width: 0px;
+                enabled: parent.selectable;
                 key-pressed(event) => {
                     if (event.text == Key.Space || event.text == Key.Return) {
                         ScreenState.slot-picked(i);
@@ -269,9 +307,92 @@ component SlotPicker inherits HorizontalLayout {
         }
         Text {
             text: i + 1;
-            color: ScreenState.slot == i ? Theme.fg : Theme.muted;
+            color: box.active ? Theme.fg : Theme.muted;
             font-size: 12px;
-            font-weight: ScreenState.slot == i ? 600 : 400;
+            font-weight: box.active ? 600 : 400;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    // İnce dikey ayraç.
+    VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: center;
+        Rectangle {
+            width: 1px;
+            height: root.box-size;
+            background: Theme.line;
+        }
+    }
+
+    // GIF kutusu: tıklanmaz; son gönderilen GIF'in karesini gösterir.
+    VerticalLayout {
+        width: root.box-size;
+        spacing: 4px;
+
+        gif-box := Rectangle {
+            property <bool> present: ScreenState.thumbs[5].present;
+            property <bool> active: ScreenState.show-gif;
+            property <bool> hov: gif-touch.has-hover;
+            property <bool> foc: gif-fs.has-focus;
+            width: root.box-size;
+            height: root.box-size;
+            background: #000000;
+            accessible-role: image;
+            accessible-label: "GIF" + (self.present ? ", dolu" : ", boş");
+
+            changed hov => {
+                if (self.hov) {
+                    root.box-enter(5, gif-touch.absolute-position.x / 1px, gif-touch.absolute-position.y / 1px);
+                } else {
+                    root.box-leave(5);
+                }
+            }
+            changed foc => {
+                if (self.foc) {
+                    root.box-focus(5, gif-fs.absolute-position.x / 1px, gif-fs.absolute-position.y / 1px);
+                } else {
+                    root.box-blur(5);
+                }
+            }
+
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: ScreenState.thumbs[5].image;
+                image-rendering: pixelated;
+                accessible-role: none;
+            }
+            if !gif-box.present: Text {
+                width: 100%;
+                height: 100%;
+                text: "boş";
+                color: #808080;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            Rectangle {
+                border-width: parent.active ? 2px : 1px;
+                border-color: parent.active ? Theme.accent
+                    : parent.foc ? Theme.fg : Theme.line2;
+            }
+            gif-touch := TouchArea {
+                mouse-cursor: MouseCursor.default;
+            }
+            gif-fs := FocusScope {
+                x: 0;
+                width: 0px;
+                key-pressed(event) => { reject }
+            }
+        }
+        Text {
+            text: "GIF";
+            color: gif-box.active ? Theme.fg : Theme.muted;
+            font-size: 12px;
+            font-weight: gif-box.active ? 600 : 400;
             horizontal-alignment: center;
             accessible-role: none;
         }
@@ -384,22 +505,47 @@ export component ScreenEraseDialog inherits DialogOverlay {
 
 export component ScreenPage inherits Rectangle {
     // Önizleme pencereyle büyür: genişliğin ~%40'ı ve orta alanda denetimlerden kalan
-    // yükseklik; 64 px adımına aşağı yuvarlanır, en çok 640 px. Yalnız root ölçülerinden
-    // hesaplanır (Slint binding döngüsü olmasın). 1920×1080'de en az 512 px, 960×640 ve
-    // 800×540'ta sığdırma/yakınlaştırma denetimleri için gerekirse küçülür.
+    // yükseklik; 32 px adımıyla aşağı yuvarlanır, en çok 640 px. Yalnız root ölçülerinden
+    // hesaplanır (binding döngüsü olmasın). 1920×1080'de en az 512 px, 960×640'ta en az
+    // 256 px, 800×540'ta en az 160 px.
+    property <bool> wide: root.width >= 1200px;
     property <bool> short: root.height < 604px;
+    // Alt çubuktaki kutular: dar 40, 960 px'te 48, genişte 72 px.
+    property <length> box-size: self.wide ? 72px : root.width >= 756px ? 48px : 40px;
     property <length> bezel: self.short ? 8px : 12px;
     property <length> pad-top: self.short ? 12px : 20px;
     property <length> pad-bottom: self.short ? 8px : 12px;
     property <length> gap: self.short ? 8px : 12px;
-    property <length> send-h: self.short ? 104px : 112px;
-    property <length> fixed-h: 56px + (self.short ? 96px : 146px);
-    property <length> avail-h: max(0px, root.height - self.pad-top - self.pad-bottom - self.gap * 2 - self.send-h - self.fixed-h);
-    property <length> by-width: Math.floor(min(root.width * 0.4, 640px) / 64px) * 64px;
-    property <length> by-height: Math.floor(self.avail-h / 64px) * 64px;
+    property <bool> show-hint: self.wide && root.height >= 760px;
+    property <length> card-inner-y: self.short ? 8px : 12px;
+    // Alt çubuk yüksekliği kutu boyu + etiketten türer.
+    property <length> box-item-h: root.box-size + 20px;
+    property <length> send-row-h: max(40px, root.box-item-h);
+    property <length> send-h: 18px + 8px + self.card-inner-y * 2 + self.send-row-h;
+    // Sol sütun: çerçeve + sığdırma + yakınlaştırma/Ortala (+ isteğe bağlı ipucu).
+    property <length> left-extra-h: self.bezel * 2 + 30px + 32px + 16px + (self.show-hint ? 42px : 0px);
+    property <length> avail-h: max(0px, root.height - self.pad-top - self.pad-bottom - self.gap * 2 - 56px - self.send-h - self.left-extra-h);
+    property <length> by-width: Math.floor(min(root.width * 0.4, 640px) / 32px) * 32px;
+    property <length> by-height: Math.floor(self.avail-h / 32px) * 32px;
     property <length> preview: max(64px, min(self.by-width, self.by-height));
     property <float> scale: self.preview / 128px;
     property <bool> has-media: ScreenState.show-gif ? ScreenState.gif-chosen : ScreenState.has-picture;
+
+    // Alt çubuktaki kutu önizlemesi (sayfa içi üst katman; tıklama engellemez).
+    property <int> hover-box: -1;
+    property <length> hover-x: 0px;
+    property <length> hover-y: 0px;
+    property <int> focus-box: -1;
+    property <length> focus-x: 0px;
+    property <length> focus-y: 0px;
+    property <int> preview-box: root.hover-box >= 0 ? root.hover-box : root.focus-box;
+    property <length> preview-box-x: root.hover-box >= 0 ? root.hover-x : root.focus-x;
+    property <length> preview-box-y: root.hover-box >= 0 ? root.hover-y : root.focus-y;
+    property <int> preview-index: self.preview-box >= 0 && self.preview-box < 6 ? self.preview-box : 0;
+    property <bool> box-preview-shown: self.preview-box >= 0 && self.preview-box < 6
+        && ScreenState.thumbs[self.preview-index].present;
+    property <length> popup-x: max(8px, min(self.preview-box-x + (root.box-size - 136px) / 2, root.width - 144px));
+    property <length> popup-y: max(8px, min(self.preview-box-y - 144px, root.height - 144px));
     property <[string]> widget-names: ["Pil %", "Pil çubuğu", "DPI", "Profil", "Tarih", "Yazı", "Resim"];
     property <string> selected-widget-name: ScreenState.widget-kind >= 0 && ScreenState.widget-kind < 7
         ? self.widget-names[ScreenState.widget-kind] : "";
@@ -615,7 +761,7 @@ export component ScreenPage inherits Rectangle {
                 }
 
                 if root.has-media: HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 6px;
                     alignment: start;
                     VerticalLayout {
                         horizontal-stretch: 1;
@@ -628,6 +774,7 @@ export component ScreenPage inherits Rectangle {
                             enabled: ScreenState.ready && !ScreenState.busy;
                             value <=> ScreenState.picture-zoom;
                             changed(v) => { ScreenState.picture-zoom-set(v); }
+                            released(v) => { ScreenState.picture-zoom-released(v); }
                         }
                     }
                     VerticalLayout {
@@ -635,13 +782,14 @@ export component ScreenPage inherits Rectangle {
                         alignment: center;
                         Button {
                             text: "Ortala";
+                            flat: true;
                             enabled: ScreenState.ready && !ScreenState.busy;
                             clicked => { ScreenState.picture-centered(); }
                         }
                     }
                 }
 
-                if !root.short: Hint {
+                if root.show-hint: Hint {
                     horizontal-alignment: center;
                     text: !ScreenState.show-gif && ScreenState.picture-warning != "" ? ScreenState.picture-warning
                         : !root.has-media ? "Standda böyle görünecek."
@@ -1010,7 +1158,7 @@ export component ScreenPage inherits Rectangle {
         Card {
             vertical-stretch: 0;
             inner: 16px;
-            inner-y: root.short ? 8px : 12px;
+            inner-y: root.card-inner-y;
 
             VerticalLayout {
                 spacing: 8px;
@@ -1065,9 +1213,9 @@ export component ScreenPage inherits Rectangle {
                     }
                 }
 
-                // Alt satır: Adım 3 + Yuva 1–5 (veya GIF notu) + Standa gönder.
+                // Alt satır: "Standda" + 5 yuva + ayraç + GIF + Standa gönder. Hep görünür.
                 HorizontalLayout {
-                    spacing: 12px;
+                    spacing: root.wide ? 12px : 6px;
 
                     VerticalLayout {
                         horizontal-stretch: 0;
@@ -1075,21 +1223,31 @@ export component ScreenPage inherits Rectangle {
                         StepHeader {
                             number: 3;
                             state: ScreenState.send-tone == 2 ? 2 : ScreenState.send-enabled ? 1 : 0;
-                            title: ScreenState.show-slots ? "Yuva" : "GIF";
+                            title: "Standda";
                         }
                     }
 
-                    if ScreenState.show-slots: SlotPicker { }
-                    if ScreenState.show-slots: Rectangle { horizontal-stretch: 1; }
-
-                    if !ScreenState.show-slots: Text {
-                        text: "GIF'in tek bir ekranı var; öncekinin yerine geçer.";
-                        color: Theme.muted;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
+                    SlotPicker {
+                        box-size: root.box-size;
+                        box-enter(i, x, y) => {
+                            root.hover-box = i;
+                            root.hover-x = x * 1px - root.absolute-position.x;
+                            root.hover-y = y * 1px - root.absolute-position.y;
+                        }
+                        box-leave(i) => {
+                            if (root.hover-box == i) { root.hover-box = -1; }
+                        }
+                        box-focus(i, x, y) => {
+                            root.focus-box = i;
+                            root.focus-x = x * 1px - root.absolute-position.x;
+                            root.focus-y = y * 1px - root.absolute-position.y;
+                        }
+                        box-blur(i) => {
+                            if (root.focus-box == i) { root.focus-box = -1; }
+                        }
                     }
+
+                    Rectangle { horizontal-stretch: 1; }
 
                     VerticalLayout {
                         horizontal-stretch: 0;
@@ -1110,6 +1268,29 @@ export component ScreenPage inherits Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    // Kutu önizlemesi: sayfanın üst katmanında, tıklamaları engellemeyen küçük açılır kutu.
+    if root.box-preview-shown: Rectangle {
+        x: root.popup-x;
+        y: root.popup-y;
+        width: 136px;
+        height: 136px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.line2;
+        border-radius: 8px;
+
+        Image {
+            x: 4px;
+            y: 4px;
+            width: 128px;
+            height: 128px;
+            source: ScreenState.thumbs[root.preview-index].image;
+            image-fit: ImageFit.fill;
+            image-rendering: pixelated;
+            accessible-role: none;
         }
     }
 }
