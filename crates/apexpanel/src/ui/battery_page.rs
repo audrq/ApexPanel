@@ -25,6 +25,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_threshold_added(move |v| {
+        s.clear_pending_threshold();
         let pct = v.clamp(1, 100) as u8;
         // `borrow_mut` sonucu eşleşme boyunca yaşamasın: kollar `refresh_all` ile tekrar ödünç alır.
         let res = s.state.borrow_mut().add_threshold(pct);
@@ -35,6 +36,10 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             }
             Err(e) => s.info(e, true),
         }
+    });
+    let s = sh.clone();
+    g.on_new_threshold_draft(move |text| {
+        s.set_pending_threshold(text.as_str());
     });
     let s = sh.clone();
     g.on_threshold_removed(move |v| {
@@ -49,8 +54,18 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
     let s = sh.clone();
     g.on_osd_duration_changed(move |v| {
+        s.clear_spin_if(&model::SpinTarget::OsdDuration);
         s.state.borrow_mut().set_osd_duration(v.max(0) as u32);
         s.refresh_all();
+    });
+    let s = sh.clone();
+    g.on_osd_duration_draft(move |text| {
+        s.set_spin_draft(
+            model::SpinTarget::OsdDuration,
+            text.as_str(),
+            model::OSD_DURATION_RANGE.0 as i32,
+            model::OSD_DURATION_RANGE.1 as i32,
+        );
     });
     let s = sh.clone();
     g.on_osd_position_selected(move |i| {

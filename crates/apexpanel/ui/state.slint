@@ -30,6 +30,7 @@ export global ShellState {
     // Düzenlenen profil farede etkin olandan farklıysa gösterilen şerit metni (boş: gizli).
     in property <string> strip-text;
 
+    callback select-page(int);
     callback save-clicked();
     callback retry-clicked();
     callback revert-clicked();

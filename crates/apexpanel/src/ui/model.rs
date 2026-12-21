@@ -10,7 +10,8 @@ pub(super) const DPI_MAX: u32 = 42000;
 const NEW_STAGE_STEP: u32 = 400;
 /// Pil eşiği sayısı üst sınırı.
 pub const MAX_THRESHOLDS: usize = 4;
-const OSD_DURATION_RANGE: (u32, u32) = (500, 5000);
+pub(super) const OSD_DURATION_RANGE: (u32, u32) = (500, 5000);
+pub(super) const WIDGET_SIZE_RANGE: (i32, i32) = (8, 96);
 
 /// Pencerenin düzenlediği durum. Sayfalar `cfg` üzerinde değişiklik yapar ve `dirty` işaretler;
 /// Kayıt cevabı `apply_auto_saved` ya da `apply_saved` ile işlenir, "Geri al" `revert` çağırır.
@@ -789,6 +790,85 @@ pub(super) fn round_dpi(v: u32) -> u32 {
     ((v.saturating_add(24) / 50) * 50).clamp(DPI_MIN, DPI_MAX)
 }
 
+/// Sayı kutusuna (`SpinBox`) yazılan ham metni doğrular: yalnızca `[min, max]` aralığındaki
+/// geçerli tam sayılar kabul edilir; yarım kalan ya da sınır dışı girişler `None` döner.
+pub fn parse_spin_input(text: &str, min: i32, max: i32) -> Option<i32> {
+    let v: i32 = text.trim().parse().ok()?;
+    (min..=max).contains(&v).then_some(v)
+}
+
+/// Odaktaki `SpinBox`ın henüz kesinleşmemiş (Enter/odak kaybı bekleyen) hedefi.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpinTarget {
+    MouseStage { profile: String, index: usize },
+    MouseSleep { profile: String },
+    SwitchDelay,
+    OsdDuration,
+    ScreenWidgetSize,
+}
+
+/// Odaktaki `SpinBox`ta yazılı geçerli taslak: sayfa geçişi ya da pencere kapanışında uygulanır.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSpin {
+    pub target: SpinTarget,
+    pub value: i32,
+}
+
+impl PendingSpin {
+    /// Taslağı `EditState`'e işler; config gerçekten değiştiyse `true`.
+    pub fn apply(&self, st: &mut EditState) -> bool {
+        match &self.target {
+            SpinTarget::MouseStage { profile, index } => {
+                let Some(cur) = st.cfg.profile(profile) else {
+                    return false;
+                };
+                let mut next = cur.clone();
+                set_stage(&mut next, *index, self.value.max(0) as u32);
+                if next == *cur {
+                    return false;
+                }
+                st.edit_profile(profile, |p| *p = next).is_some()
+            }
+            SpinTarget::MouseSleep { profile } => {
+                let Some(cur) = st.cfg.profile(profile) else {
+                    return false;
+                };
+                if cur.sleep_s.is_none() {
+                    return false;
+                }
+                let val = Some(self.value.clamp(0, i32::from(crate::config::SLEEP_MAX_S)) as u16);
+                if cur.sleep_s == val {
+                    return false;
+                }
+                st.edit_profile(profile, |p| p.sleep_s = val).is_some()
+            }
+            SpinTarget::SwitchDelay => {
+                let before = st.cfg.switch_delay_ms;
+                st.set_switch_delay(self.value.max(0) as u32);
+                st.cfg.switch_delay_ms != before
+            }
+            SpinTarget::OsdDuration => {
+                let before = st.cfg.osd.duration_ms;
+                st.set_osd_duration(self.value.max(0) as u32);
+                st.cfg.osd.duration_ms != before
+            }
+            SpinTarget::ScreenWidgetSize => {
+                let Some((_, w)) = st.widget() else {
+                    return false;
+                };
+                let size = self
+                    .value
+                    .clamp(WIDGET_SIZE_RANGE.0, WIDGET_SIZE_RANGE.1) as u8;
+                if w.size == size {
+                    return false;
+                }
+                st.edit_widget(|w| w.size = size);
+                true
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1358,5 +1438,100 @@ mod tests {
             st.cfg.screen.designs[0].background.image.as_deref(),
             Some("kopya.png")
         );
+    }
+
+    #[test]
+    fn parse_spin_input_checks_bounds_and_integers() {
+        assert_eq!(parse_spin_input("1600", 50, 42000), Some(1600));
+        assert_eq!(parse_spin_input(" 50 ", 50, 42000), Some(50));
+        assert_eq!(parse_spin_input("42000", 50, 42000), Some(42000));
+        assert_eq!(parse_spin_input("160", 50, 42000), Some(160));
+        // Yarım kalan veya sınır dışı girişler geçersiz sayılır.
+        assert_eq!(parse_spin_input("", 50, 42000), None);
+        assert_eq!(parse_spin_input("1", 50, 42000), None);
+        assert_eq!(parse_spin_input("16", 50, 42000), None);
+        assert_eq!(parse_spin_input("49", 50, 42000), None);
+        assert_eq!(parse_spin_input("42001", 50, 42000), None);
+        assert_eq!(parse_spin_input("-10", 50, 42000), None);
+        assert_eq!(parse_spin_input("160.5", 50, 42000), None);
+        assert_eq!(parse_spin_input("abc", 50, 42000), None);
+        // Uyku süresi için 0 geçerlidir.
+        assert_eq!(parse_spin_input("0", 0, 3600), Some(0));
+    }
+
+    #[test]
+    fn pending_spin_applies_to_all_targets_and_skips_stale() {
+        let mut st = EditState::new(cfg3());
+        // Fare DPI: "1600" tam yazılır, "160" 50'ye yuvarlanarak 150 olur.
+        let p_dpi = PendingSpin {
+            target: SpinTarget::MouseStage {
+                profile: "Varsayılan".into(),
+                index: 0,
+            },
+            value: 1600,
+        };
+        assert!(p_dpi.apply(&mut st));
+        assert_eq!(st.cfg.profile("Varsayılan").unwrap().dpi_stages[0], 1600);
+        assert!(st.dirty);
+        // Aynı değer ikinci kez dirty yapmaz.
+        st.dirty = false;
+        assert!(!p_dpi.apply(&mut st));
+        assert!(!st.dirty);
+        // Yuvarlama: 160 -> 150.
+        let p_round = PendingSpin {
+            target: SpinTarget::MouseStage {
+                profile: "Varsayılan".into(),
+                index: 0,
+            },
+            value: 160,
+        };
+        assert!(p_round.apply(&mut st));
+        assert_eq!(st.cfg.profile("Varsayılan").unwrap().dpi_stages[0], 150);
+        // Silinmiş profil sessizce atlanır.
+        let p_missing = PendingSpin {
+            target: SpinTarget::MouseStage {
+                profile: "Yok".into(),
+                index: 0,
+            },
+            value: 800,
+        };
+        assert!(!p_missing.apply(&mut st));
+
+        // Uyku süresi: kapalıyken uygulanmaz, açıkken uygulanır.
+        let p_sleep = PendingSpin {
+            target: SpinTarget::MouseSleep {
+                profile: "Varsayılan".into(),
+            },
+            value: 300,
+        };
+        st.cfg.profiles[0].sleep_s = None;
+        assert!(!p_sleep.apply(&mut st));
+        st.cfg.profiles[0].sleep_s = Some(60);
+        assert!(p_sleep.apply(&mut st));
+        assert_eq!(st.cfg.profiles[0].sleep_s, Some(300));
+
+        // Geçiş gecikmesi ve gösterge süresi.
+        assert!(PendingSpin {
+            target: SpinTarget::SwitchDelay,
+            value: 1500,
+        }
+        .apply(&mut st));
+        assert_eq!(st.cfg.switch_delay_ms, 1500);
+        assert!(PendingSpin {
+            target: SpinTarget::OsdDuration,
+            value: 2500,
+        }
+        .apply(&mut st));
+        assert_eq!(st.cfg.osd.duration_ms, 2500);
+
+        // Ekran öğesi boyutu: seçili öğe yokken uygulanmaz, varken uygulanır.
+        let p_widget = PendingSpin {
+            target: SpinTarget::ScreenWidgetSize,
+            value: 32,
+        };
+        assert!(!p_widget.apply(&mut st));
+        st.chip_clicked(WidgetKind::Dpi, String::new());
+        assert!(p_widget.apply(&mut st));
+        assert_eq!(st.widget().unwrap().1.size, 32);
     }
 }

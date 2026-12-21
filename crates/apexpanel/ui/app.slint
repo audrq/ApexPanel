@@ -2,7 +2,8 @@ import { Theme } from "theme.slint";
 export { Theme }
 import { ShellState } from "state.slint";
 export { ShellState }
-import { Button } from "widgets.slint";
+import { Button, SpinBoxBus } from "widgets.slint";
+export { SpinBoxBus }
 import { Banner, NavItem } from "kit.slint";
 import { OverviewPage, OverviewState, OverviewProfile } from "pages/overview.slint";
 export { OverviewState, OverviewProfile }
@@ -10,13 +11,13 @@ import { MousePage, MouseState, StageRow } from "pages/mouse.slint";
 export { MouseState, StageRow }
 import { KeysPage, KeysState, KeyRow } from "pages/keys.slint";
 export { KeysState, KeyRow }
-import { ProfilesPage, ProfilesDialog, ProfilesState, ProfileRow, GameRow } from "pages/profiles.slint";
+import { ProfilesPage, ProfilesInputDialog, ProfilesDeleteDialog, ProfilesState, ProfileRow, GameRow } from "pages/profiles.slint";
 export { ProfilesState, ProfileRow, GameRow }
 import { BatteryPage, BatteryState } from "pages/battery.slint";
 export { BatteryState }
 import { AboutPage, AboutRestoreDialog, AboutState } from "pages/about.slint";
 export { AboutState }
-import { ScreenPage, ScreenState, ScreenThumb } from "pages/screen.slint";
+import { ScreenPage, ScreenAdvancedDialog, ScreenEraseDialog, ScreenState, ScreenThumb } from "pages/screen.slint";
 export { ScreenState, ScreenThumb }
 export { SetupWindow, SetupState } from "setup.slint";
 
@@ -29,6 +30,34 @@ export component AppWindow inherits Window {
     background: Theme.bg;
     default-font-family: Theme.font-text;
     default-font-size: 13px;
+
+    // 0 yok, 1 profil ad girişi, 2 profil silme, 3 yedekten geri yükle, 4 ekran gelişmiş, 5 ekran silme.
+    property <int> modal-id: ProfilesState.dialog-mode == 4 ? 2
+        : ProfilesState.dialog-mode != 0 ? 1
+        : AboutState.restore-confirm ? 3
+        : ScreenState.overlay == 2 ? 5
+        : ScreenState.overlay == 1 ? 4 : 0;
+    property <int> open-modal: 0;
+
+    function sync-modal() {
+        if (self.open-modal == self.modal-id) {
+            return;
+        }
+        if (self.open-modal == 1) { profiles-input-popup.close(); }
+        if (self.open-modal == 2) { profiles-delete-popup.close(); }
+        if (self.open-modal == 3) { restore-popup.close(); }
+        if (self.open-modal == 4) { screen-adv-popup.close(); }
+        if (self.open-modal == 5) { screen-erase-popup.close(); }
+        self.open-modal = self.modal-id;
+        if (self.open-modal == 1) { profiles-input-popup.show(); }
+        if (self.open-modal == 2) { profiles-delete-popup.show(); }
+        if (self.open-modal == 3) { restore-popup.show(); }
+        if (self.open-modal == 4) { screen-adv-popup.show(); }
+        if (self.open-modal == 5) { screen-erase-popup.show(); }
+    }
+
+    changed modal-id => { self.sync-modal(); }
+    init => { self.sync-modal(); }
 
     HorizontalLayout {
         spacing: 0px;
@@ -100,31 +129,31 @@ export component AppWindow inherits Window {
                         icon: "\u{E80F}";
                         text: "Genel bakış";
                         selected: ShellState.page == 0;
-                        clicked => { ShellState.page = 0; }
+                        clicked => { ShellState.select-page(0); }
                     }
                     NavItem {
                         icon: "\u{E962}";
                         text: "Fare";
                         selected: ShellState.page == 1;
-                        clicked => { ShellState.page = 1; }
+                        clicked => { ShellState.select-page(1); }
                     }
                     NavItem {
                         icon: "\u{E765}";
                         text: "Tuşlar";
                         selected: ShellState.page == 2;
-                        clicked => { ShellState.page = 2; }
+                        clicked => { ShellState.select-page(2); }
                     }
                     NavItem {
                         icon: "\u{E77B}";
                         text: "Profiller";
                         selected: ShellState.page == 3;
-                        clicked => { ShellState.page = 3; }
+                        clicked => { ShellState.select-page(3); }
                     }
                     NavItem {
                         icon: "\u{E7F4}";
                         text: "Ekran";
                         selected: ShellState.page == 4;
-                        clicked => { ShellState.page = 4; }
+                        clicked => { ShellState.select-page(4); }
                     }
 
                     Rectangle {
@@ -142,13 +171,13 @@ export component AppWindow inherits Window {
                         icon: "\u{E7ED}";
                         text: "Bildirimler";
                         selected: ShellState.page == 5;
-                        clicked => { ShellState.page = 5; }
+                        clicked => { ShellState.select-page(5); }
                     }
                     NavItem {
                         icon: "\u{E713}";
                         text: "Uygulama";
                         selected: ShellState.page == 6;
-                        clicked => { ShellState.page = 6; }
+                        clicked => { ShellState.select-page(6); }
                     }
                 }
 
@@ -307,8 +336,51 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Pencere kökü örtü yeri: onay/gelişmiş pencereleri (`DialogOverlay`) buraya eklenir,
-    // böylece kenar çubuğu dahil tüm pencereyi örter.
-    if ProfilesState.dialog-mode != 0: ProfilesDialog { }
-    if AboutState.restore-confirm: AboutRestoreDialog { }
+    // Pencere kökü örtü yeri: onay/gelişmiş pencereleri `PopupWindow` + `forward-focus` ile açılır,
+    // böylece kenar çubuğu dahil tüm pencereyi örter, ilk odak korunur ve Tab odağı pencerede kalır.
+    profiles-input-popup := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        close-policy: PopupClosePolicy.no-auto-close;
+        forward-focus: pi-dlg;
+        pi-dlg := ProfilesInputDialog { }
+    }
+    profiles-delete-popup := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        close-policy: PopupClosePolicy.no-auto-close;
+        forward-focus: pd-dlg;
+        pd-dlg := ProfilesDeleteDialog { }
+    }
+    restore-popup := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        close-policy: PopupClosePolicy.no-auto-close;
+        forward-focus: ar-dlg;
+        ar-dlg := AboutRestoreDialog { }
+    }
+    screen-adv-popup := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        close-policy: PopupClosePolicy.no-auto-close;
+        forward-focus: sa-dlg;
+        sa-dlg := ScreenAdvancedDialog { }
+    }
+    screen-erase-popup := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        close-policy: PopupClosePolicy.no-auto-close;
+        forward-focus: se-dlg;
+        se-dlg := ScreenEraseDialog { }
+    }
 }

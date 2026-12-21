@@ -32,6 +32,7 @@ export global MouseState {
 
     callback profile-selected(int);
     callback stage-changed(int, int);
+    callback stage-draft(int, string);
     callback stage-slid(int, int);
     callback stage-activated(int);
     callback stage-added();
@@ -41,6 +42,7 @@ export global MouseState {
     callback lift-selected(int);
     callback angle-toggled(bool);
     callback sleep-changed(int);
+    callback sleep-draft(string);
     callback sleep-cleared();
     callback read-clicked();
 }
@@ -56,6 +58,7 @@ component StageItem inherits Rectangle {
     callback activated();
     callback slid(int);
     callback dpi-edited(int);
+    callback dpi-draft(string);
     callback removed();
 
     // Rust `pos`'u güncelleyince (sayı kutusu, profil geçişi, yuvarlama) kaydırıcıyı eşitle.
@@ -131,6 +134,7 @@ component StageItem inherits Rectangle {
                 enabled: root.enabled;
                 value <=> root.dpi;
                 edited(v) => { root.dpi-edited(v); }
+                draft-changed(text) => { root.dpi-draft(text); }
             }
         }
 
@@ -252,6 +256,7 @@ export component MousePage inherits Rectangle {
                     activated => { MouseState.stage-activated(i); }
                     slid(p) => { MouseState.stage-slid(i, p); }
                     dpi-edited(v) => { MouseState.stage-changed(i, v); }
+                    dpi-draft(t) => { MouseState.stage-draft(i, t); }
                     removed => { MouseState.stage-removed(i); }
                 }
 
@@ -367,6 +372,7 @@ export component MousePage inherits Rectangle {
                         enabled: MouseState.ready;
                         value <=> MouseState.sleep-s;
                         edited(v) => { MouseState.sleep-changed(v); }
+                        draft-changed(t) => { MouseState.sleep-draft(t); }
                     }
                 }
                 if MouseState.sleep-set: Text {
