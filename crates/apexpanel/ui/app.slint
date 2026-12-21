@@ -23,10 +23,13 @@ export { SetupWindow, SetupState } from "setup.slint";
 
 export component AppWindow inherits Window {
     title: "ApexPanel";
-    preferred-width: 960px;
-    preferred-height: 640px;
-    min-width: 800px;
-    min-height: 540px;
+    // Boyut sabit (kullanıcı tercihi, 2026-12-21): büyütülmez, küçültülmez.
+    preferred-width: 1046px;
+    preferred-height: 552px;
+    min-width: 1046px;
+    max-width: 1046px;
+    min-height: 552px;
+    max-height: 552px;
     background: Theme.bg;
     default-font-family: Theme.font-text;
     default-font-size: 13px;
