@@ -364,6 +364,15 @@ pub fn profile_strip(selected: &str, active: &str) -> Option<String> {
     Some(format!("Yalnız '{selected}' profiline kaydedilir."))
 }
 
+/// Profiller sayfasındaki varsayılan profil satırının yardımcı metni.
+pub fn default_hint(default: &str) -> String {
+    if default.is_empty() {
+        "Şu an varsayılan profil: —".into()
+    } else {
+        format!("Şu an varsayılan profil: {default}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,5 +724,11 @@ mod tests {
         assert_eq!(profile_strip("Ofis", "Ofis"), None);
         assert_eq!(profile_strip("Ofis", ""), None);
         assert_eq!(profile_strip("", "CS2"), None);
+    }
+
+    #[test]
+    fn default_hint_names_profile() {
+        assert_eq!(default_hint("Ofis"), "Şu an varsayılan profil: Ofis");
+        assert_eq!(default_hint(""), "Şu an varsayılan profil: —");
     }
 }

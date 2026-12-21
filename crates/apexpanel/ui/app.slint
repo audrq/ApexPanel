@@ -10,7 +10,7 @@ import { MousePage, MouseState, StageRow } from "pages/mouse.slint";
 export { MouseState, StageRow }
 import { KeysPage, KeysState, KeyRow } from "pages/keys.slint";
 export { KeysState, KeyRow }
-import { ProfilesPage, ProfilesState, ProfileRow, GameRow } from "pages/profiles.slint";
+import { ProfilesPage, ProfilesDialog, ProfilesState, ProfileRow, GameRow } from "pages/profiles.slint";
 export { ProfilesState, ProfileRow, GameRow }
 import { BatteryPage, BatteryState } from "pages/battery.slint";
 export { BatteryState }
@@ -308,4 +308,5 @@ export component AppWindow inherits Window {
 
     // Pencere kökü örtü yeri: onay/gelişmiş pencereleri (`DialogOverlay`) buraya eklenir,
     // böylece kenar çubuğu dahil tüm pencereyi örter.
+    if ProfilesState.dialog-mode != 0: ProfilesDialog { }
 }
