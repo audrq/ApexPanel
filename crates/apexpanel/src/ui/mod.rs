@@ -1583,4 +1583,275 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn slint_screen_zoom_slider_layout_and_no_overflow() {
+        use slint::platform::software_renderer::Rgb565Pixel;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::{Image, LogicalPosition, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
+
+        const W: usize = 1046;
+        const H: usize = 552;
+
+        fn render_frame(buf: &mut [Rgb565Pixel]) {
+            slint::platform::update_timers_and_animations();
+            TEST_WIN.with(|w| {
+                if let Some(win) = w.borrow().as_ref() {
+                    win.draw_if_needed(|renderer| {
+                        renderer.render(buf, W);
+                    });
+                }
+            });
+            slint::platform::update_timers_and_animations();
+        }
+
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        TEST_WIN.with(|w| {
+            if let Some(sw) = w.borrow().as_ref() {
+                sw.set_size(slint::PhysicalSize::new(W as u32, H as u32));
+            }
+        });
+        apply_fonts(&win.global::<Theme>());
+        win.global::<Theme>().set_force_scheme(1);
+        win.show().unwrap();
+
+        let shell = win.global::<ShellState>();
+        shell.set_page(4);
+        shell.set_stand(true);
+        shell.set_connected(true);
+        shell.set_status_text("".into());
+
+        let sg = win.global::<ScreenState>();
+        sg.set_ready(true);
+        sg.set_has_picture(true);
+        sg.set_step2_enabled(true);
+        sg.set_widget_index(-1);
+        sg.set_widget_on(ModelRc::from(Rc::new(VecModel::from(vec![false; 6]))));
+        sg.set_widget_selected(ModelRc::from(Rc::new(VecModel::from(vec![false; 6]))));
+        let thumbs: Vec<ScreenThumb> = (0..6)
+            .map(|i| ScreenThumb {
+                label: format!("Y{i}").into(),
+                image: Image::default(),
+                present: false,
+            })
+            .collect();
+        sg.set_thumbs(ModelRc::from(Rc::new(VecModel::from(thumbs))));
+        // Beyaz 128×128 örnek resim: siyah dış çerçeve (#000000) netçe seçilir.
+        let pic = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&vec![255u8; 128 * 128 * 3], 128, 128);
+        sg.set_picture(Image::from_rgb8(pic));
+        sg.set_picture_zoom(100.0);
+        sg.set_send_tone(1);
+        sg.set_send_text("Yuva 1 boş.".into());
+        sg.set_confirm_text("".into());
+
+        let zoom_cb: Rc<RefCell<Vec<f32>>> = Rc::default();
+        let z2 = zoom_cb.clone();
+        sg.on_picture_zoom_set(move |v| z2.borrow_mut().push(v));
+
+        let mut buf_100 = vec![Rgb565Pixel(0); W * H];
+        render_frame(&mut buf_100);
+
+        // Siyah önizleme çerçevesinin (#000000) sınırlarını ölç (sol sütun x=200..520, y=50..360).
+        let black = Rgb565Pixel(0);
+        let (mut fx0, mut fy0, mut fx1, mut fy1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+        for y in 50..360 {
+            for x in 200..520 {
+                if buf_100[y * W + x] == black {
+                    fx0 = fx0.min(x);
+                    fy0 = fy0.min(y);
+                    fx1 = fx1.max(x);
+                    fy1 = fy1.max(y);
+                }
+            }
+        }
+        assert!(fx0 < fx1 && fy0 < fy1, "önizleme çerçevesi bulunamadı");
+        let frame_w = fx1 - fx0 + 1;
+        let frame_h = fy1 - fy0 + 1;
+        assert_eq!(frame_w, frame_h, "önizleme çerçevesi kare olmalı");
+        assert_eq!(frame_w, 240, "1046×552'de 224 px önizleme + 2×8 px çerçeve = 240 px");
+
+        // %100 ve %400 arasında yakınlaştırma satırındaki (çerçevenin altındaki) piksel farkını ölç.
+        // `ReusedBuffer` yalnız kirli bölgeyi yeniden boyar; önceki arabellek kopyalanıp sürdürülür.
+        sg.set_picture_zoom(400.0);
+        let mut buf_400 = buf_100.clone();
+        render_frame(&mut buf_400);
+
+        let scan_y0 = fy1 + 1;
+        let scan_y1 = (fy1 + 96).min(H - 1);
+        let mut changed_cols = vec![false; W];
+        let mut diff_y0 = usize::MAX;
+        let mut diff_y1 = 0usize;
+        for y in scan_y0..=scan_y1 {
+            for x in 200..600 {
+                if buf_100[y * W + x] != buf_400[y * W + x] {
+                    changed_cols[x] = true;
+                    diff_y0 = diff_y0.min(y);
+                    diff_y1 = diff_y1.max(y);
+                }
+            }
+        }
+        assert!(diff_y0 < diff_y1, "%100 → %400 arasında yakınlaştırma satırı değişmedi");
+
+        // Değişen sütunları bitişik aralıklara böl: ilk aralık Slider, sonraki yüzde rakamı.
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut x = 200;
+        while x < 600 {
+            if changed_cols[x] {
+                let start = x;
+                while x + 1 < 600 && changed_cols[x + 1] {
+                    x += 1;
+                }
+                runs.push((start, x));
+            }
+            x += 1;
+        }
+        assert!(
+            runs.len() >= 2,
+            "Slider ile yüzde yazısı birbirinden ayrık olmalı (runs={runs:?})"
+        );
+
+        let (slider_x0, slider_x1) = runs[0];
+        let slider_w = slider_x1 - slider_x0 + 1;
+        assert!(
+            slider_w >= 110,
+            "Slider genişliği en az 110 px olmalı, ölçülen={slider_w} ({slider_x0}..={slider_x1})"
+        );
+        assert!(
+            slider_x0 >= fx0 && slider_x1 <= fx1,
+            "Slider ({slider_x0}..={slider_x1}) önizleme genişliği ({fx0}..={fx1}) içinde kalmalı"
+        );
+
+        // Slider topuzunun (%400'de en sağda) yüzde yazısıyla çakışmadığını doğrula:
+        // topuzun hemen sağında saf zemin (Theme.bg) boşluğu olmalı ve yüzde yazısı onun sağında kalmalı.
+        let bg = buf_400[(fy1 + 2) * W + fx0];
+        let row_y0 = diff_y0;
+        let row_y1 = diff_y1;
+        let col_is_bg = |buf: &[Rgb565Pixel], cx: usize| {
+            (row_y0..=row_y1).all(|y| buf[y * W + cx] == bg)
+        };
+        let mut gap_cols = 0usize;
+        let mut cx = slider_x1 + 1;
+        while cx <= fx1 && col_is_bg(&buf_400, cx) {
+            gap_cols += 1;
+            cx += 1;
+        }
+        assert!(
+            gap_cols >= 4,
+            "Slider topuzu (%400) ile yüzde yazısı arasında boşluk yok (gap={gap_cols} px, slider_x1={slider_x1})"
+        );
+        let pct_x0 = cx;
+        let mut pct_x1 = 0usize;
+        for col in pct_x0..=fx1 {
+            if !col_is_bg(&buf_400, col) {
+                pct_x1 = col;
+            }
+        }
+        assert!(
+            pct_x0 > slider_x1 && pct_x1 >= pct_x0 && pct_x1 <= fx1,
+            "yüzde yazısı ({pct_x0}..={pct_x1}) topuzun sağında ve çerçeve ({fx0}..={fx1}) içinde olmalı"
+        );
+        // %100 ile %400 arasında sol etiket ("Yakınlaştır") hiç oynamamalı.
+        for (col, &changed) in changed_cols.iter().enumerate().take(slider_x0).skip(fx0) {
+            assert!(!changed, "Yakınlaştır etiketi x={col} konumunda oynadı");
+        }
+
+        // Üstteki satır ("Doldur | Tamamı" + düz "Ortala" düğmesi) önizleme çerçevesine ortalı olmalı.
+        // Düz düğmenin sağında 6 px saydam iç boşluk olduğu için görünen sağ piksel 6 px içeride biter.
+        let mut row_a_x0 = usize::MAX;
+        let mut row_a_x1 = 0usize;
+        for y in (fy1 + 1)..row_y0 {
+            for col in fx0..=fx1 {
+                if buf_400[y * W + col] != bg {
+                    row_a_x0 = row_a_x0.min(col);
+                    row_a_x1 = row_a_x1.max(col);
+                }
+            }
+        }
+        assert!(row_a_x0 < row_a_x1, "Doldur/Tamamı + Ortala satırı bulunamadı");
+        let left_margin = row_a_x0 - fx0;
+        let right_margin = (fx1 - row_a_x1).saturating_sub(6);
+        assert!(
+            left_margin.abs_diff(right_margin) <= 2,
+            "Doldur/Tamamı + Ortala satırı ortalı değil (sol={left_margin}, sağ={right_margin})"
+        );
+
+        // Slider ortasına tıklama yakınlaştırmayı ~%250'ye getirmeli.
+        let mid_x = (slider_x0 + slider_x1) as f32 / 2.0;
+        let mid_y = (row_y0 + row_y1) as f32 / 2.0;
+        let pos = LogicalPosition::new(mid_x, mid_y);
+        win.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: pos });
+        win.window().dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        win.window().dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        let mut buf_click = buf_400.clone();
+        render_frame(&mut buf_click);
+        let got_zoom = sg.get_picture_zoom();
+        assert!(
+            (230.0..=270.0).contains(&got_zoom),
+            "Slider ortasına tıklama ~%250 vermeli, gelen={got_zoom}"
+        );
+        assert!(!zoom_cb.borrow().is_empty());
+
+        // Alt kartın tüm durumlarında (normal, GIF gönderimi, onay, 2 satırlık hata)
+        // sayfa 520 px sınırını (32 px durum satırı y=520..552) taşmamalı ve yakınlaştırma
+        // satırıyla çakışmamalı.
+        let check_no_overflow = |label: &str, buf: &[Rgb565Pixel]| {
+            for y in 520..H {
+                for x in 200..W {
+                    assert_eq!(
+                        buf[y * W + x],
+                        bg,
+                        "{label}: alt kart y={y}, x={x} noktasında durum satırına taştı"
+                    );
+                }
+            }
+            let has_gap_below_zoom = ((row_y1 + 1)..(row_y1 + 16).min(520))
+                .any(|y| (fx0..=fx1).all(|x| buf[y * W + x] == bg));
+            assert!(
+                has_gap_below_zoom,
+                "{label}: yakınlaştırma satırı (y={row_y1}) ile alt kart arasında boşluk kalmadı"
+            );
+        };
+        check_no_overflow("normal", &buf_400);
+
+        // GIF gönderilirken (ilerleme çubuğu satırı).
+        sg.set_show_gif(true);
+        sg.set_gif_chosen(true);
+        sg.set_busy(true);
+        sg.set_progress(0.5);
+        sg.set_send_tone(4);
+        sg.set_send_text("Yükleniyor… %50 · yaklaşık 15 saniye kaldı".into());
+        let mut buf_state = buf_click.clone();
+        render_frame(&mut buf_state);
+        check_no_overflow("gif-sending", &buf_state);
+
+        // Onay durumu (32 px "Yine de gönder" + "Vazgeç" düğmeleri).
+        sg.set_show_gif(false);
+        sg.set_busy(false);
+        sg.set_send_tone(0);
+        let confirm_msg =
+            "Bu içerik zaten gönderilmişti, yazılmadı (bugün 12 yazma). Yine de gönderilsin mi?";
+        sg.set_confirm_text(confirm_msg.into());
+        sg.set_send_text(confirm_msg.into());
+        render_frame(&mut buf_state);
+        check_no_overflow("confirm", &buf_state);
+
+        // Uzun 2 satırlık hata durumu.
+        sg.set_confirm_text("".into());
+        sg.set_send_tone(3);
+        sg.set_send_text(
+            "Gönderilemedi: stand yanıt vermedi, lütfen USB bağlantısını kontrol edip tekrar \
+             deneyin (hata kodu 0x05 — iki satıra sarılan uzun hata iletisi)."
+                .into(),
+        );
+        render_frame(&mut buf_state);
+        check_no_overflow("long-error", &buf_state);
+    }
 }
