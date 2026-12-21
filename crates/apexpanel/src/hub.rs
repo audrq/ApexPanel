@@ -575,12 +575,25 @@ impl Hub {
             PipeRequest::ScreenSendGif {
                 path,
                 fit,
+                quality,
+                zoom,
+                offset_x,
+                offset_y,
                 force_same,
                 wear_ok,
             } => {
                 let r = self.screen_ready().and_then(|()| {
-                    self.screen
-                        .send_gif(&path, fit, force_same, wear_ok, Now::read())
+                    self.screen.send_gif(
+                        &path,
+                        fit,
+                        quality,
+                        zoom,
+                        offset_x,
+                        offset_y,
+                        force_same,
+                        wear_ok,
+                        Now::read(),
+                    )
                 });
                 self.dispatch(r)
             }
@@ -1128,6 +1141,10 @@ mod tests {
         let gif = PipeRequest::ScreenSendGif {
             path: "a.gif".into(),
             fit: Default::default(),
+            quality: Default::default(),
+            zoom: 100,
+            offset_x: 0,
+            offset_y: 0,
             force_same: false,
             wear_ok: false,
         };

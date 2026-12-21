@@ -10,7 +10,7 @@ use crate::logic::screen_policy::{
     CONFIRM_ABOVE, GIF_SLOT,
 };
 use apex_proto::screen::{ClockTime, LAYERS};
-use apex_screen::{Design, Fit, Renderer, Values, WidgetKind};
+use apex_screen::{clamp_offset_pair, clamp_zoom, Design, Fit, GifQuality, Renderer, Values, WidgetKind};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -395,10 +395,40 @@ impl ScreenCtl {
         Ok(Outcome::Upload(job, out.warnings))
     }
 
+    /// GIF içerik özeti: dosya baytları ve gönderim ayarları (sığdırma, akıcılık, zoom,
+    /// kaydırma). Farklı ayarla gönderilen aynı dosya "aynı içerik" sayılmaz.
+    fn gif_digest(
+        data: &[u8],
+        fit: Fit,
+        quality: GifQuality,
+        zoom: u16,
+        offset_x: i16,
+        offset_y: i16,
+    ) -> u64 {
+        let tag = match quality {
+            GifQuality::Full => 0,
+            GifQuality::Balanced => 1,
+            GifQuality::Fast => 2,
+        };
+        let mut buf = Vec::with_capacity(data.len() + 8);
+        buf.extend_from_slice(data);
+        buf.push(fit as u8);
+        buf.push(tag);
+        buf.extend_from_slice(&zoom.to_le_bytes());
+        buf.extend_from_slice(&offset_x.to_le_bytes());
+        buf.extend_from_slice(&offset_y.to_le_bytes());
+        fnv(&buf)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn send_gif(
         &mut self,
         path: &str,
         fit: Fit,
+        quality: GifQuality,
+        zoom: u16,
+        offset_x: i16,
+        offset_y: i16,
         force_same: bool,
         wear_ok: bool,
         now: Now,
@@ -408,14 +438,21 @@ impl ScreenCtl {
         if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
             return Err("GIF dosyası en fazla 20 MB olabilir".into());
         }
-        let mut data = std::fs::read(path).map_err(|e| format!("GIF okunamadı: {e}"))?;
-        data.push(fit as u8);
-        if !self.manual(GIF_SLOT, fnv(&data), force_same, wear_ok, now)? {
+        let data = std::fs::read(path).map_err(|e| format!("GIF okunamadı: {e}"))?;
+        // Hub istemciden gelen değerleri kırpar (zoom 100..=800, makul kaydırma).
+        let zoom = clamp_zoom(zoom);
+        let (offset_x, offset_y) = clamp_offset_pair(offset_x, offset_y);
+        let hash = Self::gif_digest(&data, fit, quality, zoom, offset_x, offset_y);
+        if !self.manual(GIF_SLOT, hash, force_same, wear_ok, now)? {
             return Ok(Outcome::Unchanged);
         }
         let job = ScreenJob::Gif {
             path: path.to_string(),
             fit,
+            quality,
+            zoom,
+            offset_x,
+            offset_y,
         };
         Ok(Outcome::Upload(job, Vec::new()))
     }
@@ -674,7 +711,17 @@ mod tests {
         assert_eq!(send(&mut c, &cfg, false, 0), Ok(true));
         c.finish(Ok(()), None);
         assert!(c
-            .send_gif(&path, Fit::Contain, false, false, now(20))
+            .send_gif(
+                &path,
+                Fit::Contain,
+                GifQuality::Full,
+                100,
+                0,
+                0,
+                false,
+                false,
+                now(20)
+            )
             .is_ok());
         c.finish(Ok(()), None);
         assert_eq!(send(&mut c, &cfg, false, 40), Ok(true));
@@ -730,8 +777,114 @@ mod tests {
         let path = path.to_string_lossy().into_owned();
         let mut c = ScreenCtl::new(t.0.clone(), now(0));
         assert!(matches!(
-            c.send_gif(&path, Fit::Contain, false, false, now(0)),
+            c.send_gif(
+                &path,
+                Fit::Contain,
+                GifQuality::Full,
+                100,
+                0,
+                0,
+                false,
+                false,
+                now(0)
+            ),
             Ok(Outcome::Upload(ScreenJob::Gif { .. }, _))
+        ));
+    }
+
+    #[test]
+    fn gif_hash_includes_settings_and_clamps_job() {
+        let base = ScreenCtl::gif_digest(b"GIF89a", Fit::Contain, GifQuality::Full, 100, 0, 0);
+        for other in [
+            ScreenCtl::gif_digest(b"GIF89a", Fit::Cover, GifQuality::Full, 100, 0, 0),
+            ScreenCtl::gif_digest(b"GIF89a", Fit::Contain, GifQuality::Balanced, 100, 0, 0),
+            ScreenCtl::gif_digest(b"GIF89a", Fit::Contain, GifQuality::Fast, 100, 0, 0),
+            ScreenCtl::gif_digest(b"GIF89a", Fit::Contain, GifQuality::Full, 150, 0, 0),
+            ScreenCtl::gif_digest(b"GIF89a", Fit::Contain, GifQuality::Full, 100, 5, 0),
+            ScreenCtl::gif_digest(b"GIF89a", Fit::Contain, GifQuality::Full, 100, 0, -5),
+        ] {
+            assert_ne!(base, other);
+        }
+        assert_eq!(
+            base,
+            ScreenCtl::gif_digest(b"GIF89a", Fit::Contain, GifQuality::Full, 100, 0, 0)
+        );
+
+        // Aynı dosya, farklı ayar: "aynı içerik" sayılmaz; değerler kırpılır.
+        let t = Tmp::new("gif-hash");
+        let path = t.0.join("a.gif");
+        std::fs::write(&path, "GIF89a").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let mut c = ScreenCtl::new(t.0.clone(), now(0));
+        assert!(matches!(
+            c.send_gif(
+                &path,
+                Fit::Contain,
+                GifQuality::Full,
+                100,
+                0,
+                0,
+                false,
+                false,
+                now(0)
+            ),
+            Ok(Outcome::Upload(ScreenJob::Gif {
+                zoom: 100,
+                offset_x: 0,
+                offset_y: 0,
+                ..
+            }, _))
+        ));
+        c.finish(Ok(()), None);
+        assert!(matches!(
+            c.send_gif(
+                &path,
+                Fit::Contain,
+                GifQuality::Full,
+                100,
+                0,
+                0,
+                false,
+                false,
+                now(20)
+            ),
+            Ok(Outcome::Unchanged)
+        ));
+        let zoom_ok = matches!(
+            c.send_gif(
+                &path,
+                Fit::Contain,
+                GifQuality::Full,
+                9999,
+                32000,
+                -32000,
+                false,
+                false,
+                now(40)
+            ),
+            Ok(Outcome::Upload(ScreenJob::Gif {
+                zoom: 800,
+                offset_x: 4096,
+                offset_y: -4096,
+                ..
+            }, _))
+        );
+        assert!(zoom_ok);
+        c.finish(Ok(()), None);
+        // Kalite değişince de yeni içerik sayılır.
+        assert!(matches!(
+            c.send_gif(
+                &path,
+                Fit::Contain,
+                GifQuality::Balanced,
+                800,
+                4096,
+                -4096,
+                false,
+                false,
+                now(60)
+            ),
+            Ok(Outcome::Upload(..))
         ));
     }
 

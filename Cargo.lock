@@ -165,6 +165,7 @@ version = "0.1.0"
 name = "apex-screen"
 version = "0.1.0"
 dependencies = [
+ "apex-proto",
  "fontdue",
  "image",
  "serde",
