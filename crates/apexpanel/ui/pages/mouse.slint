@@ -78,6 +78,7 @@ component StageItem inherits Rectangle {
             horizontal-stretch: 0;
             alignment: center;
             RadioDot {
+                label: "Düzey \{root.index + 1}";
                 checked: root.active;
                 enabled: root.enabled;
                 tier: root.tier;
