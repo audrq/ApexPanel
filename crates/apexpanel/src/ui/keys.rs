@@ -10,11 +10,14 @@ use apex_proto::keys::{
 pub const ROW_TITLES: [&str; USER_KEYS] = [
     "Sol tuş",
     "Sağ tuş",
-    "Orta tuş (tekerlek tıkı)",
+    "Orta tuş",
     "İleri yan tuş",
     "Geri yan tuş",
     "DPI tuşu",
 ];
+
+/// Tuş adının altındaki kısa açıklama (boşsa gösterilmez).
+pub const ROW_HINTS: [&str; USER_KEYS] = ["", "", "tekerlek tıkı", "", "", ""];
 
 /// Fabrika matrisinin ilk 6 girişi (`docs/protocol.md`): sol, sağ, orta, ileri, geri, DPI döngüsü.
 pub const DEFAULT_MATRIX: [[u8; 4]; USER_KEYS] = [
@@ -570,5 +573,15 @@ mod tests {
         assert_eq!(display_kind(LEFT_CLICK, true), Kind::Mouse);
         // Değiştirici "Yok"a dönünce kod [0;4] olur: satır bekleyen Klavye olarak kalmalı.
         assert_eq!(key_code(0, 0, 0), [0; 4]);
+    }
+
+    #[test]
+    fn row_titles_match_glossary() {
+        assert_eq!(ROW_TITLES[2], "Orta tuş");
+        assert_eq!(ROW_HINTS[2], "tekerlek tıkı");
+        assert!(ROW_HINTS
+            .iter()
+            .enumerate()
+            .all(|(i, h)| i == 2 || h.is_empty()));
     }
 }
