@@ -97,6 +97,8 @@ pub struct Shell {
     save_gen: Cell<u64>,
     /// Arka plan parçasının çalışıp çalışmadığı (son durum cevabına göre).
     background_running: Cell<bool>,
+    /// Son durum sorgusu hatayla sonuçlandı mı (Ok'a dönüşte ekran durumunu hemen eşitlemek için).
+    status_failed: Cell<bool>,
     /// Farede şu an etkin profil (son durum cevabına göre; arka plan yokken boş).
     active_profile: RefCell<String>,
     pending: RefCell<HashMap<u64, Done>>,
@@ -529,6 +531,16 @@ impl Shell {
 
     fn handle_status(self: &Rc<Self>, r: Result<StatusData, ClientError>) {
         let running = r.is_ok();
+        let recovered = match &r {
+            Ok(_) => self.status_failed.replace(false),
+            Err(_) => {
+                self.status_failed.set(true);
+                false
+            }
+        };
+        if recovered {
+            screen_page::begin_status_sync(self);
+        }
         let cv = view::conn_view(&r);
         // Fare bağlı değilken ya da çakışma varken etkin profil işareti gösterilmez.
         let active = r
@@ -563,7 +575,7 @@ impl Shell {
         if let Some(w) = self.win.upgrade() {
             let s = w.global::<ShellState>();
             s.set_connected(cv.connected);
-            s.set_stand(cv.stand);
+            s.set_stand(cv.stand && !screen_page::awaiting_status(self));
             s.set_background_running(running);
             s.set_conn_title(cv.title.as_str().into());
             s.set_conn_detail(cv.detail.as_str().into());
@@ -594,10 +606,12 @@ impl Shell {
                 w.global::<ShellState>().set_strip_text(strip.into());
             }
         }
-        if let Ok(status) = &r {
-            screen_page::on_status(self, status);
-        } else {
-            screen_page::on_status_unavailable(self);
+        match &r {
+            Ok(status) => screen_page::on_status(self, status, recovered),
+            Err(e) if screen_page::is_connection_loss(e) => {
+                screen_page::on_status_unavailable(self);
+            }
+            Err(_) => screen_page::sync_send(self),
         }
         if running {
             self.load_config();
@@ -945,6 +959,7 @@ pub fn run() -> i32 {
         saving: Cell::new(false),
         save_gen: Cell::new(0),
         background_running: Cell::new(false),
+        status_failed: Cell::new(false),
         active_profile: RefCell::new(String::new()),
         pending: RefCell::new(HashMap::new()),
         next_id: Cell::new(0),
