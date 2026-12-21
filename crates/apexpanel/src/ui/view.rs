@@ -322,7 +322,7 @@ pub fn screen_steps(ready: bool, has_media: bool, is_gif: bool, stand: bool, bus
         } else {
             1
         },
-        step2_enabled: ready && has_media && !is_gif,
+        step2_enabled: ready && has_media && !is_gif && !busy,
         send_enabled: ready && has_media && stand && !busy,
     }
 }
@@ -875,6 +875,8 @@ mod tests {
         assert_eq!((g.step2_enabled, g.send_enabled), (false, true));
         assert!(!screen_steps(true, true, false, false, false).send_enabled);
         assert!(!screen_steps(true, true, false, true, true).send_enabled);
+        let busy = screen_steps(true, true, false, true, true);
+        assert!(!busy.step2_enabled, "gönderim sürerken adım 2 kilitli");
         assert!(!screen_steps(false, true, false, true, false).send_enabled);
     }
 
