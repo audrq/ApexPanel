@@ -64,6 +64,10 @@ pub struct View {
     progress: Cell<u8>,
     last_stand: Cell<bool>,
     polling: Cell<bool>,
+    /// Hata durumundan Ok'a dönüşte taze `ScreenStatus` cevabı bekleniyor; gelene dek Gönder/Sil kapalı.
+    awaiting_status: Cell<bool>,
+    /// Eşitleme başladığında zaten bir yoklama uçuştaysa bitince taze yoklama tekrarlanır.
+    repoll: Cell<bool>,
     ticks: Cell<u32>,
     writes_today: Cell<u32>,
     thumbs: RefCell<Vec<Option<(u64, SystemTime)>>>,
@@ -352,7 +356,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         match submit_verdict(
             ready,
             s.stand_connected(),
-            s.screen.busy.get(),
+            s.screen.busy.get() || s.screen.awaiting_status.get(),
             s.screen.sending.get(),
         ) {
             SubmitVerdict::Allow => {
@@ -549,8 +553,8 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                     sync_send(&s);
                 }
             }
-            // Yükleme sürerken her vuruşta, boşta 3 saniyede bir.
-            if s.screen.busy.get() || ticks.is_multiple_of(6) {
+            // Yükleme sürerken ya da eşitleme beklerken her vuruşta, boşta 3 saniyede bir.
+            if s.screen.busy.get() || s.screen.awaiting_status.get() || ticks.is_multiple_of(6) {
                 poll(&s);
             }
         },
@@ -674,7 +678,8 @@ pub fn reset_transient(sh: &Shell, win: &AppWindow) {
 }
 
 /// Arka planın durum cevabından canlı değerleri alır; bilinmeyen değer eskisini silmez.
-pub fn on_status(sh: &Shell, st: &StatusData) {
+/// Hata durumundan `Ok`'a dönüldüyse ekran durumunu hemen yeniden yoklar.
+pub fn on_status(sh: &Rc<Shell>, st: &StatusData, recovered: bool) {
     let changed = {
         let mut live = sh.screen.live.borrow_mut();
         let old = live.clone();
@@ -695,6 +700,27 @@ pub fn on_status(sh: &Shell, st: &StatusData) {
         draw(sh);
     }
     sync_send(sh);
+    if recovered || sh.screen.awaiting_status.get() {
+        poll(sh);
+    }
+}
+
+/// Hata durumundan `Ok`'a dönüşte taze `ScreenStatus` gelene dek Gönder/Sil kilitlenir.
+pub fn begin_status_sync(sh: &Shell) {
+    sh.screen.awaiting_status.set(true);
+    if sh.screen.polling.get() {
+        sh.screen.repoll.set(true);
+    }
+}
+
+pub fn awaiting_status(sh: &Shell) -> bool {
+    sh.screen.awaiting_status.get()
+}
+
+fn finish_status_sync(sh: &Shell, win: &AppWindow) {
+    if sh.screen.awaiting_status.replace(false) {
+        win.global::<ShellState>().set_stand(sh.stand_connected());
+    }
 }
 
 fn edit(sh: &Shell, f: impl FnOnce(&mut EditState)) {
@@ -1572,8 +1598,9 @@ fn release_locks_on_disconnect(sending: bool, busy: bool) -> bool {
     !sending && busy
 }
 
-fn is_connection_loss(err: &ClientError) -> bool {
-    matches!(err, ClientError::NoServer | ClientError::Io(_))
+/// Yalnız `NoServer` gerçek kopmadır; `Busy`/`Protocol`/`Io` geçicidir ve kilidi açmaz.
+pub(super) fn is_connection_loss(err: &ClientError) -> bool {
+    matches!(err, ClientError::NoServer)
 }
 
 /// Arka plan bağlantısı yokken gönderim/silme sürüyorsa kilitleri bırakır; aksi halde
@@ -1587,6 +1614,7 @@ pub fn on_status_unavailable(sh: &Shell) {
         sh.screen.sending.get(),
         sh.screen.busy.get() || window_busy,
     ) {
+        sync_send(sh);
         return;
     }
     if let Some(w) = sh.win.upgrade() {
@@ -1622,11 +1650,11 @@ fn set_busy(sh: &Shell, busy: bool, percent: u8) {
 }
 
 /// Adım durumlarını, dosya özetini ve gönder çubuğu metin/tonunu eşitler.
-fn sync_send(sh: &Shell) {
+pub(super) fn sync_send(sh: &Shell) {
     let Some(w) = sh.win.upgrade() else {
         return;
     };
-    let stand = w.global::<ShellState>().get_stand();
+    let stand = w.global::<ShellState>().get_stand() && !sh.screen.awaiting_status.get();
     sh.screen.last_stand.set(stand);
     let g = w.global::<ScreenState>();
     let ready = g.get_ready();
@@ -1738,7 +1766,7 @@ fn submit(sh: &Rc<Shell>, req: PipeRequest) {
     match submit_verdict(
         ready,
         sh.stand_connected(),
-        sh.screen.busy.get(),
+        sh.screen.busy.get() || sh.screen.awaiting_status.get(),
         sh.screen.sending.get(),
     ) {
         SubmitVerdict::Allow => {}
@@ -1826,11 +1854,18 @@ fn poll(sh: &Rc<Shell>) {
         .win
         .upgrade()
         .is_some_and(|w| w.global::<ShellState>().get_page() == PAGE);
-    if !visible || !sh.background_running.get() || sh.screen.polling.replace(true) {
+    if (!visible && !sh.screen.awaiting_status.get())
+        || !sh.background_running.get()
+        || sh.screen.polling.replace(true)
+    {
         return;
     }
     sh.request(PipeRequest::ScreenStatus, |sh, res| {
         sh.screen.polling.set(false);
+        if sh.screen.repoll.replace(false) {
+            poll(sh);
+            return;
+        }
         match res {
             Err(e) if is_connection_loss(&e) => on_status_unavailable(sh),
             other => {
@@ -1854,12 +1889,14 @@ fn apply_status(sh: &Shell, st: ScreenStatus) {
     g.set_write_info(write_info(&st).into());
     update_thumbs(sh, &g, &st);
     if sh.screen.sending.get() {
+        finish_status_sync(sh, &win);
         return;
     }
     let finished = sh.screen.busy.get() && !st.busy;
     let erased = g.get_erasing();
     g.set_erasing(st.erasing);
     set_busy(sh, st.busy, st.progress);
+    finish_status_sync(sh, &win);
     if finished && st.error.is_none() {
         let done = if erased {
             "Ekran temizlendi."
@@ -2087,7 +2124,7 @@ mod tests {
     #[test]
     fn disconnect_and_gif_done_decisions() {
         assert!(is_connection_loss(&ClientError::NoServer));
-        assert!(is_connection_loss(&ClientError::Io("kapandı".into())));
+        assert!(!is_connection_loss(&ClientError::Io("kapandı".into())));
         assert!(!is_connection_loss(&ClientError::Busy));
         assert!(!is_connection_loss(&ClientError::Protocol("x".into())));
         assert!(release_locks_on_disconnect(false, true));
@@ -2122,20 +2159,18 @@ mod tests {
         let _ = slint::platform::set_platform(Box::new(TestPlatform));
     }
 
-    fn test_shell(win: &AppWindow) -> Rc<Shell> {
+    fn test_shell_with_pipe(win: &AppWindow, pipe_name: String) -> Rc<Shell> {
         use super::super::bridge::Bridge;
         Rc::new(Shell {
             win: win.as_weak(),
-            bridge: Bridge::start(
-                format!(r"\\.\pipe\apexpanel-screen-test-{}", std::process::id()),
-                |_| {},
-            ),
+            bridge: Bridge::start(pipe_name, |_| {}),
             state: RefCell::new(EditState::default()),
             loaded: Cell::new(false),
             loading: Cell::new(false),
             saving: Cell::new(false),
             save_gen: Cell::new(0),
             background_running: Cell::new(false),
+            status_failed: Cell::new(false),
             active_profile: RefCell::new(String::new()),
             pending: RefCell::new(std::collections::HashMap::new()),
             next_id: Cell::new(0),
@@ -2152,6 +2187,13 @@ mod tests {
             pending_threshold: Cell::new(None),
             screen: Default::default(),
         })
+    }
+
+    fn test_shell(win: &AppWindow) -> Rc<Shell> {
+        test_shell_with_pipe(
+            win,
+            format!(r"\\.\pipe\apexpanel-screen-test-{}", std::process::id()),
+        )
     }
 
     fn set_shell(sh: Option<Rc<Shell>>) {
@@ -2289,5 +2331,138 @@ mod tests {
         assert!(!g.get_gif_computing());
         assert_eq!(g.get_file_info().as_str(), "");
         assert!(sh.banner.borrow().1);
+    }
+
+    #[test]
+    fn transient_status_errors_keep_locks_and_only_noserver_releases() {
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        let sh = test_shell(&win);
+        let g = win.global::<ScreenState>();
+        win.global::<ShellState>().set_page(PAGE);
+        sh.screen.busy.set(true);
+        sh.screen.progress.set(42);
+        sh.screen.send_start.set(Some(Instant::now()));
+        g.set_busy(true);
+        g.set_progress(0.42);
+        g.set_erasing(true);
+
+        for err in [
+            ClientError::Busy,
+            ClientError::Protocol("zaman aşımı".into()),
+            ClientError::Io("bağlantı kapandı".into()),
+        ] {
+            sh.handle_status(Err(err));
+            assert!(sh.screen.busy.get(), "geçici hata kilidi açmamalı");
+            assert_eq!(sh.screen.progress.get(), 42);
+            assert!(sh.screen.send_start.get().is_some());
+            assert!(g.get_busy());
+            assert!(g.get_erasing());
+            assert!(sh.banner.borrow().0.is_empty());
+        }
+
+        sh.handle_status(Err(ClientError::NoServer));
+        assert!(!sh.screen.busy.get());
+        assert_eq!(sh.screen.progress.get(), 0);
+        assert!(sh.screen.send_start.get().is_none());
+        assert!(!g.get_busy());
+        assert!(!g.get_erasing());
+        assert!(sh.banner.borrow().0.contains("bağlantı"));
+    }
+
+    #[test]
+    fn status_recovery_repolls_screen_and_blocks_send_and_erase_until_reply() {
+        use crate::ipc::PipeResponse;
+        use crate::pipe::spawn;
+        use std::sync::mpsc;
+
+        init_test_platform();
+        let pipe_name = format!(r"\\.\pipe\apexpanel-screen-recover-{}", std::process::id());
+        let (tx, rx) = mpsc::channel();
+        let mut srv = spawn(&pipe_name, move |req| {
+            let _ = tx.send(req);
+            PipeResponse::from_data(Ok(ScreenStatus::default()))
+        })
+        .unwrap();
+
+        let win = AppWindow::new().unwrap();
+        let sh = test_shell_with_pipe(&win, pipe_name);
+        sh.loaded.set(true);
+        sh.state.borrow_mut().dirty = true;
+        win.global::<ShellState>().set_page(PAGE);
+        let g = win.global::<ScreenState>();
+        g.set_ready(true);
+        g.set_has_picture(true);
+
+        let ok_status = || StatusData {
+            connected: true,
+            via_receiver: Some(true),
+            mouse_awake: true,
+            ..Default::default()
+        };
+
+        // Hata durumuna geç, ardından Ok'a dön.
+        sh.handle_status(Err(ClientError::NoServer));
+        sh.handle_status(Ok(ok_status()));
+
+        // ScreenStatus cevabı gelmeden Gönder/Sil kapalı kalmalı ve yoklama hemen gitmeli.
+        assert!(sh.screen.awaiting_status.get());
+        assert!(sh.screen.polling.get());
+        assert!(
+            !win.global::<ShellState>().get_stand(),
+            "Sil düğmesi için ShellState.stand cevap gelene dek kapalı kalmalı"
+        );
+        assert!(!g.get_send_enabled(), "Gönder cevap gelene dek kapalı kalmalı");
+        assert_eq!(
+            submit_verdict(
+                true,
+                sh.stand_connected(),
+                sh.screen.busy.get() || sh.screen.awaiting_status.get(),
+                sh.screen.sending.get(),
+            ),
+            SubmitVerdict::Busy
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut saw_screen_status = false;
+        while Instant::now() < deadline {
+            if let Ok(req) = rx.recv_timeout(Duration::from_millis(200)) {
+                if req == PipeRequest::ScreenStatus {
+                    saw_screen_status = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_screen_status, "Ok'a dönüşte ScreenStatus hemen yoklanmalı");
+
+        // Cevap meşgul gelirse Gönder/Sil kilitli kalır.
+        apply_status(
+            &sh,
+            ScreenStatus {
+                busy: true,
+                erasing: true,
+                progress: 35,
+                ..Default::default()
+            },
+        );
+        assert!(!sh.screen.awaiting_status.get());
+        assert!(g.get_busy());
+        assert!(g.get_erasing());
+        assert!(!g.get_send_enabled());
+
+        // İkinci hata -> Ok dönüşünde cevap boşta gelirse Gönder/Sil yeniden etkinleşir.
+        sh.screen.polling.set(false);
+        sh.handle_status(Err(ClientError::Busy));
+        sh.handle_status(Ok(ok_status()));
+        assert!(sh.screen.awaiting_status.get());
+        assert!(!win.global::<ShellState>().get_stand());
+        assert!(!g.get_send_enabled());
+        apply_status(&sh, ScreenStatus::default());
+        assert!(!sh.screen.awaiting_status.get());
+        assert!(!g.get_busy());
+        assert!(win.global::<ShellState>().get_stand());
+        assert!(g.get_send_enabled());
+
+        drop(sh);
+        srv.stop();
     }
 }

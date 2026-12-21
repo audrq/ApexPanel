@@ -47,31 +47,39 @@ const ID_SCREEN: usize = 4;
 /// "Çıkış" sonrası ayar penceresinin kapanmasını bekleme turu.
 const ID_EXIT_WAIT: usize = 5;
 const EXIT_TICK_MS: u32 = 100;
-/// Pencere kapandıktan sonraki kaydın (`FLUSH_WAIT`) ve bekçi payının tamamı beklenir.
-const EXIT_WAIT: std::time::Duration = crate::ui::SHUTDOWN_WAIT;
+/// Pencere kapandıktan sonraki kaydın (`FLUSH_WAIT`) ve `--ui` bekçisinin önce temiz
+/// bitmesinin (`SHUTDOWN_WAIT + 2 sn`) ardından çıkış sonlandırılır ya da iptal edilir.
+const EXIT_WAIT: std::time::Duration =
+    crate::ui::SHUTDOWN_WAIT.saturating_add(std::time::Duration::from_secs(2));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExitStep {
     Wait,
+    Cancel,
     KillChild,
     Quit,
 }
 
-/// Çıkış turu kararı: ayar süreci pencere açıkken ya da kapanış kaydını (`AYAR_KILIDI`
-/// mutex'i) hâlâ yaparken öldürülmez.
+/// Çıkış turu kararı: süre içinde ayar penceresi/süreci açıksa beklenir; süre dolunca
+/// pencere görünür ve yanıt veriyorsa (ör. dosya seçici açık) çıkış iptal edilir,
+/// pencere gizli ya da yanıtsızsa çocuk süreç sonlandırılıp (çocuk değilse öldürülmeden)
+/// hub çıkar.
 fn exit_step(
     now: std::time::Instant,
     deadline: std::time::Instant,
     child_alive: bool,
-    window_open: bool,
     ui_running: bool,
+    window: crate::winfront::WindowState,
 ) -> ExitStep {
-    let open = child_alive || ui_running || window_open;
-    if open && now < deadline {
+    let open = child_alive || ui_running || window != crate::winfront::WindowState::None;
+    if !open {
+        return ExitStep::Quit;
+    }
+    if now < deadline {
         return ExitStep::Wait;
     }
-    if child_alive && (window_open || ui_running) {
-        return ExitStep::Wait;
+    if window == crate::winfront::WindowState::Visible {
+        return ExitStep::Cancel;
     }
     if child_alive {
         ExitStep::KillChild
@@ -776,26 +784,40 @@ impl Hub {
         }
     }
 
-    /// Ayar penceresi kapandıysa (ya da süre dolduysa, çocuk süreç öldürülerek) döngüden çıkar.
+    /// Ayar penceresi kapandıysa döngüden çıkar; süre dolduysa görünür pencerede çıkışı iptal
+    /// edip pencereyi öne getirir, gizli/yanıtsız çocuk süreci sonlandırıp çıkar.
     fn exit_tick(&mut self) {
         let Some(deadline) = self.exit_deadline else {
             return;
         };
-        let child_alive = self
+        let child_pid = self
             .settings_child
             .as_mut()
-            .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
-        // Pencere kapandıktan sonra da süreç bekleyen kaydı gönderir: kilit süreç bitene dek durur.
-        let window_open = crate::winfront::window_exists(crate::ui::PENCERE_BASLIGI);
+            .and_then(|c| matches!(c.try_wait(), Ok(None)).then(|| c.id()));
+        let child_alive = child_pid.is_some();
+        let window = crate::winfront::window_state(crate::ui::PENCERE_BASLIGI, child_pid);
         match exit_step(
             std::time::Instant::now(),
             deadline,
             child_alive,
-            window_open,
             crate::ui::running(),
+            window,
         ) {
             ExitStep::Wait => {}
+            ExitStep::Cancel => {
+                self.exit_deadline = None;
+                // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
+                unsafe {
+                    KillTimer(self.hwnd, ID_EXIT_WAIT);
+                }
+                crate::winfront::bring_to_front(crate::ui::PENCERE_BASLIGI, child_pid);
+            }
             ExitStep::KillChild => {
+                self.exit_deadline = None;
+                // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
+                unsafe {
+                    KillTimer(self.hwnd, ID_EXIT_WAIT);
+                }
                 if let Some(c) = self.settings_child.as_mut().filter(|_| child_alive) {
                     let _ = c.kill();
                 }
@@ -805,6 +827,11 @@ impl Hub {
                 }
             }
             ExitStep::Quit => {
+                self.exit_deadline = None;
+                // SAFETY: zamanlayıcı bu pencerenin kendisinindir.
+                unsafe {
+                    KillTimer(self.hwnd, ID_EXIT_WAIT);
+                }
                 // SAFETY: yalnızca ileti döngüsüne WM_QUIT kuyruklar.
                 unsafe {
                     PostQuitMessage(0);
@@ -1255,35 +1282,73 @@ mod tests {
     }
 
     #[test]
-    fn exit_wait_is_shared_and_open_window_is_not_killed() {
-        assert_eq!(EXIT_WAIT, crate::ui::SHUTDOWN_WAIT);
-        assert!(EXIT_WAIT >= crate::ui::FLUSH_WAIT + crate::ui::WATCHDOG_GRACE);
+    fn exit_step_handles_visible_hidden_hung_and_non_child_after_deadline() {
+        use crate::winfront::WindowState;
+
+        assert_eq!(
+            EXIT_WAIT,
+            crate::ui::SHUTDOWN_WAIT + std::time::Duration::from_secs(2)
+        );
         let now = std::time::Instant::now();
         let deadline = now + EXIT_WAIT;
+
+        // Süre dolmadan: kapalıysa hemen çık, açıksa bekle.
         assert_eq!(
-            exit_step(now, deadline, true, false, false),
+            exit_step(now, deadline, false, false, WindowState::None),
+            ExitStep::Quit
+        );
+        assert_eq!(
+            exit_step(now, deadline, true, true, WindowState::None),
             ExitStep::Wait
         );
         assert_eq!(
-            exit_step(deadline, deadline, true, true, true),
-            ExitStep::Wait
-        );
-        // Pencere açıkken süre dolsa da çocuk süreç öldürülmez.
-        assert_eq!(
-            exit_step(deadline, deadline, true, true, false),
-            ExitStep::Wait
-        );
-        // Pencere kapansa da ayar süreci kapanış kaydı kilidini tutarken öldürülmez.
-        assert_eq!(
-            exit_step(deadline, deadline, true, false, true),
+            exit_step(now, deadline, true, true, WindowState::Visible),
             ExitStep::Wait
         );
         assert_eq!(
-            exit_step(deadline, deadline, true, false, false),
+            exit_step(now, deadline, true, true, WindowState::Hung),
+            ExitStep::Wait
+        );
+        assert_eq!(
+            exit_step(now, deadline, false, true, WindowState::None),
+            ExitStep::Wait
+        );
+
+        // Süre dolunca: görünür ve yanıt veren pencere (ör. dosya seçici açık) çıkışı iptal eder.
+        assert_eq!(
+            exit_step(deadline, deadline, true, true, WindowState::Visible),
+            ExitStep::Cancel
+        );
+        assert_eq!(
+            exit_step(deadline, deadline, false, true, WindowState::Visible),
+            ExitStep::Cancel
+        );
+
+        // Süre dolunca: pencere gizliyken ya da yanıt vermiyorken çocuk süreç öldürülüp çıkılır.
+        assert_eq!(
+            exit_step(deadline, deadline, true, true, WindowState::None),
             ExitStep::KillChild
         );
         assert_eq!(
-            exit_step(deadline, deadline, false, true, true),
+            exit_step(deadline, deadline, true, false, WindowState::None),
+            ExitStep::KillChild
+        );
+        assert_eq!(
+            exit_step(deadline, deadline, true, true, WindowState::Hung),
+            ExitStep::KillChild
+        );
+
+        // `--ui` hub'ın çocuğu değilse öldürülmez, hub çıkar.
+        assert_eq!(
+            exit_step(deadline, deadline, false, true, WindowState::None),
+            ExitStep::Quit
+        );
+        assert_eq!(
+            exit_step(deadline, deadline, false, true, WindowState::Hung),
+            ExitStep::Quit
+        );
+        assert_eq!(
+            exit_step(deadline, deadline, false, false, WindowState::None),
             ExitStep::Quit
         );
     }
