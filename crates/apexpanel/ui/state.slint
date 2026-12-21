@@ -27,10 +27,13 @@ export global ShellState {
     in property <bool> status-actions: false;
     // true iken durum satırında "Kaydet" + "Geri al", false iken "Yeniden dene" + "Geri al".
     in property <bool> status-save: false;
+    // Düzenlenen profil farede etkin olandan farklıysa gösterilen şerit metni (boş: gizli).
+    in property <string> strip-text;
 
     callback save-clicked();
     callback retry-clicked();
     callback revert-clicked();
     callback banner-dismissed();
     callback kill-helper-clicked();
+    callback strip-activate();
 }

@@ -4,7 +4,8 @@
 // Adlar widgets.slint'teki eski Card/SettingRow/PageHeader ile aynıdır (Görev 10'da eskiler silinir).
 // İkisini birden isteyen dosya kit adlarını takma adla alır: `import { SettingRow as KitRow } from "kit.slint";`
 import { Theme } from "theme.slint";
-import { Icon, FocusRing } from "widgets.slint";
+import { ShellState } from "state.slint";
+import { Button, Icon, FocusRing } from "widgets.slint";
 import { ScrollView } from "std-widgets.slint";
 
 // Kart: `surface` dolgu, 1 px `line`, köşe 8. `title` varsa 48 px başlık satırı; satırı ayıran
@@ -638,4 +639,31 @@ export component NavItem inherits Rectangle {
         }
     }
     if fs.has-focus: FocusRing { border-radius: 6px; }
+}
+
+// Düzenlenen profil şeridi: düzenlenen profil farede etkin olandan farklıysa 32 px şerit.
+export component ProfileStrip inherits Rectangle {
+    height: ShellState.strip-text != "" ? 32px : 0px;
+    border-radius: Theme.radius;
+    background: ShellState.strip-text != "" ? Theme.selected : transparent;
+
+    if ShellState.strip-text != "": HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 8px;
+        Text {
+            text: ShellState.strip-text;
+            color: Theme.fg;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: "Etkinleştir";
+            flat: true;
+            enabled: ShellState.connected;
+            clicked => { ShellState.strip-activate(); }
+        }
+    }
 }

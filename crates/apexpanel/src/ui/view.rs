@@ -1,6 +1,7 @@
 //! Slint'siz görünüm mantığı: bağlantı kutusu, üst bant, durum satırı ve Genel bakış türetmeleri.
 
 use super::client::ClientError;
+use super::model::{round_dpi, DPI_MAX, DPI_MIN};
 use crate::ipc::StatusData;
 
 /// Kenar çubuğu bağlantı kutusu ve Genel bakış kartları için türetilmiş bağlantı görünümü.
@@ -221,6 +222,43 @@ pub fn overview_profiles(names: &[String], active: &str, max: usize) -> Vec<usiz
     idxs
 }
 
+/// Parçalı DPI kaydırıcı kırılma noktası (ilk yarı 50–3200, ikinci yarı 3200–42000).
+const DPI_MID: u32 = 3200;
+const SLIDER_HALF: u32 = 500;
+const SLIDER_MAX: i32 = 1000;
+
+/// DPI değerini 0..=1000 kaydırıcı konumuna çevirir (ilk yarı 50–3200, ikinci yarı 3200–42000).
+pub fn dpi_to_slider(dpi: u32) -> i32 {
+    let d = dpi.clamp(DPI_MIN, DPI_MAX);
+    let pos = if d <= DPI_MID {
+        let span = DPI_MID - DPI_MIN;
+        ((d - DPI_MIN) * SLIDER_HALF + span / 2) / span
+    } else {
+        let span = DPI_MAX - DPI_MID;
+        SLIDER_HALF + ((d - DPI_MID) * SLIDER_HALF + span / 2) / span
+    };
+    (pos as i32).clamp(0, SLIDER_MAX)
+}
+
+/// 0..=1000 kaydırıcı konumunu 50'nin katı ve 50–42000 aralığında DPI değerine çevirir.
+pub fn slider_to_dpi(pos: i32) -> u32 {
+    let p = pos.clamp(0, SLIDER_MAX) as u32;
+    let raw = if p <= SLIDER_HALF {
+        DPI_MIN + p * (DPI_MID - DPI_MIN) / SLIDER_HALF
+    } else {
+        DPI_MID + (p - SLIDER_HALF) * (DPI_MAX - DPI_MID) / SLIDER_HALF
+    };
+    round_dpi(raw)
+}
+
+/// Düzenlenen profil farede etkin olandan farklıysa gösterilecek şerit metni.
+pub fn profile_strip(selected: &str, active: &str) -> Option<String> {
+    if selected.is_empty() || active.is_empty() || selected == active {
+        return None;
+    }
+    Some(format!("Yalnız '{selected}' profiline kaydedilir."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,5 +439,43 @@ mod tests {
         assert_eq!(overview_profiles(&n, "G", 5), vec![0, 1, 2, 3, 6]);
         assert_eq!(overview_profiles(&n, "Yok", 5), vec![0, 1, 2, 3, 4]);
         assert_eq!(overview_profiles(&n[..2], "", 5), vec![0, 1]);
+    }
+
+    #[test]
+    fn dpi_slider_piecewise() {
+        assert_eq!(
+            [0, 250, 500, 750, 1000].map(slider_to_dpi),
+            [50, 1600, 3200, 22600, 42000]
+        );
+        assert_eq!([50, 3200, 42000].map(dpi_to_slider), [0, 500, 1000]);
+        for d in (50..=3200).step_by(50) {
+            assert_eq!(slider_to_dpi(dpi_to_slider(d)), d);
+        }
+        for d in (3250..=42000).step_by(50) {
+            assert!(slider_to_dpi(dpi_to_slider(d)).abs_diff(d) <= 50);
+        }
+        for p in 0..1000 {
+            assert!(slider_to_dpi(p) <= slider_to_dpi(p + 1));
+        }
+    }
+
+    #[test]
+    fn dpi_slider_clamps_and_rounds() {
+        assert_eq!((dpi_to_slider(0), dpi_to_slider(60000)), (0, 1000));
+        assert_eq!((slider_to_dpi(-5), slider_to_dpi(2000)), (50, 42000));
+        let p = dpi_to_slider(1234);
+        assert!((0..=500).contains(&p));
+        assert_eq!(slider_to_dpi(p) % 50, 0);
+    }
+
+    #[test]
+    fn profile_strip_rules() {
+        assert_eq!(
+            profile_strip("Ofis", "CS2").as_deref(),
+            Some("Yalnız 'Ofis' profiline kaydedilir.")
+        );
+        assert_eq!(profile_strip("Ofis", "Ofis"), None);
+        assert_eq!(profile_strip("Ofis", ""), None);
+        assert_eq!(profile_strip("", "CS2"), None);
     }
 }

@@ -5,8 +5,8 @@ use crate::config::{Config, GameBinding, OsdPosition, Profile, ScreenCfg, MAX_ST
 use crate::logic::screen_policy::MIN_AUTO_MINUTES;
 use apex_screen::{Design, Widget, WidgetKind};
 
-const DPI_MIN: u32 = 50;
-const DPI_MAX: u32 = 42000;
+pub(super) const DPI_MIN: u32 = 50;
+pub(super) const DPI_MAX: u32 = 42000;
 const NEW_STAGE_STEP: u32 = 400;
 /// Pil eşiği sayısı üst sınırı.
 pub const MAX_THRESHOLDS: usize = 4;
@@ -736,7 +736,7 @@ pub fn set_stage(p: &mut Profile, i: usize, dpi: u32) {
     }
 }
 
-fn round_dpi(v: u32) -> u32 {
+pub(super) fn round_dpi(v: u32) -> u32 {
     ((v.saturating_add(24) / 50) * 50).clamp(DPI_MIN, DPI_MAX)
 }
 
