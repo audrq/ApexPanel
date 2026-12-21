@@ -317,7 +317,11 @@ pub fn refresh(win: &AppWindow, st: &model::EditState, active_profile: &str) {
     g.set_selected_is_pinned(
         sel.is_some() && cfg.pinned_profile.as_deref() == Some(st.selected.as_str()),
     );
+    g.set_selected_on_mouse(
+        sel.is_some() && !active_profile.is_empty() && active_profile == st.selected,
+    );
     g.set_default_name(cfg.default_profile.as_str().into());
+    g.set_default_hint(super::view::default_hint(&cfg.default_profile).into());
 
     let games: Vec<GameRow> = cfg
         .games

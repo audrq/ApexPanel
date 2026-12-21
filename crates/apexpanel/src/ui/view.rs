@@ -221,6 +221,15 @@ pub fn overview_profiles(names: &[String], active: &str, max: usize) -> Vec<usiz
     idxs
 }
 
+/// Profiller sayfasındaki varsayılan profil satırının yardımcı metni.
+pub fn default_hint(default: &str) -> String {
+    if default.is_empty() {
+        "Şu an varsayılan profil: —".into()
+    } else {
+        format!("Şu an varsayılan profil: {default}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,5 +410,11 @@ mod tests {
         assert_eq!(overview_profiles(&n, "G", 5), vec![0, 1, 2, 3, 6]);
         assert_eq!(overview_profiles(&n, "Yok", 5), vec![0, 1, 2, 3, 4]);
         assert_eq!(overview_profiles(&n[..2], "", 5), vec![0, 1]);
+    }
+
+    #[test]
+    fn default_hint_names_profile() {
+        assert_eq!(default_hint("Ofis"), "Şu an varsayılan profil: Ofis");
+        assert_eq!(default_hint(""), "Şu an varsayılan profil: —");
     }
 }
