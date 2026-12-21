@@ -12,6 +12,7 @@ mod keys;
 mod keys_page;
 mod model;
 mod mouse_page;
+mod overview_page;
 mod profiles_page;
 mod screen_page;
 mod view;
@@ -113,6 +114,8 @@ pub struct Shell {
     dismissed_hub: RefCell<Option<String>>,
     /// Son alınan hub durumu (yeniden uygulama ve Genel bakış için).
     last_status: RefCell<Option<StatusData>>,
+    /// Son durum cevabından türetilen bağlantı görünümü (Genel bakış için).
+    last_conn: RefCell<view::ConnView>,
     /// "Ekran" sayfasının geçici durumu.
     screen: screen_page::View,
 }
@@ -263,6 +266,12 @@ impl Shell {
         let st = self.state.borrow();
         win.global::<ShellState>().set_dirty(st.dirty);
         let names = st.profile_names();
+        overview_page::refresh(
+            &win,
+            &st,
+            self.last_status.borrow().as_ref(),
+            &self.last_conn.borrow(),
+        );
         mouse_page::refresh(&win, &names, &st.selected, st.profile());
         keys_page::refresh(&win, &names, &st.selected, st.profile());
         profiles_page::refresh(&win, &st, &self.active_profile.borrow());
@@ -427,6 +436,7 @@ impl Shell {
             .filter(|e| !e.is_empty());
 
         *self.last_status.borrow_mut() = r.as_ref().ok().cloned();
+        *self.last_conn.borrow_mut() = cv.clone();
         self.background_running.set(running);
 
         let hub_changed = *self.hub_error.borrow() != hub_err;
@@ -442,13 +452,15 @@ impl Shell {
             s.set_connected(cv.connected);
             s.set_stand(cv.stand);
             s.set_background_running(running);
-            s.set_conn_title(cv.title.into());
-            s.set_conn_detail(cv.detail.into());
+            s.set_conn_title(cv.title.as_str().into());
+            s.set_conn_detail(cv.detail.as_str().into());
             s.set_active_profile(active.as_str().into());
             let st = r.as_ref().ok();
             s.set_driver_conflict(st.is_some_and(|s| s.driver_conflict));
             s.set_driver_leftover(st.is_some_and(|s| s.driver_leftover));
-            about_page::refresh(&w, &self.state.borrow());
+            let edit = self.state.borrow();
+            overview_page::refresh(&w, &edit, st, &cv);
+            about_page::refresh(&w, &edit);
         }
         self.refresh_status_bar();
         if hub_changed {
@@ -701,10 +713,12 @@ pub fn run() -> i32 {
         hub_error: RefCell::new(None),
         dismissed_hub: RefCell::new(None),
         last_status: RefCell::new(None),
+        last_conn: RefCell::new(view::conn_view(&Err(ClientError::NoServer))),
         screen: Default::default(),
     });
     SHELL.with(|s| *s.borrow_mut() = Some(shell.clone()));
     shell.install(&pencere);
+    overview_page::install(&shell, &pencere);
     mouse_page::install(&shell, &pencere);
     keys_page::install(&shell, &pencere);
     profiles_page::install(&shell, &pencere);
