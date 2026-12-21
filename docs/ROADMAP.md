@@ -46,4 +46,7 @@ Her faz kendi sohbetinde yürür (`Faz N: <ad>`). Her fazın planı `docs/plans/
 
 **v0.2.5 (2026-12-14):** Fare, Tuşlar, Pil ve gösterge, Yedek ve hakkında sayfaları da aynı kart düzenine geçti (ortak bileşenler `ui/widgets.slint` içinde). "✕" düğmesi simge fontuna alındı (görünmüyordu); en küçük pencere genişliği 800 px.
 
+**v0.3.0 (arayüz yeniden tasarımı ve kurulum sihirbazı, 2026-12-21):** Ayar penceresi sol menülü tek iskelete geçti: 200 px kenar çubuğu (7 sayfa: Genel bakış, Fare, Tuşlar, Profiller, Ekran, Bildirimler, Uygulama; altta bağlantı kutusu ve sürüm), üst bant ve 32 px ortak durum satırı (uygulanamayınca "Yeniden dene" / "Geri al"). Ekran sayfası 3 adımlı akışa indi (resim/GIF seç · üstüne bilgi ekle · yuva seçip "Standa gönder"); saat eşitleme, "Resmi kendiliğinden güncelle" ve "Standdaki her şeyi sil" "Gelişmiş…" penceresine taşındı. Kurulum ve kaldırma, tek MessageBox yerine aynı exe içindeki Slint sihirbazıyla yapılıyor (kurulum seçenekleri, ilerleme adımları, güncelleme algılama; kaldırmada "Ayarlarımı ve yedeği de sil" varsayılan kapalı). Durum yanıtına geriye uyumlu `via_receiver` alanı eklendi (eski hub göndermezse bağlantı türü "—"). Ölçüm (release, 2026-12-21): @@OLCUM@@. Tasarım: [2026-12-20-arayuz-yeniden-design.md](specs/2026-12-20-arayuz-yeniden-design.md). Plan: [2026-12-20-v03-arayuz-yenileme.md](plans/2026-12-20-v03-arayuz-yenileme.md).
+- Denenmeyenler: @@DENENMEYEN@@
+
 Faz 2'den 4'e kadar olan fazların ayrıntılı planları, Faz 1'de doğrulanan protokole göre yazılır.
