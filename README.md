@@ -1,7 +1,7 @@
 # ApexPanel
 
 Ajazz AJ159 APEX fare ve 128×128 ekranlı şarj standı için hafif, resmî olmayan bir Windows ayar programı (Rust + Slint).
-Orijinal Ajazz programının yerine geçer: arka planda @@HUB@@ bellekle çalışır, ayar penceresi yalnızca açıldığında yüklenir.
+Orijinal Ajazz programının yerine geçer: arka planda yaklaşık 2 MB bellekle çalışır, ayar penceresi yalnızca açıldığında yüklenir.
 
 ## Ekran görüntüleri
 
