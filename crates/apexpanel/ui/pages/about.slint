@@ -58,22 +58,37 @@ export component AboutRestoreDialog inherits DialogOverlay {
 }
 
 export component AboutPage inherits Rectangle {
+    // Geniş kademede kartlar kalan yüksekliği satır başına `row-cap` üst sınırıyla paylaşır.
+    property <length> avail-h: max(
+        0px,
+        body.viewport-height - 32px - header.preferred-height - body.gap
+    );
+    property <length> left-row-h: body.wide
+        ? Math.floor(min(body.row-cap, max(0px, (self.avail-h - body.card-title-h * 2 - body.gap) / 3)) / 1px) * 1px
+        : 0px;
+    property <length> start-target-h: body.wide ? body.card-title-h + self.left-row-h * 2 : 0px;
+    property <length> backup-target-h: body.wide ? body.card-title-h + self.left-row-h : 0px;
+    property <length> about-target-h: body.wide
+        ? Math.floor(min(self.avail-h, body.card-title-h + body.row-cap * 2) / 1px) * 1px : 0px;
+
     body := PageBody {
-        PageHeader {
+        header := PageHeader {
             title: "Uygulama";
             subtitle: "Başlatma, yedek ve program bilgileri.";
-            wide: body.wide;
+            tier: body.tier;
         }
 
-        // Geniş kademede iki sütun (solda Başlatma + Yedek, sağda Hakkında); kart yükseklikleri
-        // doğal kalır. Tek örnekler x/y/width ile taşındığı için kademe geçişinde odak korunur.
+        // Geniş kademede iki sütun (solda Başlatma + Yedek, sağda Hakkında); satırlar `row-cap`
+        // sınırına kadar eşit dağılır. Tek örnekler x/y/width ile taşınır; odak korunur.
         Rectangle {
             property <length> left-w: Math.floor((self.width - body.gap) / 2 / 1px) * 1px;
             property <length> right-w: self.width - body.gap - self.left-w;
+            property <length> left-h: left-col.preferred-height;
+            property <length> about-h: max(about-card.preferred-height, root.about-target-h);
 
             height: body.wide
-                ? max(left-col.preferred-height, about-card.preferred-height)
-                : left-col.preferred-height + body.gap + about-card.preferred-height;
+                ? max(self.left-h, self.about-h)
+                : self.left-h + body.gap + self.about-h;
 
             left-col := VerticalLayout {
                 x: 0px;
@@ -84,27 +99,32 @@ export component AboutPage inherits Rectangle {
 
                 Card {
                     title: "Başlatma";
-                    wide: body.wide;
+                    tier: body.tier;
+                    fill: body.wide;
+                    min-height: root.start-target-h;
 
                     SettingRow {
+                        vertical-stretch: body.wide ? 1 : 0;
                         label: "Windows açılınca başlat";
                         help: "Arka plan hizmeti kendiliğinden çalışır; pil uyarısı ve profil geçişi için gereklidir.";
-                        wide: body.wide;
+                        tier: body.tier;
 
                         VerticalLayout {
                             alignment: center;
                             Toggle {
                                 label: "Windows açılınca başlat";
                                 checked <=> AboutState.autostart;
+                                tier: body.tier;
                                 toggled => { AboutState.autostart-toggled(self.checked); }
                             }
                         }
                     }
 
                     SettingRow {
+                        vertical-stretch: body.wide ? 1 : 0;
                         label: "Arka plan hizmeti";
                         help: "Ayarları fareye uygular; pil ve DPI göstergesi de onunla çalışır.";
-                        wide: body.wide;
+                        tier: body.tier;
 
                         VerticalLayout {
                             alignment: center;
@@ -112,13 +132,14 @@ export component AboutPage inherits Rectangle {
                                 text: ShellState.background-running ? "Çalışıyor" : "Çalışmıyor";
                                 tone: ShellState.background-running ? 1 : 0;
                                 dot: true;
+                                tier: body.tier;
                             }
                         }
                         VerticalLayout {
                             alignment: center;
                             Button {
                                 text: "Başlat";
-                                wide: body.wide;
+                                tier: body.tier;
                                 enabled: !ShellState.background-running;
                                 clicked => { AboutState.start-background-clicked(); }
                             }
@@ -128,20 +149,23 @@ export component AboutPage inherits Rectangle {
 
                 Card {
                     title: "Yedek";
-                    wide: body.wide;
+                    tier: body.tier;
+                    fill: body.wide;
+                    min-height: root.backup-target-h;
 
                     SettingRow {
+                        vertical-stretch: body.wide ? 1 : 0;
                         label: AboutState.backup-label == "" || AboutState.backup-label == "Henüz yedek alınmadı"
                             ? "Henüz yedek alınmadı"
                             : "Son yedek: " + AboutState.backup-label;
                         help: "İlk yazmadan önce alınan fare ayarları.";
-                        wide: body.wide;
+                        tier: body.tier;
 
                         VerticalLayout {
                             alignment: center;
                             Button {
                                 text: AboutState.restoring ? "Geri yükleniyor…" : "Yedekten geri yükle…";
-                                wide: body.wide;
+                                tier: body.tier;
                                 enabled: !AboutState.restoring;
                                 clicked => { AboutState.restore-confirm = true; }
                             }
@@ -152,29 +176,32 @@ export component AboutPage inherits Rectangle {
 
             about-card := Card {
                 x: body.wide ? parent.left-w + body.gap : 0px;
-                y: body.wide ? 0px : left-col.preferred-height + body.gap;
+                y: body.wide ? 0px : parent.left-h + body.gap;
                 width: body.wide ? parent.right-w : parent.width;
-                height: self.preferred-height;
-                wide: body.wide;
+                height: parent.about-h;
+                tier: body.tier;
+                fill: body.wide;
                 title: "Hakkında";
 
                 SettingRow {
+                    vertical-stretch: body.wide ? 1 : 0;
                     label: "ApexPanel " + ShellState.version;
                     help: "AJ159 APEX için hafif, resmî olmayan ayar programı. Ajazz ile bağlantılı değildir.";
-                    wide: body.wide;
+                    tier: body.tier;
                 }
 
                 SettingRow {
+                    vertical-stretch: body.wide ? 1 : 0;
                     label: "ApexPanel'i kaldır";
                     help: "Ayarlarınız ve yedek silinmez.";
-                    wide: body.wide;
+                    tier: body.tier;
 
                     VerticalLayout {
                         alignment: center;
                         Button {
                             text: "Kaldır…";
                             danger: true;
-                            wide: body.wide;
+                            tier: body.tier;
                             clicked => { AboutState.uninstall-clicked(); }
                         }
                     }

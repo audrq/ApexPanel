@@ -37,17 +37,16 @@ export global OverviewState {
     callback pin-toggled(bool);
 }
 
-// Hassasiyet kartındaki DPI düzey düğmesi (dar: 48 px, geniş: 60 px, çok geniş: 68 px).
+// Hassasiyet kartındaki DPI düzey düğmesi (dar: 48 px, geniş: 64 px, çok geniş: 76 px).
 component StageButton inherits Rectangle {
     in property <int> number;
     in property <int> dpi;
     in property <bool> active;
     in property <bool> enabled: true;
-    in property <bool> wide: false;
-    in property <bool> wider: false;
+    in property <int> tier: 0;
     callback clicked();
 
-    height: root.wider ? 68px : root.wide ? 60px : 48px;
+    height: root.tier >= 2 ? 76px : root.tier == 1 ? 64px : 48px;
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: !root.enabled ? Theme.line : root.active ? Theme.accent : Theme.line2;
@@ -64,12 +63,12 @@ component StageButton inherits Rectangle {
         padding-left: 6px;
         padding-right: 6px;
         alignment: center;
-        spacing: root.wide ? 2px : 0px;
+        spacing: root.tier >= 2 ? 4px : root.tier == 1 ? 2px : 0px;
         Text {
             text: "Düzey " + root.number;
             color: !root.enabled ? Theme.muted.with-alpha(0.5)
                 : root.active ? Theme.accent : Theme.muted;
-            font-size: root.wide ? Theme.hint-size-wide : Theme.hint-size;
+            font-size: Theme.hint-for(root.tier);
             horizontal-alignment: center;
             overflow: elide;
             accessible-role: none;
@@ -78,7 +77,7 @@ component StageButton inherits Rectangle {
             text: root.dpi;
             color: !root.enabled ? Theme.muted.with-alpha(0.6)
                 : root.active ? Theme.accent : Theme.fg;
-            font-size: root.wider ? 18px : root.wide ? 16px : Theme.text-size;
+            font-size: root.tier >= 2 ? 20px : root.tier == 1 ? 17px : Theme.text-size;
             font-weight: 600;
             horizontal-alignment: center;
             overflow: elide;
@@ -105,17 +104,16 @@ component StageButton inherits Rectangle {
     if fs.has-focus && root.enabled: FocusRing { }
 }
 
-// Profil kartındaki hızlı geçiş satırı (dar: 32 px, geniş: 40 px, çok geniş: 44 px).
+// Profil kartındaki hızlı geçiş satırı (dar: 32 px, geniş: 44 px, çok geniş: 52 px).
 component ProfileListRow inherits Rectangle {
     in property <string> name;
     in property <bool> is-default;
     in property <bool> on-mouse;
     in property <bool> enabled: true;
-    in property <bool> wide: false;
-    in property <bool> wider: false;
+    in property <int> tier: 0;
     callback clicked();
 
-    height: root.wider ? 44px : root.wide ? 40px : 32px;
+    height: root.tier >= 2 ? 52px : root.tier == 1 ? 44px : 32px;
     border-radius: Theme.radius;
     background: root.on-mouse ? Theme.selected
         : row-touch.has-hover && root.enabled ? Theme.hover : transparent;
@@ -126,9 +124,9 @@ component ProfileListRow inherits Rectangle {
         clicked => { root.clicked(); }
     }
     HorizontalLayout {
-        padding-left: root.wide ? 10px : 8px;
-        padding-right: root.wide ? 10px : 8px;
-        spacing: root.wide ? 10px : 8px;
+        padding-left: root.tier >= 2 ? 12px : root.tier == 1 ? 10px : 8px;
+        padding-right: root.tier >= 2 ? 12px : root.tier == 1 ? 10px : 8px;
+        spacing: root.tier >= 2 ? 12px : root.tier == 1 ? 10px : 8px;
 
         VerticalLayout {
             horizontal-stretch: 0;
@@ -136,13 +134,14 @@ component ProfileListRow inherits Rectangle {
             RadioDot {
                 checked: root.on-mouse;
                 enabled: root.enabled;
+                tier: root.tier;
                 clicked => { root.clicked(); }
             }
         }
         Text {
             text: root.name;
             color: root.enabled ? Theme.fg : Theme.muted.with-alpha(0.6);
-            font-size: root.wide ? Theme.text-size-wide : Theme.text-size;
+            font-size: Theme.text-for(root.tier);
             font-weight: root.on-mouse ? 600 : 400;
             vertical-alignment: center;
             overflow: elide;
@@ -155,6 +154,7 @@ component ProfileListRow inherits Rectangle {
                 text: "Şu an farede";
                 tone: 1;
                 dot: true;
+                tier: root.tier;
             }
         }
         if !root.on-mouse && root.is-default: VerticalLayout {
@@ -164,6 +164,7 @@ component ProfileListRow inherits Rectangle {
                 text: "Varsayılan";
                 tone: 0;
                 dot: false;
+                tier: root.tier;
             }
         }
     }
@@ -178,9 +179,10 @@ component ConnRow {
     in property <color> value-color: Theme.muted;
     in property <string> action-text;
     in property <bool> top-line: true;
-    in property <bool> wide: false;
-    in property <bool> wider: false;
+    in property <int> tier: 0;
     callback action-clicked();
+
+    property <length> dot-sz: root.tier >= 2 ? 10px : root.tier == 1 ? 9px : 8px;
 
     VerticalLayout {
         if root.top-line: Rectangle {
@@ -190,41 +192,42 @@ component ConnRow {
         }
         HorizontalLayout {
             vertical-stretch: 1;
-            min-height: root.wider ? 56px : root.wide ? 48px : 40px;
-            padding-top: root.wide ? 6px : 4px;
-            padding-bottom: root.wide ? 6px : 4px;
-            spacing: root.wide ? 10px : 8px;
+            min-height: root.tier >= 2 ? 62px : root.tier == 1 ? 52px : 40px;
+            padding-top: root.tier >= 2 ? 8px : root.tier == 1 ? 6px : 4px;
+            padding-bottom: root.tier >= 2 ? 8px : root.tier == 1 ? 6px : 4px;
+            spacing: root.tier >= 2 ? 12px : root.tier == 1 ? 10px : 8px;
 
             VerticalLayout {
                 horizontal-stretch: 0;
                 alignment: center;
                 Rectangle {
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
+                    width: root.dot-sz;
+                    height: root.dot-sz;
+                    border-radius: root.dot-sz / 2;
                     background: root.dot-color;
                 }
             }
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
+                spacing: root.tier >= 2 ? 2px : 0px;
                 Text {
                     text: root.label;
                     color: Theme.fg;
-                    font-size: root.wide ? Theme.text-size-wide : Theme.text-size;
+                    font-size: Theme.text-for(root.tier);
                     overflow: elide;
                 }
                 if root.sublabel != "": Text {
                     text: root.sublabel;
                     color: Theme.muted;
-                    font-size: root.wide ? Theme.hint-size-wide : Theme.hint-size;
+                    font-size: Theme.hint-for(root.tier);
                     overflow: elide;
                 }
             }
             if root.value != "": Text {
                 text: root.value;
                 color: root.value-color;
-                font-size: root.wide ? Theme.hint-size-wide : Theme.hint-size;
+                font-size: Theme.hint-for(root.tier);
                 vertical-alignment: center;
                 horizontal-alignment: right;
                 overflow: elide;
@@ -236,7 +239,7 @@ component ConnRow {
                 Button {
                     text: root.action-text;
                     flat: true;
-                    wide: root.wide;
+                    tier: root.tier;
                     clicked => { root.action-clicked(); }
                 }
             }
@@ -250,19 +253,18 @@ export component OverviewPage inherits Rectangle {
     property <length> grid-avail-h: max(
         0px,
         body.viewport-height - 32px - header.preferred-height - body.gap
-            - (!OverviewState.ready ? 20px + body.gap : 0px)
+            - (!OverviewState.ready ? 22px + body.gap : 0px)
     );
     property <length> row-min-h: body.wide
         ? Math.floor(max(0px, (self.grid-avail-h - body.gap) / 2) / 1px) * 1px
         : 0px;
-    property <length> card-inner: body.wider ? 24px : body.wide ? 20px : 16px;
     property <length> stage-gap: body.wider ? 12px : body.wide ? 10px : 8px;
 
     body := PageBody {
         header := PageHeader {
             title: "Genel bakış";
             subtitle: OverviewState.subtitle;
-            wide: body.wide;
+            tier: body.tier;
         }
 
         if !OverviewState.ready: LoadingNote { }
@@ -275,9 +277,8 @@ export component OverviewPage inherits Rectangle {
             Card {
                 title: "Pil";
                 note: OverviewState.link-text;
-                wide: body.wide;
+                tier: body.tier;
                 fill: body.wide;
-                inner: root.card-inner;
                 preferred-width: 0px;
                 min-width: 0px;
                 horizontal-stretch: 1;
@@ -295,9 +296,9 @@ export component OverviewPage inherits Rectangle {
                         text: OverviewState.battery-text;
                         color: Theme.fg;
                         font-family: Theme.font-display;
-                        font-size: body.wider ? 52px : body.wide ? 44px : 32px;
+                        font-size: body.wider ? 56px : body.wide ? 46px : 32px;
                         font-weight: 600;
-                        height: body.wider ? 60px : body.wide ? 52px : 36px;
+                        height: body.wider ? 66px : body.wide ? 54px : 36px;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -318,7 +319,7 @@ export component OverviewPage inherits Rectangle {
                         Text {
                             text: "%20 ve %10'da uyarı verilir.";
                             color: Theme.muted;
-                            font-size: body.wide ? Theme.hint-size-wide : Theme.hint-size;
+                            font-size: Theme.hint-for(body.tier);
                             wrap: word-wrap;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
@@ -329,7 +330,7 @@ export component OverviewPage inherits Rectangle {
                             Button {
                                 text: "Değiştir";
                                 flat: true;
-                                wide: body.wide;
+                                tier: body.tier;
                                 clicked => { ShellState.select-page(5); }
                             }
                         }
@@ -339,9 +340,8 @@ export component OverviewPage inherits Rectangle {
 
             Card {
                 title: "Hassasiyet";
-                wide: body.wide;
+                tier: body.tier;
                 fill: body.wide;
-                inner: root.card-inner;
                 preferred-width: 0px;
                 min-width: 0px;
                 horizontal-stretch: 1;
@@ -359,9 +359,9 @@ export component OverviewPage inherits Rectangle {
                         text: OverviewState.dpi-text;
                         color: Theme.fg;
                         font-family: Theme.font-display;
-                        font-size: body.wider ? 52px : body.wide ? 44px : 32px;
+                        font-size: body.wider ? 56px : body.wide ? 46px : 32px;
                         font-weight: 600;
-                        height: body.wider ? 60px : body.wide ? 52px : 36px;
+                        height: body.wider ? 66px : body.wide ? 54px : 36px;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -380,8 +380,7 @@ export component OverviewPage inherits Rectangle {
                                 preferred-width: 0px;
                                 min-width: 0px;
                                 horizontal-stretch: 1;
-                                wide: body.wide;
-                                wider: body.wider;
+                                tier: body.tier;
                                 number: col + 1;
                                 dpi: OverviewState.stages[col];
                                 active: OverviewState.active-stage == col;
@@ -396,12 +395,11 @@ export component OverviewPage inherits Rectangle {
                                 preferred-width: 0px;
                                 min-width: 0px;
                                 horizontal-stretch: 1;
-                                height: body.wider ? 68px : body.wide ? 60px : 48px;
+                                height: body.wider ? 76px : body.wide ? 64px : 48px;
                                 if col < OverviewState.stages.length: StageButton {
                                     width: 100%;
                                     height: 100%;
-                                    wide: body.wide;
-                                    wider: body.wider;
+                                    tier: body.tier;
                                     number: col + 1;
                                     dpi: OverviewState.stages[col];
                                     active: OverviewState.active-stage == col;
@@ -424,9 +422,8 @@ export component OverviewPage inherits Rectangle {
 
             Card {
                 title: "Profil";
-                wide: body.wide;
+                tier: body.tier;
                 fill: body.wide;
-                inner: root.card-inner;
                 preferred-width: 0px;
                 min-width: 0px;
                 horizontal-stretch: 1;
@@ -437,6 +434,9 @@ export component OverviewPage inherits Rectangle {
                     spacing: body.wide ? 10px : 8px;
                     alignment: body.wide ? LayoutAlignment.stretch : LayoutAlignment.start;
 
+                    // Tek profil varken kartın ortasında dengeli durur; çok profilde sıfıra sıkışır.
+                    if body.wide: Rectangle { vertical-stretch: 0.4; }
+
                     if OverviewState.profiles.length > 0: VerticalLayout {
                         vertical-stretch: 0;
                         spacing: body.wider ? 8px : body.wide ? 6px : 4px;
@@ -445,8 +445,7 @@ export component OverviewPage inherits Rectangle {
                             is-default: p.is-default;
                             on-mouse: p.on-mouse;
                             enabled: ShellState.connected;
-                            wide: body.wide;
-                            wider: body.wider;
+                            tier: body.tier;
                             clicked => { OverviewState.profile-clicked(p.name); }
                         }
                     }
@@ -457,7 +456,7 @@ export component OverviewPage inherits Rectangle {
                         Button {
                             text: "Tüm profiller (" + OverviewState.profile-total + ") →";
                             flat: true;
-                            wide: body.wide;
+                            tier: body.tier;
                             clicked => { ShellState.select-page(3); }
                         }
                     }
@@ -470,7 +469,7 @@ export component OverviewPage inherits Rectangle {
                         help: "Açıkken oyunlara bakılmaz.";
                         enabled: ShellState.connected && OverviewState.ready && ShellState.active-profile != "";
                         top-line: true;
-                        wide: body.wide;
+                        tier: body.tier;
 
                         VerticalLayout {
                             alignment: center;
@@ -478,6 +477,7 @@ export component OverviewPage inherits Rectangle {
                                 label: "Bu profile sabitle";
                                 checked <=> OverviewState.pinned;
                                 enabled: ShellState.connected && OverviewState.ready && ShellState.active-profile != "";
+                                tier: body.tier;
                                 toggled => { OverviewState.pin-toggled(self.checked); }
                             }
                         }
@@ -487,9 +487,8 @@ export component OverviewPage inherits Rectangle {
 
             Card {
                 title: "Bağlantı";
-                wide: body.wide;
+                tier: body.tier;
                 fill: body.wide;
-                inner: root.card-inner;
                 preferred-width: 0px;
                 min-width: 0px;
                 horizontal-stretch: 1;
@@ -503,8 +502,7 @@ export component OverviewPage inherits Rectangle {
                     ConnRow {
                         vertical-stretch: body.wide ? 1 : 0;
                         top-line: false;
-                        wide: body.wide;
-                        wider: body.wider;
+                        tier: body.tier;
                         dot-color: ShellState.connected ? Theme.ok : Theme.muted;
                         label: "Fare";
                         value: OverviewState.link-text == "—" || OverviewState.link-text == ""
@@ -514,8 +512,7 @@ export component OverviewPage inherits Rectangle {
 
                     ConnRow {
                         vertical-stretch: body.wide ? 1 : 0;
-                        wide: body.wide;
-                        wider: body.wider;
+                        tier: body.tier;
                         dot-color: ShellState.stand ? Theme.ok : Theme.muted;
                         label: "Stand ekranı";
                         sublabel: OverviewState.stand-line;
@@ -525,8 +522,7 @@ export component OverviewPage inherits Rectangle {
 
                     ConnRow {
                         vertical-stretch: body.wide ? 1 : 0;
-                        wide: body.wide;
-                        wider: body.wider;
+                        tier: body.tier;
                         dot-color: ShellState.background-running ? Theme.ok : Theme.muted;
                         label: "Arka plan";
                         value: OverviewState.background-line;
@@ -534,8 +530,7 @@ export component OverviewPage inherits Rectangle {
 
                     ConnRow {
                         vertical-stretch: body.wide ? 1 : 0;
-                        wide: body.wide;
-                        wider: body.wider;
+                        tier: body.tier;
                         dot-color: OverviewState.original-running ? Theme.danger : Theme.muted;
                         label: "Orijinal Ajazz programı";
                         value: OverviewState.original-running ? "Çalışıyor" : "Kapalı";
