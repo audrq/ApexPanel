@@ -1,6 +1,7 @@
 //! Slint'siz görünüm mantığı: bağlantı kutusu, üst bant, durum satırı ve Genel bakış türetmeleri.
 
 use super::client::ClientError;
+use crate::config::Config;
 use crate::ipc::StatusData;
 
 /// Kenar çubuğu bağlantı kutusu ve Genel bakış kartları için türetilmiş bağlantı görünümü.
@@ -96,6 +97,32 @@ pub struct BannerView {
     pub retry: bool,
 }
 
+/// Başarılı kayıttan sonra üst bandın yeni hali; `None` = mevcut bant korunur.
+/// Yalnızca "yeniden dene"li eski hata bandı temizlenir, ilgisiz bilgi bandı silinmez;
+/// uyarı varsa yeni bilgi bandı her zaman onun yerine geçer.
+pub fn banner_after_save(
+    current: &(String, bool, bool),
+    warnings: &[String],
+) -> Option<(String, bool, bool)> {
+    if !warnings.is_empty() {
+        return Some((
+            format!("Kaydedildi. {}", warnings.join(" · ")),
+            false,
+            false,
+        ));
+    }
+    (current.1 && current.2).then_some((String::new(), false, false))
+}
+
+/// Hub durumu değiştiyse (hata aynı metne dönse bile) önceki "Kapat" susturması geçersizdir.
+pub fn dismissed_hub_after(changed: bool, current: Option<String>) -> Option<String> {
+    if changed {
+        None
+    } else {
+        current
+    }
+}
+
 /// Önce kullanıcıya yönelik bilgi/hata iletisini, o boşsa kapatılmamış hub hatasını seçer.
 pub fn banner_view(
     info: &str,
@@ -138,6 +165,53 @@ pub enum Apply {
     Blocked(String),
 }
 
+/// "Yeniden dene"nin ne yapacağı.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryAction {
+    AutoSave,
+    Save,
+    ApplyProfile,
+    None,
+}
+
+/// Yeniden deneme sırası: bekleyen otomatik kayıt, kaydedilmemiş ekran değişikliği
+/// (yalnız `SetConfig`, stand flash'ına yazılmaz), hub hatası (profili yeniden uygular);
+/// hiçbiri yoksa cihaza istek gönderilmez.
+pub fn retry_action(has_auto_save: bool, screen_unsaved: bool, hub_error: bool) -> RetryAction {
+    if has_auto_save {
+        RetryAction::AutoSave
+    } else if screen_unsaved {
+        RetryAction::Save
+    } else if hub_error {
+        RetryAction::ApplyProfile
+    } else {
+        RetryAction::None
+    }
+}
+
+/// Ekran tuvali senkronu: `dirty` her zaman `cfg != saved`'dan yeniden hesaplanır; ekran
+/// değişikliği kalmadıysa `Unsaved` → `Idle`. Dönen `Option<Apply>` `None` ise durum
+/// satırı değişmez; süren ya da engelli durumlar korunur.
+pub fn screen_sync(
+    cfg: &Config,
+    saved: &Config,
+    current: &Apply,
+    saving: bool,
+) -> (bool, Option<Apply>) {
+    let dirty = cfg != saved;
+    let screen_unsaved = cfg.screen != saved.screen;
+    let next = if saving || matches!(current, Apply::Pending | Apply::Failed | Apply::Blocked(_)) {
+        None
+    } else if screen_unsaved {
+        (current != &Apply::Unsaved).then_some(Apply::Unsaved)
+    } else if matches!(current, Apply::Unsaved) {
+        Some(Apply::Idle)
+    } else {
+        None
+    };
+    (dirty, next)
+}
+
 /// Alt durum satırının görünümü (`kind`: 0 muted, 1 ok, 2 hata; `save`: Kaydet mi Yeniden dene mi).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusView {
@@ -147,8 +221,9 @@ pub struct StatusView {
     pub save: bool,
 }
 
-/// Uygulama durumu ve bağlantı bilgisinden alt durum satırını türetir.
-pub fn status_view(apply: &Apply, connected: bool) -> StatusView {
+/// Uygulama durumu ve bağlantı bilgisinden alt durum satırını türetir. `detail_above`
+/// üstte bir hata ayrıntısı bandı görünüp görünmediğidir.
+pub fn status_view(apply: &Apply, connected: bool, detail_above: bool) -> StatusView {
     match apply {
         Apply::Pending => StatusView {
             text: "Uygulanıyor…".into(),
@@ -162,8 +237,14 @@ pub fn status_view(apply: &Apply, connected: bool) -> StatusView {
             actions: true,
             save: true,
         },
-        Apply::Failed => StatusView {
+        Apply::Failed if detail_above => StatusView {
             text: "⚠ Uygulanamadı — ayrıntı üstte".into(),
+            kind: 2,
+            actions: true,
+            save: false,
+        },
+        Apply::Failed => StatusView {
+            text: "⚠ Uygulanamadı".into(),
             kind: 2,
             actions: true,
             save: false,
@@ -340,29 +421,38 @@ mod tests {
 
     #[test]
     fn status_view_texts() {
-        assert_eq!(status_view(&Apply::Pending, true).text, "Uygulanıyor…");
-        let ok = status_view(&Apply::Applied { hour: 14, minute: 2 }, true);
+        assert_eq!(
+            status_view(&Apply::Pending, true, false).text,
+            "Uygulanıyor…"
+        );
+        let ok = status_view(&Apply::Applied { hour: 14, minute: 2 }, true, false);
         assert_eq!(
             (ok.text.as_str(), ok.kind, ok.actions, ok.save),
             ("✓ Uygulandı · 14:02", 1, false, false)
         );
-        let f = status_view(&Apply::Failed, true);
+        let f = status_view(&Apply::Failed, true, true);
         assert_eq!(
             (f.text.as_str(), f.kind, f.actions, f.save),
             ("⚠ Uygulanamadı — ayrıntı üstte", 2, true, false)
         );
-        let b = status_view(&Apply::Blocked("Henüz profil yok".into()), true);
+        // Bant kapatılınca "ayrıntı üstte" denmez; düğmeler kalır.
+        let f_closed = status_view(&Apply::Failed, true, false);
+        assert_eq!(
+            (f_closed.text.as_str(), f_closed.kind, f_closed.actions, f_closed.save),
+            ("⚠ Uygulanamadı", 2, true, false)
+        );
+        let b = status_view(&Apply::Blocked("Henüz profil yok".into()), true, true);
         assert_eq!((b.kind, b.actions, b.save), (2, true, false));
-        let off = status_view(&Apply::Applied { hour: 1, minute: 1 }, false);
+        let off = status_view(&Apply::Applied { hour: 1, minute: 1 }, false, false);
         assert_eq!(
             off.text,
             "Bağlı değil · değişiklikler kaydedilir, fare bağlanınca uygulanır"
         );
-        assert_eq!(status_view(&Apply::Idle, true).text, "");
-        assert_eq!(status_view(&Apply::Pending, false).text, "Uygulanıyor…");
+        assert_eq!(status_view(&Apply::Idle, true, false).text, "");
+        assert_eq!(status_view(&Apply::Pending, false, false).text, "Uygulanıyor…");
 
         // F1: Ekran değişikliği kaydedilmemişse bağlıyken ve bağlı değilken kendi metnini korur.
-        let u_on = status_view(&Apply::Unsaved, true);
+        let u_on = status_view(&Apply::Unsaved, true, false);
         assert_eq!(
             (u_on.text.as_str(), u_on.kind, u_on.actions, u_on.save),
             (
@@ -372,7 +462,7 @@ mod tests {
                 true
             )
         );
-        let u_off = status_view(&Apply::Unsaved, false);
+        let u_off = status_view(&Apply::Unsaved, false, false);
         assert_eq!(
             (u_off.text.as_str(), u_off.kind, u_off.actions, u_off.save),
             (
@@ -381,6 +471,98 @@ mod tests {
                 true,
                 true
             )
+        );
+    }
+
+    #[test]
+    fn retry_action_priority() {
+        assert_eq!(retry_action(true, true, true), RetryAction::AutoSave);
+        assert_eq!(retry_action(true, false, false), RetryAction::AutoSave);
+        assert_eq!(retry_action(false, true, true), RetryAction::Save);
+        assert_eq!(retry_action(false, true, false), RetryAction::Save);
+        assert_eq!(retry_action(false, false, true), RetryAction::ApplyProfile);
+        assert_eq!(retry_action(false, false, false), RetryAction::None);
+    }
+
+    #[test]
+    fn banner_after_save_clears_only_retry_errors() {
+        let retry_err = ("Kaydedilemedi: x".to_string(), true, true);
+        let info = ("Yedek geri yüklendi".to_string(), false, false);
+        let empty = (String::new(), false, false);
+        let plain_error = ("Hata".to_string(), true, false);
+        assert_eq!(
+            banner_after_save(&retry_err, &[]),
+            Some((String::new(), false, false))
+        );
+        assert_eq!(banner_after_save(&info, &[]), None);
+        assert_eq!(banner_after_save(&empty, &[]), None);
+        assert_eq!(banner_after_save(&plain_error, &[]), None);
+
+        let warnings = vec!["a".to_string(), "b".to_string()];
+        let expected = Some(("Kaydedildi. a · b".to_string(), false, false));
+        assert_eq!(banner_after_save(&retry_err, &warnings), expected);
+        assert_eq!(banner_after_save(&info, &warnings), expected);
+        assert_eq!(banner_after_save(&empty, &warnings), expected);
+    }
+
+    #[test]
+    fn dismissed_hub_resets_on_any_change() {
+        assert_eq!(dismissed_hub_after(true, Some("A".into())), None);
+        assert_eq!(dismissed_hub_after(true, None), None);
+        assert_eq!(
+            dismissed_hub_after(false, Some("A".into())),
+            Some("A".into())
+        );
+        assert_eq!(dismissed_hub_after(false, None), None);
+    }
+
+    #[test]
+    fn screen_sync_recomputes_dirty_and_clears_unsaved_when_reverted() {
+        let saved = Config::default();
+        let mut edited = saved.clone();
+        edited.screen.auto_min_minutes += 1;
+        assert_eq!(
+            screen_sync(&edited, &saved, &Apply::Idle, false),
+            (true, Some(Apply::Unsaved))
+        );
+        assert_eq!(
+            screen_sync(&saved, &saved, &Apply::Unsaved, false),
+            (false, Some(Apply::Idle))
+        );
+        let mut non_screen = saved.clone();
+        non_screen.switch_delay_ms += 100;
+        assert_eq!(
+            screen_sync(&non_screen, &saved, &Apply::Idle, false),
+            (true, None)
+        );
+        // Süren ya da engelli durumlar korunur; kayıt sırasında dokunulmaz.
+        assert_eq!(
+            screen_sync(&edited, &saved, &Apply::Pending, false),
+            (true, None)
+        );
+        assert_eq!(
+            screen_sync(&edited, &saved, &Apply::Failed, false),
+            (true, None)
+        );
+        assert_eq!(
+            screen_sync(&edited, &saved, &Apply::Blocked("x".into()), false),
+            (true, None)
+        );
+        assert_eq!(
+            screen_sync(&edited, &saved, &Apply::Unsaved, false),
+            (true, None)
+        );
+        assert_eq!(
+            screen_sync(&edited, &saved, &Apply::Unsaved, true),
+            (true, None)
+        );
+        assert_eq!(
+            screen_sync(&saved, &saved, &Apply::Applied { hour: 1, minute: 2 }, false),
+            (false, None)
+        );
+        assert_eq!(
+            screen_sync(&saved, &saved, &Apply::Failed, false),
+            (false, None)
         );
     }
 
