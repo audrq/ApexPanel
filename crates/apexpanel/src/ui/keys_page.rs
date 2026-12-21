@@ -2,7 +2,7 @@
 //! listeleri ve kod çevirileri `keys.rs`'tedir. Düzenlemeler yerel config'i değiştirir ve `dirty`
 //! yapar; kaydetme ortak alt çubuktan. Profilin `keys` alanı boşsa tuş atamalarına dokunulmaz.
 
-use super::keys::{self, Kind, DEFAULT_MATRIX, MODIFIERS, ROW_TITLES};
+use super::keys::{self, Kind, DEFAULT_MATRIX, MODIFIERS, ROW_HINTS, ROW_TITLES};
 use super::mouse_page::{change, change_named};
 use super::{AppWindow, KeyRow, KeysState, Shell};
 use crate::config::Profile;
@@ -374,6 +374,7 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
             let (m, k1, k2) = keys::key_fields(code);
             KeyRow {
                 title: ROW_TITLES[i].into(),
+                hint: ROW_HINTS[i].into(),
                 kind: kind.index(),
                 sub: keys::sub_index(code),
                 modifier: keys::modifier_index(m),
