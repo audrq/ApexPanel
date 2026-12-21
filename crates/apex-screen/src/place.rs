@@ -3,6 +3,7 @@
 
 use crate::design::Fit;
 use crate::{SCREEN_HEIGHT, SCREEN_WIDTH};
+use apex_proto::screen::Rect;
 
 /// Yakınlaştırma yüzdesi sınırları.
 pub const ZOOM_MIN: u16 = 100;
@@ -84,9 +85,70 @@ pub fn clamp_offset(
             let keep = KEEP_VISIBLE.min(scaled);
             (keep - scaled - base, area - keep - base)
         };
-        i64::from(off).clamp(low, high) as i16
+        i64::from(off)
+            .clamp(low, high)
+            .clamp(i64::from(-OFFSET_LIMIT), i64::from(OFFSET_LIMIT)) as i16
     };
     (axis(sw, offset_x), axis(sh, offset_y))
+}
+
+/// Kaynak piksel dikdörtgenini `draw_image` formülüyle 128×128 ekrana yansıtır; görünür
+/// parça yoksa `None`. Süre tahmini tüm kareleri yeniden çözmeden bu yolla güncellenir.
+pub fn project_source_rect(
+    rect: Rect,
+    src_w: u32,
+    src_h: u32,
+    fit: Fit,
+    zoom_percent: u16,
+    offset_x: i16,
+    offset_y: i16,
+) -> Option<Rect> {
+    if src_w == 0 || src_h == 0 || rect.left >= rect.right || rect.top >= rect.bottom {
+        return None;
+    }
+    let area_w = i64::from(SCREEN_WIDTH);
+    let area_h = i64::from(SCREEN_HEIGHT);
+    let (scaled_w, scaled_h) = scaled_size_in(
+        i32::from(SCREEN_WIDTH),
+        i32::from(SCREEN_HEIGHT),
+        i64::from(src_w),
+        i64::from(src_h),
+        fit,
+        zoom_percent,
+    );
+    let origin_x = (area_w - scaled_w) / 2 + i64::from(offset_x);
+    let origin_y = (area_h - scaled_h) / 2 + i64::from(offset_y);
+    let (left, top, right, bottom) = (
+        i64::from(rect.left),
+        i64::from(rect.top),
+        i64::from(rect.right),
+        i64::from(rect.bottom),
+    );
+    let (mut min_x, mut min_y) = (area_w, area_h);
+    let (mut max_x, mut max_y) = (0i64, 0i64);
+    let mut any = false;
+    for dy in 0..area_h {
+        let sy = (dy - origin_y) * i64::from(src_h) / scaled_h;
+        if sy < top || sy >= bottom {
+            continue;
+        }
+        for dx in 0..area_w {
+            let sx = (dx - origin_x) * i64::from(src_w) / scaled_w;
+            if sx >= left && sx < right {
+                min_x = min_x.min(dx);
+                min_y = min_y.min(dy);
+                max_x = max_x.max(dx + 1);
+                max_y = max_y.max(dy + 1);
+                any = true;
+            }
+        }
+    }
+    any.then_some(Rect {
+        left: min_x as u16,
+        top: min_y as u16,
+        right: max_x as u16,
+        bottom: max_y as u16,
+    })
 }
 
 #[cfg(test)]
@@ -139,6 +201,37 @@ mod tests {
         );
         // Sınırlar içindeki değer değişmez.
         assert_eq!(clamp_offset(128, 128, Fit::Contain, 100, 20, -30), (20, -30));
+    }
+
+    #[test]
+    fn offset_limit_matches_hub_clamp() {
+        // 1024×50 panoramik Cover %400'de geometrik sınır ±5179'dur; hub 4096'ya kırpar.
+        assert_eq!(
+            clamp_offset(1024, 50, Fit::Cover, 400, 10_000, -10_000),
+            (OFFSET_LIMIT, -192)
+        );
+    }
+
+    #[test]
+    fn source_rect_projects_like_draw_image() {
+        // 2×1 tam kaynak Contain %100'de genişliği kaplar, yüksekliği ~ortada kalır.
+        let full = Rect {
+            left: 0,
+            top: 0,
+            right: 2,
+            bottom: 1,
+        };
+        let small = project_source_rect(full, 2, 1, Fit::Contain, 100, 0, 0).unwrap();
+        assert_eq!((small.left, small.right), (0, 128));
+        assert!(small.top <= 32 && small.bottom >= 96);
+        // %200'de 256×128'e büyür ve ekranı tamamen doldurur.
+        let large = project_source_rect(full, 2, 1, Fit::Contain, 200, 0, 0).unwrap();
+        assert_eq!(large, Rect::FULL);
+        // Tamamen ekran dışına itilen içerik görünmez.
+        assert_eq!(
+            project_source_rect(full, 2, 1, Fit::Cover, 100, 30_000, 0),
+            None
+        );
     }
 
     #[test]
