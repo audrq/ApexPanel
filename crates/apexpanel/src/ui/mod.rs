@@ -116,6 +116,10 @@ pub struct Shell {
     last_status: RefCell<Option<StatusData>>,
     /// Son durum cevabından türetilen bağlantı görünümü (Genel bakış için).
     last_conn: RefCell<view::ConnView>,
+    /// Odaktaki `SpinBox`ta yazılı henüz kesinleşmemiş geçerli sayı (sayfa geçişi/kapanış için).
+    pending_spin: RefCell<Option<model::PendingSpin>>,
+    /// Bildirimler sayfasındaki "Yeni eşik (%)" kutusunun henüz kesinleşmemiş değeri.
+    pending_threshold: Cell<Option<i32>>,
     /// "Ekran" sayfasının geçici durumu.
     screen: screen_page::View,
 }
@@ -242,9 +246,74 @@ impl Shell {
         }
     }
 
+    /// Stand alıcısının bağlı olup olmadığı (son durum cevabına göre).
+    pub(super) fn stand_connected(&self) -> bool {
+        self.last_conn.borrow().stand
+    }
+
+    /// Odaktaki `SpinBox`ın yazdığı geçici metni kaydeder (yalnız aralıktaki geçerli tam sayı).
+    pub(super) fn set_spin_draft(&self, target: model::SpinTarget, text: &str, min: i32, max: i32) {
+        let mut slot = self.pending_spin.borrow_mut();
+        match model::parse_spin_input(text, min, max) {
+            Some(value) => *slot = Some(model::PendingSpin { target, value }),
+            None if slot.as_ref().is_some_and(|p| p.target == target) => *slot = None,
+            None => {}
+        }
+    }
+
+    /// Aynı hedef kesinleştiğinde ya da sıfırlandığında bekleyen taslağı temizler.
+    pub(super) fn clear_spin_if(&self, target: &model::SpinTarget) {
+        let mut slot = self.pending_spin.borrow_mut();
+        if slot.as_ref().is_some_and(|p| p.target == *target) {
+            *slot = None;
+        }
+    }
+
+    pub(super) fn set_pending_threshold(&self, text: &str) {
+        self.pending_threshold
+            .set(model::parse_spin_input(text, 1, 100));
+    }
+
+    pub(super) fn clear_pending_threshold(&self) {
+        self.pending_threshold.set(None);
+    }
+
+    /// Bekleyen `SpinBox` taslağını `EditState`'e işler (arayüz yenilemesi yapmadan).
+    fn apply_pending_spin(&self) -> bool {
+        if let Some(v) = self.pending_threshold.take() {
+            if let Some(w) = self.win.upgrade() {
+                w.global::<BatteryState>().set_new_threshold(v);
+            }
+        }
+        let Some(pending) = self.pending_spin.borrow_mut().take() else {
+            return false;
+        };
+        pending.apply(&mut self.state.borrow_mut())
+    }
+
+    /// Bekleyen `SpinBox` taslağını uygular ve değişiklik olduysa arayüzü yeniler.
+    pub(super) fn commit_pending_spin(&self) -> bool {
+        let changed = self.apply_pending_spin();
+        if changed {
+            self.refresh_all();
+        }
+        changed
+    }
+
+    /// Bekleyen tüm `SpinBox` taslaklarını atar ve açık kutuları mevcut değerine döndürür.
+    pub(super) fn reset_spin_inputs(&self) {
+        self.pending_spin.borrow_mut().take();
+        self.pending_threshold.set(None);
+        if let Some(w) = self.win.upgrade() {
+            let bus = w.global::<SpinBoxBus>();
+            bus.set_reset_seq(bus.get_reset_seq().wrapping_add(1));
+        }
+    }
+
     /// Düzenlenen profili değiştirir (Fare, Tuşlar ve Profiller sayfalarının ortak seçicisi). Açık
     /// profil kutusu (sil/kopyala/yeniden adlandır) kapanır, tuş sayfasının geçici durumu sıfırlanır.
     pub fn select_profile(&self, index: i32) {
+        self.commit_pending_spin();
         {
             let mut st = self.state.borrow_mut();
             if let Some(name) = st
@@ -262,6 +331,7 @@ impl Shell {
 
     /// Düzenlenen profil ya da config yerine geçtiğinde geçersiz kalan arayüz durumları.
     fn reset_transient(&self) {
+        self.reset_spin_inputs();
         if let Some(win) = self.win.upgrade() {
             profiles_page::close_dialog(&win);
             keys_page::reset_transient(&win);
@@ -432,6 +502,7 @@ impl Shell {
     /// Pencere kapandı: bekleyen değişikliği gönderir ve süren kaydın bitmesini bekler. Olay
     /// döngüsü durduğu için cevap köprü iş parçacığından doğrudan alınır.
     fn flush(&self) {
+        self.apply_pending_spin();
         let pending = self
             .state
             .borrow()
@@ -573,6 +644,7 @@ impl Shell {
         if self.saving.get() {
             return;
         }
+        self.commit_pending_spin();
         let dirty = {
             let st = self.state.borrow();
             st.dirty
@@ -698,6 +770,13 @@ impl Shell {
         s.set_version(env!("CARGO_PKG_VERSION").into());
 
         let sh = self.clone();
+        s.on_select_page(move |p| {
+            sh.commit_pending_spin();
+            if let Some(w) = sh.win.upgrade() {
+                w.global::<ShellState>().set_page(p);
+            }
+        });
+        let sh = self.clone();
         s.on_save_clicked(move || sh.save());
         let sh = self.clone();
         s.on_retry_clicked(move || sh.retry());
@@ -790,6 +869,8 @@ pub fn run() -> i32 {
         dismissed_hub: RefCell::new(None),
         last_status: RefCell::new(None),
         last_conn: RefCell::new(view::conn_view(&Err(ClientError::NoServer))),
+        pending_spin: RefCell::new(None),
+        pending_threshold: Cell::new(None),
         screen: Default::default(),
     });
     SHELL.with(|s| *s.borrow_mut() = Some(shell.clone()));
@@ -919,5 +1000,310 @@ mod tests {
         // SAFETY: az önce oluşturulan tutamaç.
         unsafe { CloseHandle(h) };
         assert!(!mutex_exists(&name));
+    }
+
+    thread_local! {
+        static TEST_WIN: RefCell<Option<Rc<slint::platform::software_renderer::MinimalSoftwareWindow>>> =
+            const { RefCell::new(None) };
+    }
+
+    struct TestPlatform;
+
+    impl slint::platform::Platform for TestPlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            let win = slint::platform::software_renderer::MinimalSoftwareWindow::new(
+                slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+            );
+            win.set_size(slint::PhysicalSize::new(960, 640));
+            TEST_WIN.with(|w| *w.borrow_mut() = Some(win.clone()));
+            Ok(win)
+        }
+    }
+
+    fn init_test_platform() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = slint::platform::set_platform(Box::new(TestPlatform));
+        });
+    }
+
+    fn pump() {
+        thread_local! {
+            static BUF: RefCell<Vec<slint::platform::software_renderer::Rgb565Pixel>> =
+                RefCell::new(vec![slint::platform::software_renderer::Rgb565Pixel(0); 960 * 640]);
+        }
+        slint::platform::update_timers_and_animations();
+        TEST_WIN.with(|w| {
+            if let Some(win) = w.borrow().as_ref() {
+                BUF.with(|b| {
+                    let mut buf = b.borrow_mut();
+                    win.draw_if_needed(|renderer| {
+                        renderer.render(&mut buf, 960);
+                    });
+                });
+            }
+        });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn press_key(win: &AppWindow, key: slint::SharedString) {
+        win.window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.clone() });
+        win.window()
+            .dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key });
+        pump();
+    }
+
+    fn type_text(win: &AppWindow, s: &str) {
+        for ch in s.chars() {
+            press_key(win, ch.into());
+        }
+    }
+
+    #[test]
+    fn slint_modal_esc_focus_trap_and_spinbox_regressions() {
+        use slint::{Model, ModelRc, VecModel};
+
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        let win_weak = win.as_weak();
+        win.global::<ShellState>().on_select_page(move |p| {
+            if let Some(w) = win_weak.upgrade() {
+                w.global::<ShellState>().set_page(p);
+            }
+        });
+        win.show().unwrap();
+        pump();
+
+        // --- 1. Ekran Gelişmiş ve Silme onayı: Esc 2 -> 1 -> 0 ve Tab kaçışı yok ---
+        win.global::<ShellState>().set_page(4);
+        win.global::<ScreenState>().set_ready(true);
+        win.global::<ShellState>().set_stand(true);
+        pump();
+
+        win.global::<ScreenState>().set_overlay(1);
+        pump();
+
+        // Çocuk denetime Tab ile geçip Esc'e basınca Gelişmiş kapanmalı.
+        press_key(&win, slint::platform::Key::Tab.into());
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ScreenState>().get_overlay(), 0);
+
+        // Silme onayından Esc önce Gelişmiş'e, ikinci Esc sayfaya dönmeli (Tab olmadan doğrudan!).
+        win.global::<ScreenState>().set_overlay(2);
+        pump();
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ScreenState>().get_overlay(), 1);
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ScreenState>().get_overlay(), 0);
+
+        // Çocuk denetime Tab ile geçip Esc'e basınca da silme onayı -> Gelişmiş -> sayfa çalışmalı.
+        win.global::<ScreenState>().set_overlay(2);
+        pump();
+        press_key(&win, slint::platform::Key::Tab.into());
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ScreenState>().get_overlay(), 1);
+        press_key(&win, slint::platform::Key::Tab.into());
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ScreenState>().get_overlay(), 0);
+
+        // Ekran penceresi açıkken Tab+Space kenar çubuğuna geçememeli.
+        for mode in [1, 2] {
+            for n in 1..=12 {
+                win.global::<ShellState>().set_page(4);
+                win.global::<ScreenState>().set_overlay(0);
+                pump();
+                win.global::<ScreenState>().set_overlay(mode);
+                pump();
+                for _ in 0..n {
+                    press_key(&win, slint::platform::Key::Tab.into());
+                }
+                press_key(&win, slint::platform::Key::Space.into());
+                assert_eq!(
+                    win.global::<ShellState>().get_page(),
+                    4,
+                    "Ekran overlay={mode} Tab#{n} arka plana geçti"
+                );
+            }
+        }
+        win.global::<ScreenState>().set_overlay(0);
+        pump();
+
+        // --- 2. Ekran "Sil" düğmesi stand yokken etkin olmamalı ---
+        let erased = Rc::new(Cell::new(false));
+        let erased2 = erased.clone();
+        win.global::<ScreenState>().on_erase(move || erased2.set(true));
+        win.global::<ShellState>().set_stand(false);
+        win.global::<ScreenState>().set_overlay(2);
+        pump();
+        for _ in 0..6 {
+            press_key(&win, slint::platform::Key::Tab.into());
+            press_key(&win, slint::platform::Key::Space.into());
+            if win.global::<ScreenState>().get_overlay() != 2 {
+                win.global::<ScreenState>().set_overlay(2);
+                pump();
+            }
+        }
+        assert!(!erased.get(), "stand yokken Sil düğmesi tetiklenmemeli");
+        win.global::<ScreenState>().set_overlay(0);
+        pump();
+
+        // --- 3. Profiller iletişim penceresi: ilk odak metin kutusunda, Tab/Shift+Tab kaçmaz ---
+        win.global::<ShellState>().set_page(3);
+        win.global::<ProfilesState>().set_switch_delay(1234);
+        win.global::<ProfilesState>().set_dialog_text("".into());
+        win.global::<ProfilesState>().set_dialog_mode(1);
+        pump();
+        type_text(&win, "FPS");
+        assert_eq!(
+            win.global::<ProfilesState>().get_dialog_text().as_str(),
+            "FPS",
+            "metin kutusu ilk odağı almalı"
+        );
+        // Metin kutusu odaktayken Esc pencereyi kapatmalı.
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ProfilesState>().get_dialog_mode(), 0);
+        // Sayfa durumu (girilen değer) korunmalı.
+        assert_eq!(win.global::<ProfilesState>().get_switch_delay(), 1234);
+
+        // Tekrar aç, Tab ve Shift+Tab arka plana kaçmamalı.
+        win.global::<ProfilesState>().set_dialog_mode(1);
+        pump();
+        for key in [slint::platform::Key::Tab, slint::platform::Key::Backtab] {
+            for _ in 0..12 {
+                press_key(&win, key.into());
+                press_key(&win, slint::platform::Key::Space.into());
+                assert_eq!(
+                    win.global::<ShellState>().get_page(),
+                    3,
+                    "Profiller penceresi açıkken arka plan tetiklendi"
+                );
+                if win.global::<ProfilesState>().get_dialog_mode() == 0 {
+                    win.global::<ProfilesState>().set_dialog_mode(1);
+                    pump();
+                }
+            }
+        }
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ProfilesState>().get_dialog_mode(), 0);
+
+        // Profil silme onayı (mode=4): doğrudan Esc kapatmalı.
+        win.global::<ProfilesState>().set_dialog_mode(4);
+        pump();
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert_eq!(win.global::<ProfilesState>().get_dialog_mode(), 0);
+
+        // --- 4. Yedekten geri yükle penceresi: doğrudan Esc kapatır, Tab kaçmaz ---
+        win.global::<ShellState>().set_page(6);
+        win.global::<AboutState>().set_restore_confirm(true);
+        pump();
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert!(!win.global::<AboutState>().get_restore_confirm());
+        win.global::<AboutState>().set_restore_confirm(true);
+        pump();
+        for _ in 0..10 {
+            press_key(&win, slint::platform::Key::Tab.into());
+            press_key(&win, slint::platform::Key::Space.into());
+            assert_eq!(
+                win.global::<ShellState>().get_page(),
+                6,
+                "Yedek penceresi açıkken arka plan tetiklendi"
+            );
+            if !win.global::<AboutState>().get_restore_confirm() {
+                win.global::<AboutState>().set_restore_confirm(true);
+                pump();
+            }
+        }
+        press_key(&win, slint::platform::Key::Escape.into());
+        assert!(!win.global::<AboutState>().get_restore_confirm());
+        pump();
+        // Kapanınca arka plan kenar çubuğu Tab+Space ile yeniden çalışmalı.
+        let mut bg_works = false;
+        for _ in 0..10 {
+            press_key(&win, slint::platform::Key::Tab.into());
+            press_key(&win, slint::platform::Key::Space.into());
+            if win.global::<ShellState>().get_page() != 6 {
+                bg_works = true;
+                break;
+            }
+        }
+        assert!(bg_works, "pencere kapanınca arka plan yeniden çalışmalı");
+
+        // --- 5. Fare DPI SpinBox: "1600" yazarken "160" -> "150" ezilmez, Enter/odak kaybında kesinleşir ---
+        win.global::<ShellState>().set_page(1);
+        let stages = Rc::new(VecModel::from(vec![StageRow {
+            dpi: 800,
+            pos: view::dpi_to_slider(800),
+        }]));
+        let mg = win.global::<MouseState>();
+        mg.set_ready(true);
+        mg.set_stages(ModelRc::from(stages.clone()));
+        let commits: Rc<RefCell<Vec<i32>>> = Rc::default();
+        let drafts: Rc<RefCell<Vec<String>>> = Rc::default();
+        let c2 = commits.clone();
+        let st2 = stages.clone();
+        mg.on_stage_changed(move |i, v| {
+            c2.borrow_mut().push(v);
+            let rounded = model::round_dpi(v.max(0) as u32);
+            st2.set_row_data(
+                i as usize,
+                StageRow {
+                    dpi: rounded as i32,
+                    pos: view::dpi_to_slider(rounded),
+                },
+            );
+        });
+        let d2 = drafts.clone();
+        mg.on_stage_draft(move |_i, t| d2.borrow_mut().push(t.to_string()));
+        pump();
+
+        // DPI SpinBox'a odaklanana kadar Tab ile ilerle (draft callback tetiklenince kutudayız).
+        let mut found_spin = false;
+        for _ in 0..20 {
+            press_key(&win, slint::platform::Key::Tab.into());
+            drafts.borrow_mut().clear();
+            press_key(&win, slint::platform::Key::Backspace.into());
+            if !drafts.borrow().is_empty() {
+                found_spin = true;
+                break;
+            }
+        }
+        assert!(found_spin, "Fare sayfasında DPI SpinBox odağı alınamadı");
+
+        // Kalan rakamları silip "1600" yaz: yazarken hiç commit olmamalı ("160" -> "150" ezilmemeli).
+        for _ in 0..4 {
+            press_key(&win, slint::platform::Key::Backspace.into());
+        }
+        type_text(&win, "160");
+        assert!(
+            commits.borrow().is_empty(),
+            "160 yazılırken yuvarlama/commit yapılmamalı: {:?}",
+            commits.borrow()
+        );
+        type_text(&win, "0");
+        assert!(commits.borrow().is_empty());
+        assert_eq!(drafts.borrow().last().map(String::as_str), Some("1600"));
+
+        // Enter ile 1600 kesinleşir.
+        press_key(&win, slint::platform::Key::Return.into());
+        assert_eq!(*commits.borrow(), vec![1600]);
+        assert_eq!(stages.row_data(0).unwrap().dpi, 1600);
+
+        // Yukarı ok hemen +50 uygular.
+        press_key(&win, slint::platform::Key::UpArrow.into());
+        assert_eq!(*commits.borrow(), vec![1600, 1650]);
+        assert_eq!(stages.row_data(0).unwrap().dpi, 1650);
+
+        // "160" yazıp Tab ile odak çıkınca 150'ye yuvarlanır.
+        for _ in 0..5 {
+            press_key(&win, slint::platform::Key::Backspace.into());
+        }
+        type_text(&win, "160");
+        assert_eq!(commits.borrow().len(), 2);
+        press_key(&win, slint::platform::Key::Tab.into());
+        assert_eq!(*commits.borrow(), vec![1600, 1650, 160]);
+        assert_eq!(stages.row_data(0).unwrap().dpi, 150);
     }
 }

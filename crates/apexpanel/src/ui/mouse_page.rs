@@ -59,14 +59,37 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_profile_selected(move |i| s.select_profile(i));
     let s = sh.clone();
     g.on_stage_changed(move |i, v| {
-        change(&s, |p| {
-            model::set_stage(p, i.max(0) as usize, v.max(0) as u32)
+        let idx = i.max(0) as usize;
+        let profile = s.state.borrow().selected.clone();
+        s.clear_spin_if(&model::SpinTarget::MouseStage {
+            profile,
+            index: idx,
         });
+        change(&s, |p| model::set_stage(p, idx, v.max(0) as u32));
+    });
+    let s = sh.clone();
+    g.on_stage_draft(move |i, text| {
+        let profile = s.state.borrow().selected.clone();
+        s.set_spin_draft(
+            model::SpinTarget::MouseStage {
+                profile,
+                index: i.max(0) as usize,
+            },
+            text.as_str(),
+            model::DPI_MIN as i32,
+            model::DPI_MAX as i32,
+        );
     });
     let s = sh.clone();
     g.on_stage_slid(move |i, pos| {
+        let idx = i.max(0) as usize;
+        let profile = s.state.borrow().selected.clone();
+        s.clear_spin_if(&model::SpinTarget::MouseStage {
+            profile,
+            index: idx,
+        });
         change(&s, |p| {
-            model::set_stage(p, i.max(0) as usize, view::slider_to_dpi(pos))
+            model::set_stage(p, idx, view::slider_to_dpi(pos))
         });
     });
     let s = sh.clone();
@@ -79,6 +102,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
     let s = sh.clone();
     g.on_stage_added(move || {
+        s.commit_pending_spin();
         let mut err = None;
         change(&s, |p| err = model::add_stage(p).err());
         if let Some(e) = err {
@@ -87,6 +111,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
     let s = sh.clone();
     g.on_stage_removed(move |i| {
+        s.commit_pending_spin();
         let mut err = None;
         change(&s, |p| {
             err = model::remove_stage(p, i.max(0) as usize).err()
@@ -120,12 +145,28 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_angle_toggled(move |on| change(&s, |p| p.angle_snap = on));
     let s = sh.clone();
     g.on_sleep_changed(move |v| {
+        let profile = s.state.borrow().selected.clone();
+        s.clear_spin_if(&model::SpinTarget::MouseSleep { profile });
         change(&s, |p| {
             p.sleep_s = Some(v.clamp(0, i32::from(SLEEP_MAX_S)) as u16)
         });
     });
     let s = sh.clone();
-    g.on_sleep_cleared(move || change(&s, |p| p.sleep_s = None));
+    g.on_sleep_draft(move |text| {
+        let profile = s.state.borrow().selected.clone();
+        s.set_spin_draft(
+            model::SpinTarget::MouseSleep { profile },
+            text.as_str(),
+            0,
+            i32::from(SLEEP_MAX_S),
+        );
+    });
+    let s = sh.clone();
+    g.on_sleep_cleared(move || {
+        let profile = s.state.borrow().selected.clone();
+        s.clear_spin_if(&model::SpinTarget::MouseSleep { profile });
+        change(&s, |p| p.sleep_s = None);
+    });
 
     let s = sh.clone();
     g.on_read_clicked(move || {
@@ -141,6 +182,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                 serde_json::from_value::<Profile>(d).map_err(|e| format!("Beklenmeyen cevap: {e}"))
             }) {
                 Ok(m) => {
+                    sh.reset_spin_inputs();
                     if change_named(sh, &target, |p| fill_from_mouse(p, m)) {
                         sh.info("Fare ayarları okundu.", false);
                     } else {
