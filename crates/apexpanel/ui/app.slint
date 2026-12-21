@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 export { Theme }
 import { ShellState } from "state.slint";
@@ -24,15 +25,20 @@ export { SetupWindow, SetupState } from "setup.slint";
 export component AppWindow inherits Window {
     title: "ApexPanel";
     // Boyut sabit (kullanıcı tercihi, 2026-12-21): büyütülmez, küçültülmez.
-    preferred-width: 1046px;
-    preferred-height: 552px;
-    min-width: 1046px;
-    max-width: 1046px;
-    min-height: 552px;
-    max-height: 552px;
+    // Yalnız çalışma alanına sığmayan küçük ekran / yüksek ölçekte Rust küçültür.
+    in property <length> fixed-width: 1046px;
+    in property <length> fixed-height: 552px;
+    preferred-width: root.fixed-width;
+    preferred-height: root.fixed-height;
+    min-width: root.fixed-width;
+    max-width: root.fixed-width;
+    min-height: root.fixed-height;
+    max-height: root.fixed-height;
     background: Theme.bg;
     default-font-family: Theme.font-text;
     default-font-size: 13px;
+
+    property <bool> compact: root.width < 1046px || root.height < 552px;
 
     // 0 yok, 1 profil ad girişi, 2 profil silme, 3 yedekten geri yükle, 4 ekran gelişmiş, 5 ekran silme.
     property <int> modal-id: ProfilesState.dialog-mode == 4 ? 2
@@ -62,8 +68,18 @@ export component AppWindow inherits Window {
     changed modal-id => { self.sync-modal(); }
     init => { self.sync-modal(); }
 
-    HorizontalLayout {
-        spacing: 0px;
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: max(root.width, 1046px);
+        content-height: max(root.height, 552px);
+        horizontal-scrollbar-policy: root.compact ? ScrollBarPolicy.as-needed : ScrollBarPolicy.always-off;
+        vertical-scrollbar-policy: root.compact ? ScrollBarPolicy.as-needed : ScrollBarPolicy.always-off;
+
+        HorizontalLayout {
+            width: max(root.width, 1046px);
+            height: max(root.height, 552px);
+            spacing: 0px;
 
         // Sol kenar çubuğu (200 px sabit).
         Rectangle {
@@ -316,6 +332,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
         }
     }
 
