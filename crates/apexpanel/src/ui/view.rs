@@ -1,4 +1,4 @@
-//! Slint'siz görünüm mantığı: bağlantı kutusu, üst bant ve alt durum satırı türetme.
+//! Slint'siz görünüm mantığı: bağlantı kutusu, üst bant, durum satırı ve Genel bakış türetmeleri.
 
 use super::client::ClientError;
 use crate::ipc::StatusData;
@@ -10,12 +10,8 @@ pub struct ConnView {
     pub stand: bool,
     pub title: String,
     pub detail: String,
-    // Görev 3 (Genel bakış) kullanır.
-    #[allow(dead_code)]
     pub link: String,
-    #[allow(dead_code)]
     pub battery: Option<u8>,
-    #[allow(dead_code)]
     pub overview_sub: String,
 }
 
@@ -30,7 +26,7 @@ pub fn conn_view(r: &Result<StatusData, ClientError>) -> ConnView {
             detail: "Arka plan hizmeti çalışmıyor".into(),
             link: "—".into(),
             battery: None,
-            overview_sub: ABSENT_SUB.into(),
+            overview_sub: "Arka plan hizmeti çalışmıyor. Uygulama sayfasından başlatın.".into(),
         },
         Err(e) => ConnView {
             connected: false,
@@ -48,7 +44,7 @@ pub fn conn_view(r: &Result<StatusData, ClientError>) -> ConnView {
             detail: "Orijinal Ajazz programı açık".into(),
             link: "—".into(),
             battery: None,
-            overview_sub: "Orijinal Ajazz programı açık — yazma durduruldu.".into(),
+            overview_sub: "Orijinal Ajazz programı açık; yazma durduruldu.".into(),
         },
         Ok(st) if !st.connected => ConnView {
             connected: false,
@@ -199,6 +195,32 @@ pub fn status_view(apply: &Apply, connected: bool) -> StatusView {
     }
 }
 
+/// Pil yüzdesine göre renk düzeyi: 0 ok, 1 warn (≤%20), 2 danger (≤%10).
+pub fn battery_level(pct: Option<u8>) -> i32 {
+    match pct {
+        Some(p) if p <= 10 => 2,
+        Some(p) if p <= 20 => 1,
+        _ => 0,
+    }
+}
+
+/// Genel bakışta gösterilecek en çok `max` profilin dizinleri; etkin profil ilk `max` dışında
+/// kalıyorsa son sıraya alınarak görünür tutulur.
+pub fn overview_profiles(names: &[String], active: &str, max: usize) -> Vec<usize> {
+    if max == 0 || names.is_empty() {
+        return Vec::new();
+    }
+    let mut idxs: Vec<usize> = (0..names.len().min(max)).collect();
+    if !active.is_empty() && names.len() > max {
+        if let Some(pos) = names.iter().position(|n| n == active) {
+            if pos >= max {
+                idxs[max - 1] = pos;
+            }
+        }
+    }
+    idxs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +247,10 @@ mod tests {
             ("Bağlı değil", "Arka plan hizmeti çalışmıyor")
         );
         assert_eq!((v.link.as_str(), v.battery), ("—", None));
+        assert_eq!(
+            v.overview_sub,
+            "Arka plan hizmeti çalışmıyor. Uygulama sayfasından başlatın."
+        );
     }
 
     #[test]
@@ -264,6 +290,10 @@ mod tests {
             ("Yazma durduruldu", "Orijinal Ajazz programı açık")
         );
         assert!(!v.connected && !v.stand);
+        assert_eq!(
+            v.overview_sub,
+            "Orijinal Ajazz programı açık; yazma durduruldu."
+        );
 
         // F20: bağlı görünse bile sürücü çakışması varsa connected=false olmalı.
         let mut s2 = st(true, true, Some(80), Some(true));
@@ -274,6 +304,10 @@ mod tests {
             ("Yazma durduruldu", "Orijinal Ajazz programı açık")
         );
         assert!(!v2.connected && !v2.stand);
+        assert_eq!(
+            v2.overview_sub,
+            "Orijinal Ajazz programı açık; yazma durduruldu."
+        );
     }
 
     #[test]
@@ -348,5 +382,24 @@ mod tests {
                 true
             )
         );
+    }
+
+    #[test]
+    fn battery_levels() {
+        assert_eq!(
+            [None, Some(80), Some(21), Some(20), Some(11), Some(10), Some(0)].map(battery_level),
+            [0, 0, 0, 1, 1, 2, 2]
+        );
+    }
+
+    #[test]
+    fn overview_profiles_keeps_active_visible() {
+        let n: Vec<String> = ["A", "B", "C", "D", "E", "F", "G"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(overview_profiles(&n, "B", 5), vec![0, 1, 2, 3, 4]);
+        assert_eq!(overview_profiles(&n, "G", 5), vec![0, 1, 2, 3, 6]);
+        assert_eq!(overview_profiles(&n, "Yok", 5), vec![0, 1, 2, 3, 4]);
+        assert_eq!(overview_profiles(&n[..2], "", 5), vec![0, 1]);
     }
 }
