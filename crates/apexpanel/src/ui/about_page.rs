@@ -1,5 +1,5 @@
 //! "Yedek ve hakkında" sayfasının Slint ↔ `Shell` bağlantısı: yedek etiketi, yedekten geri
-//! yükleme, sürüm bilgisi ve arka planı başlatma.
+//! yükleme, sürüm bilgisi, arka planı başlatma ve açılışta başlatma.
 
 use super::{model, AboutState, AppWindow, Shell, ShellState};
 use crate::ipc::PipeRequest;
@@ -52,6 +52,12 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             Err(e) => s.info(e, true),
         }
     });
+
+    let s = sh.clone();
+    g.on_autostart_toggled(move |on| {
+        s.state.borrow_mut().set_autostart(on);
+        s.refresh_all();
+    });
 }
 
 /// Yedek etiketini ve arka plan durumunu arayüze yazar.
@@ -62,4 +68,5 @@ pub fn refresh(win: &AppWindow, st: &model::EditState) {
         g.set_backup_label(label.into());
     }
     g.set_background_running(win.global::<ShellState>().get_background_running());
+    g.set_autostart(st.cfg.autostart);
 }
