@@ -1,7 +1,7 @@
 //! "Ekran" sayfasının Slint ↔ `EditState` bağlantısı: önizleme (`apex_screen` ile, arka plan
 //! parçasının çizdiği kodla), eklenen öğeler, gönderme ve ilerleme yoklaması.
 
-use super::model::{Drag, EditState};
+use super::model::{self, Drag, EditState};
 use super::{filedlg, view, AppWindow, ScreenState, ScreenThumb, Shell, ShellState};
 use crate::ipc::{PipeRequest, ScreenStatus, StatusData};
 use apex_screen::{Background, Design, Fit, Renderer, Values, WidgetKind};
@@ -75,6 +75,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_canvas_pressed(move |x, y| {
+        s.commit_pending_spin();
         let bounds = bounds(&s);
         let drag = s
             .state
@@ -100,9 +101,13 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         }
     });
     let s = sh.clone();
-    g.on_widget_delete(move || edit(&s, EditState::delete_widget));
+    g.on_widget_delete(move || {
+        s.clear_spin_if(&model::SpinTarget::ScreenWidgetSize);
+        edit(&s, EditState::delete_widget);
+    });
     let s = sh.clone();
     g.on_chip_clicked(move |i| {
+        s.commit_pending_spin();
         let Some(&kind) = usize::try_from(i).ok().and_then(|i| KINDS[..6].get(i)) else {
             return;
         };
@@ -115,6 +120,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
     let s = sh.clone();
     g.on_chip_removed(move |i| {
+        s.commit_pending_spin();
         let Some(&kind) = usize::try_from(i).ok().and_then(|i| KINDS[..6].get(i)) else {
             return;
         };
@@ -146,9 +152,19 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
     let s = sh.clone();
     g.on_widget_resized(move |size| {
+        s.clear_spin_if(&model::SpinTarget::ScreenWidgetSize);
         edit(&s, |st| {
             st.edit_widget(|w| w.size = size.clamp(8, 96) as u8)
         })
+    });
+    let s = sh.clone();
+    g.on_widget_size_draft(move |text| {
+        s.set_spin_draft(
+            model::SpinTarget::ScreenWidgetSize,
+            text.as_str(),
+            model::WIDGET_SIZE_RANGE.0,
+            model::WIDGET_SIZE_RANGE.1,
+        );
     });
     let s = sh.clone();
     g.on_widget_color(move |r, g, b| {
@@ -165,6 +181,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_send(move || {
+        s.commit_pending_spin();
         let (design, Some(w)) = (
             s.state.borrow().design().map(|d| d.name.clone()),
             s.win.upgrade(),
@@ -207,9 +224,26 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
     let s = sh.clone();
     g.on_send_confirmed(move || {
-        let req = s.screen.confirm.borrow_mut().take();
-        if let Some(req) = req {
-            submit(&s, req);
+        let ready = s
+            .win
+            .upgrade()
+            .is_some_and(|w| w.global::<ScreenState>().get_ready());
+        match submit_verdict(
+            ready,
+            s.stand_connected(),
+            s.screen.busy.get(),
+            s.screen.sending.get(),
+        ) {
+            SubmitVerdict::Allow => {
+                let req = s.screen.confirm.borrow_mut().take();
+                if let Some(req) = req {
+                    submit(&s, req);
+                }
+            }
+            SubmitVerdict::NoStand => {
+                s.info("Stand bağlı değil; bağlanınca gönderebilirsiniz.", true);
+            }
+            SubmitVerdict::Busy | SubmitVerdict::NotReady => {}
         }
     });
     let s = sh.clone();
@@ -249,6 +283,13 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_media_pick(move || {
+        if let Some(w) = s.win.upgrade() {
+            let g = w.global::<ScreenState>();
+            if is_screen_busy(s.screen.busy.get() || g.get_busy(), s.screen.sending.get()) {
+                s.info(busy_media_message(g.get_erasing()), false);
+                return;
+            }
+        }
         if let Some(path) = filedlg::pick_media(filedlg::active_window()) {
             choose_media(&s, path);
         }
@@ -618,12 +659,70 @@ fn choose_gif(sh: &Shell, path: String) {
     sync_send(sh);
 }
 
+/// Gönderim ya da silme sürerken dosya değiştirmeyi engelleyen kararlar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaDrop {
+    Ignore,
+    Busy,
+    Unsupported,
+    Accept,
+}
+
+fn is_screen_busy(busy: bool, sending: bool) -> bool {
+    busy || sending
+}
+
+fn busy_media_message(erasing: bool) -> &'static str {
+    if erasing {
+        "Silme işlemi sürerken resim değiştirilemez."
+    } else {
+        "Gönderim sürerken resim değiştirilemez."
+    }
+}
+
+fn media_drop_decision(on_page: bool, ready: bool, busy: bool, supported: bool) -> MediaDrop {
+    if !on_page || !ready {
+        MediaDrop::Ignore
+    } else if busy {
+        MediaDrop::Busy
+    } else if !supported {
+        MediaDrop::Unsupported
+    } else {
+        MediaDrop::Accept
+    }
+}
+
+/// Standa gönderim ya da silme isteğinden önce bağlantı ve meşguliyet denetimi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubmitVerdict {
+    Allow,
+    NotReady,
+    NoStand,
+    Busy,
+}
+
+fn submit_verdict(ready: bool, stand: bool, busy: bool, sending: bool) -> SubmitVerdict {
+    if !ready {
+        SubmitVerdict::NotReady
+    } else if is_screen_busy(busy, sending) {
+        SubmitVerdict::Busy
+    } else if !stand {
+        SubmitVerdict::NoStand
+    } else {
+        SubmitVerdict::Allow
+    }
+}
+
 /// GIF ise GIF gönderimine, resimse "Resim" tasarımının arka planına (eklenen öğeler kalır).
 fn choose_media(sh: &Shell, path: String) {
     let Some(win) = sh.win.upgrade() else {
         return;
     };
     let g = win.global::<ScreenState>();
+    if is_screen_busy(sh.screen.busy.get() || g.get_busy(), sh.screen.sending.get()) {
+        sh.info(busy_media_message(g.get_erasing()), false);
+        return;
+    }
     cancel_confirm(sh);
     g.set_result("".into());
     // Yeni dosya: yuva yeniden önerilir.
@@ -658,18 +757,21 @@ fn drop_file(sh: &Shell, path: &Path) {
     let Some(win) = sh.win.upgrade() else {
         return;
     };
-    if win.global::<ShellState>().get_page() != PAGE || !win.global::<ScreenState>().get_ready() {
-        return;
-    }
+    let on_page = win.global::<ShellState>().get_page() == PAGE;
+    let g = win.global::<ScreenState>();
+    let busy = is_screen_busy(sh.screen.busy.get() || g.get_busy(), sh.screen.sending.get());
     let supported = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
         ["png", "jpg", "jpeg", "gif"]
             .iter()
             .any(|s| e.eq_ignore_ascii_case(s))
     });
-    if supported {
-        choose_media(sh, path.to_string_lossy().into_owned());
-    } else {
-        sh.info("Yalnızca png, jpg ve gif dosyaları kullanılabilir.", true);
+    match media_drop_decision(on_page, g.get_ready(), busy, supported) {
+        MediaDrop::Ignore => {}
+        MediaDrop::Busy => sh.info(busy_media_message(g.get_erasing()), false),
+        MediaDrop::Unsupported => {
+            sh.info("Yalnızca png, jpg ve gif dosyaları kullanılabilir.", true);
+        }
+        MediaDrop::Accept => choose_media(sh, path.to_string_lossy().into_owned()),
     }
 }
 
@@ -797,9 +899,24 @@ fn sync_send(sh: &Shell) {
 
 /// Kaydedilmemiş ekran değişikliği varsa önce kaydeder (arka plan tasarımı config'ten okur).
 fn submit(sh: &Rc<Shell>, req: PipeRequest) {
-    if sh.screen.sending.replace(true) {
-        return;
+    let ready = sh
+        .win
+        .upgrade()
+        .is_some_and(|w| w.global::<ScreenState>().get_ready());
+    match submit_verdict(
+        ready,
+        sh.stand_connected(),
+        sh.screen.busy.get(),
+        sh.screen.sending.get(),
+    ) {
+        SubmitVerdict::Allow => {}
+        SubmitVerdict::NoStand => {
+            sh.info("Stand bağlı değil; işlem gönderilmedi.", true);
+            return;
+        }
+        SubmitVerdict::Busy | SubmitVerdict::NotReady => return,
     }
+    sh.screen.sending.set(true);
     cancel_confirm(sh);
     if let Some(w) = sh.win.upgrade() {
         let g = w.global::<ScreenState>();
@@ -824,6 +941,12 @@ fn submit(sh: &Rc<Shell>, req: PipeRequest) {
 }
 
 fn transmit(sh: &Rc<Shell>, req: PipeRequest) {
+    if !sh.stand_connected() {
+        sh.screen.sending.set(false);
+        set_busy(sh, false, 0);
+        set_result(sh, "Gönderilemedi: stand bağlı değil.", true);
+        return;
+    }
     sh.request(req.clone(), move |sh, res| {
         sh.screen.sending.set(false);
         // `next`: onaylanırsa yollanacak istek (sorulan onayın bayrağı işli).
@@ -1019,5 +1142,33 @@ mod tests {
             ..ScreenStatus::default()
         };
         assert_eq!(write_info(&st), "Bugün 3 yazma · toplam 12.");
+    }
+
+    #[test]
+    fn submit_verdict_checks_ready_busy_and_stand() {
+        assert_eq!(submit_verdict(false, true, false, false), SubmitVerdict::NotReady);
+        assert_eq!(submit_verdict(true, true, true, false), SubmitVerdict::Busy);
+        assert_eq!(submit_verdict(true, true, false, true), SubmitVerdict::Busy);
+        assert_eq!(submit_verdict(true, false, true, false), SubmitVerdict::Busy);
+        assert_eq!(submit_verdict(true, false, false, false), SubmitVerdict::NoStand);
+        assert_eq!(submit_verdict(true, true, false, false), SubmitVerdict::Allow);
+    }
+
+    #[test]
+    fn media_drop_decision_blocks_while_busy() {
+        // Başka sayfada ya da hazır değilken bırakılan dosya yok sayılır.
+        assert_eq!(media_drop_decision(false, true, false, true), MediaDrop::Ignore);
+        assert_eq!(media_drop_decision(true, false, false, true), MediaDrop::Ignore);
+        assert_eq!(media_drop_decision(false, true, true, true), MediaDrop::Ignore);
+        // Gönderim/silme sürerken desteklenen veya desteklenmeyen tüm bırakmalar engellenir.
+        assert_eq!(media_drop_decision(true, true, true, true), MediaDrop::Busy);
+        assert_eq!(media_drop_decision(true, true, true, false), MediaDrop::Busy);
+        // Boştayken normal uzantı denetimi.
+        assert_eq!(media_drop_decision(true, true, false, false), MediaDrop::Unsupported);
+        assert_eq!(media_drop_decision(true, true, false, true), MediaDrop::Accept);
+        assert!(is_screen_busy(true, false));
+        assert!(is_screen_busy(false, true));
+        assert!(!is_screen_busy(false, false));
+        assert_ne!(busy_media_message(false), busy_media_message(true));
     }
 }

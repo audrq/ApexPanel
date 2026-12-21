@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Button, FocusRing, Hint, Icon, Label, ProgressBar, Segmented, SpinBox, TextField, Toggle } from "../widgets.slint";
-import { Card as KitCard, Chip, ChipStyle, ClickCard, DialogOverlay, LoadingNote, PageHeader, Pill, SettingRow as KitRow, StepHeader } from "../kit.slint";
+import { Card, Chip, ChipStyle, ClickCard, DialogOverlay, LoadingNote, PageHeader, Pill, SettingRow, StepHeader } from "../kit.slint";
 import { Theme } from "../theme.slint";
 import { ShellState } from "../state.slint";
 
@@ -77,6 +77,7 @@ export global ScreenState {
     callback widget-nudged(int, int);
     callback widget-delete();
     callback widget-resized(int);
+    callback widget-size-draft(string);
     callback widget-color(int, int, int);
     callback widget-text-edited(string);
 
@@ -269,6 +270,110 @@ component SlotPicker inherits HorizontalLayout {
     }
 }
 
+// Pencere kökünde (`app.slint`) gösterilen Gelişmiş ve silme onayı pencereleri.
+// Esc'i yalnızca `DialogOverlay` yönetir: silme onayından Gelişmiş'e, Gelişmiş'ten sayfaya döner.
+export component ScreenAdvancedDialog inherits DialogOverlay {
+    title: "Gelişmiş";
+    card-width: 560px;
+    dismissed => { ScreenState.overlay = 0; }
+
+    Hint {
+        text: "Çoğu kullanıcının buna ihtiyacı olmaz.";
+    }
+
+    SettingRow {
+        label: "Standın saatini bilgisayarla eşitle";
+        help: "Stand kendi saat ekranını bu saatle gösterir.";
+        enabled: ScreenState.ready;
+        Button {
+            text: "Şimdi eşitle";
+            enabled: ScreenState.ready && ShellState.stand && !ScreenState.busy;
+            clicked => { ScreenState.clock-now(); }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                label: "Standın saatini bilgisayarla eşitle";
+                checked <=> ScreenState.clock-sync;
+                enabled: ScreenState.ready;
+                toggled => { ScreenState.clock-sync-toggled(self.checked); }
+            }
+        }
+    }
+
+    SettingRow {
+        label: "Resmi kendiliğinden güncelle";
+        help: "Pil/DPI gibi öğeler değiştikçe resim yeniden gönderilir. En sık 30 dakikada bir; belleği yıpratır, gerekmedikçe açmayın.";
+        enabled: ScreenState.ready;
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                label: "Resmi kendiliğinden güncelle";
+                checked <=> ScreenState.auto-on;
+                enabled: ScreenState.ready && (ScreenState.has-picture || ScreenState.auto-on);
+                toggled => { ScreenState.auto-toggled(self.checked); }
+            }
+        }
+    }
+
+    if ScreenState.write-info != "": Hint {
+        text: ScreenState.write-info;
+    }
+
+    SettingRow {
+        label: "Standdaki her şeyi sil";
+        help: "Yaklaşık 55 sn sürer, geri alınamaz.";
+        enabled: ScreenState.ready;
+        Button {
+            text: "Sil…";
+            danger: true;
+            enabled: ScreenState.ready && ShellState.stand && !ScreenState.busy;
+            clicked => { ScreenState.overlay = 2; }
+        }
+    }
+
+    HorizontalLayout {
+        padding-top: 8px;
+        alignment: end;
+        Button {
+            text: "Tamam";
+            primary: true;
+            clicked => { ScreenState.overlay = 0; }
+        }
+    }
+}
+
+export component ScreenEraseDialog inherits DialogOverlay {
+    title: "Standdaki her şey silinsin mi?";
+    card-width: 420px;
+    dismissed => { ScreenState.overlay = 1; }
+
+    Label {
+        text: "Standdaki TÜM resimler ve GIF'ler silinecek. İşlem yaklaşık 55 saniye sürer ve geri alınamaz.";
+        wrap: word-wrap;
+    }
+
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 8px;
+        alignment: end;
+        Button {
+            text: "Vazgeç";
+            clicked => { ScreenState.overlay = 1; }
+        }
+        Button {
+            text: "Sil";
+            primary: true;
+            danger: true;
+            enabled: ScreenState.ready && ShellState.stand && !ScreenState.busy;
+            clicked => {
+                ScreenState.overlay = 0;
+                ScreenState.erase();
+            }
+        }
+    }
+}
+
 export component ScreenPage inherits Rectangle {
     // Önizleme boyutu (F22): min(genişlik kuralı, yükseklik kuralı). Kenar çubuğu 200 px,
     // durum satırı 32 px olduğundan 960×640'ta içerik 760×608 px'tir.
@@ -298,25 +403,8 @@ export component ScreenPage inherits Rectangle {
         }
     }
 
-    // Gelişmiş / silme onayı pencere örtüsünü `PopupWindow` ile yönetir.
-    property <int> overlay-state: ScreenState.overlay;
-    property <bool> popup-open: false;
-    changed overlay-state => {
-        if (self.overlay-state != 0 && !self.popup-open) {
-            self.popup-open = true;
-            overlay-popup.show();
-        } else if (self.overlay-state == 0 && self.popup-open) {
-            self.popup-open = false;
-            overlay-popup.close();
-        }
-    }
-
     init => {
         ScreenState.shown();
-        if (ScreenState.overlay != 0 && !self.popup-open) {
-            self.popup-open = true;
-            overlay-popup.show();
-        }
     }
 
     // Sayfa kaymaz: üstte başlık, ortada sol önizleme + sağ kayan adımlar, altta sabit gönder çubuğu.
@@ -502,7 +590,7 @@ export component ScreenPage inherits Rectangle {
                     if !ScreenState.ready: LoadingNote { }
 
                     // Adım 1: Resim ya da GIF seç.
-                    KitCard {
+                    Card {
                         inner: 16px;
                         inner-y: root.short ? 8px : 12px;
                         VerticalLayout {
@@ -574,7 +662,7 @@ export component ScreenPage inherits Rectangle {
                     }
 
                     // Adım 2: Üstüne bilgi ekle (6 bilgi çipi + seçili öğe düzenleme kutusu).
-                    KitCard {
+                    Card {
                         inner: 16px;
                         inner-y: root.short ? 8px : 12px;
                         VerticalLayout {
@@ -736,7 +824,8 @@ export component ScreenPage inherits Rectangle {
                                                 width: 76px;
                                                 horizontal-stretch: 0;
                                                 value <=> ScreenState.widget-size;
-                                                edited => { ScreenState.widget-resized(ScreenState.widget-size); }
+                                                edited(v) => { ScreenState.widget-resized(v); }
+                                                draft-changed(t) => { ScreenState.widget-size-draft(t); }
                                             }
                                             if ScreenState.widget-kind != 6: VerticalLayout {
                                                 alignment: center;
@@ -780,7 +869,8 @@ export component ScreenPage inherits Rectangle {
                                                     width: 76px;
                                                     horizontal-stretch: 0;
                                                     value <=> ScreenState.widget-size;
-                                                    edited => { ScreenState.widget-resized(ScreenState.widget-size); }
+                                                    edited(v) => { ScreenState.widget-resized(v); }
+                                                    draft-changed(t) => { ScreenState.widget-size-draft(t); }
                                                 }
                                             }
                                             if ScreenState.widget-kind != 6: Swatches {
@@ -829,7 +919,7 @@ export component ScreenPage inherits Rectangle {
         }
 
         // Adım 3: altta tam genişlikte sabit gönder çubuğu.
-        KitCard {
+        Card {
             vertical-stretch: 0;
             inner: 16px;
             inner-y: root.short ? 8px : 12px;
@@ -877,6 +967,7 @@ export component ScreenPage inherits Rectangle {
                         alignment: end;
                         Button {
                             text: "Yine de gönder";
+                            enabled: ScreenState.ready && ShellState.stand && !ScreenState.busy;
                             clicked => { ScreenState.send-confirmed(); }
                         }
                         Button {
@@ -927,139 +1018,6 @@ export component ScreenPage inherits Rectangle {
                                     ScreenState.send();
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Pencereyi bütünüyle kaplayan Gelişmiş ve silme onayı örtüsü; Esc kapatır.
-    overlay-popup := PopupWindow {
-        x: -root.absolute-position.x;
-        y: -root.absolute-position.y;
-        width: root.width + root.absolute-position.x;
-        height: root.height + root.absolute-position.y + 32px;
-        close-policy: PopupClosePolicy.no-auto-close;
-        forward-focus: dlg-fs;
-
-        dlg-fs := FocusScope {
-            width: 100%;
-            height: 100%;
-            property <int> mode: ScreenState.overlay;
-            changed mode => {
-                if (self.mode != 0) {
-                    self.focus();
-                }
-            }
-            init => { self.focus(); }
-            key-pressed(event) => {
-                if (event.text == Key.Escape) {
-                    if (ScreenState.overlay == 2) {
-                        ScreenState.overlay = 1;
-                    } else {
-                        ScreenState.overlay = 0;
-                    }
-                    return accept;
-                }
-                reject
-            }
-
-            if ScreenState.overlay == 1: DialogOverlay {
-                title: "Gelişmiş";
-                card-width: 560px;
-
-                Hint {
-                    text: "Çoğu kullanıcının buna ihtiyacı olmaz.";
-                }
-
-                KitRow {
-                    label: "Standın saatini bilgisayarla eşitle";
-                    help: "Stand kendi saat ekranını bu saatle gösterir.";
-                    enabled: ScreenState.ready;
-                    Button {
-                        text: "Şimdi eşitle";
-                        enabled: ScreenState.ready && ShellState.stand && !ScreenState.busy;
-                        clicked => { ScreenState.clock-now(); }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            label: "Standın saatini bilgisayarla eşitle";
-                            checked <=> ScreenState.clock-sync;
-                            enabled: ScreenState.ready;
-                            toggled => { ScreenState.clock-sync-toggled(self.checked); }
-                        }
-                    }
-                }
-
-                KitRow {
-                    label: "Resmi kendiliğinden güncelle";
-                    help: "Pil/DPI gibi öğeler değiştikçe resim yeniden gönderilir. En sık 30 dakikada bir; belleği yıpratır, gerekmedikçe açmayın.";
-                    enabled: ScreenState.ready;
-                    VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            label: "Resmi kendiliğinden güncelle";
-                            checked <=> ScreenState.auto-on;
-                            enabled: ScreenState.ready && (ScreenState.has-picture || ScreenState.auto-on);
-                            toggled => { ScreenState.auto-toggled(self.checked); }
-                        }
-                    }
-                }
-
-                if ScreenState.write-info != "": Hint {
-                    text: ScreenState.write-info;
-                }
-
-                KitRow {
-                    label: "Standdaki her şeyi sil";
-                    help: "Yaklaşık 55 sn sürer, geri alınamaz.";
-                    enabled: ScreenState.ready;
-                    Button {
-                        text: "Sil…";
-                        danger: true;
-                        enabled: ScreenState.ready && ShellState.stand && !ScreenState.busy;
-                        clicked => { ScreenState.overlay = 2; }
-                    }
-                }
-
-                HorizontalLayout {
-                    padding-top: 8px;
-                    alignment: end;
-                    Button {
-                        text: "Tamam";
-                        primary: true;
-                        clicked => { ScreenState.overlay = 0; }
-                    }
-                }
-            }
-
-            if ScreenState.overlay == 2: DialogOverlay {
-                title: "Standdaki her şey silinsin mi?";
-                card-width: 420px;
-
-                Label {
-                    text: "Standdaki TÜM resimler ve GIF'ler silinecek. İşlem yaklaşık 55 saniye sürer ve geri alınamaz.";
-                    wrap: word-wrap;
-                }
-
-                HorizontalLayout {
-                    padding-top: 12px;
-                    spacing: 8px;
-                    alignment: end;
-                    Button {
-                        text: "Vazgeç";
-                        clicked => { ScreenState.overlay = 1; }
-                    }
-                    Button {
-                        text: "Sil";
-                        primary: true;
-                        danger: true;
-                        enabled: ScreenState.ready && !ScreenState.busy;
-                        clicked => {
-                            ScreenState.overlay = 0;
-                            ScreenState.erase();
                         }
                     }
                 }

@@ -17,8 +17,10 @@ export global BatteryState {
     callback notify-toggled(bool);
     callback threshold-added(int);
     callback threshold-removed(int);
+    callback new-threshold-draft(string);
     callback osd-toggled(bool);
     callback osd-duration-changed(int);
+    callback osd-duration-draft(string);
     callback osd-position-selected(int);
 }
 
@@ -81,7 +83,7 @@ export component BatteryPage inherits Rectangle {
                             removed => { BatteryState.threshold-removed(t); }
                         }
                         Rectangle { horizontal-stretch: 1; }
-                        SpinBox {
+                        threshold-spin := SpinBox {
                             width: 64px;
                             horizontal-stretch: 0;
                             label: "Yeni eşik (%)";
@@ -90,6 +92,7 @@ export component BatteryPage inherits Rectangle {
                             step-size: 1;
                             enabled: BatteryState.ready;
                             value <=> BatteryState.new-threshold;
+                            draft-changed(t) => { BatteryState.new-threshold-draft(t); }
                         }
                         Text {
                             text: "%";
@@ -100,7 +103,10 @@ export component BatteryPage inherits Rectangle {
                         Button {
                             text: "Ekle";
                             enabled: BatteryState.ready && BatteryState.can-add-threshold;
-                            clicked => { BatteryState.threshold-added(BatteryState.new-threshold); }
+                            clicked => {
+                                threshold-spin.commit();
+                                BatteryState.threshold-added(BatteryState.new-threshold);
+                            }
                         }
                     }
                 }
@@ -136,6 +142,7 @@ export component BatteryPage inherits Rectangle {
                         enabled: BatteryState.ready;
                         value <=> BatteryState.osd-duration;
                         edited(v) => { BatteryState.osd-duration-changed(v); }
+                        draft-changed(t) => { BatteryState.osd-duration-draft(t); }
                     }
                     Text {
                         text: "ms";

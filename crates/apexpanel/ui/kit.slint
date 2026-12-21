@@ -1,8 +1,5 @@
 // v0.3 ortak düzen bileşenleri (tasarım §3.5, maket CSS'i). Yalnız düz Rectangle/Text/TouchArea/
 // FocusScope: yazılım çizicide gölge, degrade, kesik kenarlık ve yuvarlak kap içinde `clip` yok.
-//
-// Adlar widgets.slint'teki eski Card/SettingRow/PageHeader ile aynıdır (Görev 10'da eskiler silinir).
-// İkisini birden isteyen dosya kit adlarını takma adla alır: `import { SettingRow as KitRow } from "kit.slint";`
 import { Theme } from "theme.slint";
 import { ShellState } from "state.slint";
 import { Button, Icon, FocusRing } from "widgets.slint";
@@ -536,13 +533,12 @@ export component ClickCard inherits Rectangle {
     if fs.has-focus && root.enabled: FocusRing { border-radius: 8px; }
 }
 
-// Onay penceresi: pencere kökünde konumlanır; `#000000a0` örtü + ortada kart (iç 20). Çocuklar
-// gövde ve sağa dizili düğmeler; örtü altındaki pencereye tıklamayı geçirmez ve Esc kapatır.
+// Onay penceresi: pencere kökündeki `PopupWindow` içinde konumlanır; `#000000a0` örtü +
+// ortada kart (iç 20). Çocuklar gövde ve sağa dizili düğmeler; örtü altındaki pencereye
+// tıklamayı geçirmez ve Esc kapatır.
 export component DialogOverlay inherits Rectangle {
     in property <string> title;
     in property <length> card-width: 420px;
-    // İçinde odak alan metin girişi varsa `false` verilebilir; yoksa açılışta odaklanır.
-    in property <bool> auto-focus: true;
     callback dismissed();
 
     x: 0;
@@ -552,18 +548,13 @@ export component DialogOverlay inherits Rectangle {
     background: #000000a0;
     forward-focus: dlg-fs;
 
-    init => {
-        if (root.auto-focus) {
-            dlg-fs.focus();
-        }
-    }
-
     TouchArea {
         clicked => { dlg-fs.focus(); }
     }
     dlg-fs := FocusScope {
         width: 100%;
         height: 100%;
+        focus-on-tab-navigation: false;
         key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.dismissed();
