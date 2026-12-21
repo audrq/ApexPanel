@@ -39,6 +39,18 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CLOSE_WAIT: Duration = Duration::from_secs(10);
 const TERMINATE_WAIT_MS: u32 = 5_000;
 
+/// Sihirbaz çalışma kipi: `dry` `None` gerçek, `Some(false)` deneme-başarılı, `Some(true)` hata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SetupMode {
+    Install {
+        dry: Option<bool>,
+    },
+    Uninstall {
+        from_settings: bool,
+        dry: Option<bool>,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct InstallOptions {
     pub autostart: bool,
@@ -54,7 +66,6 @@ pub(crate) enum Existing {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Detected {
-    #[allow(dead_code)] // Task 12 sihirbazı güncelleme durumunu gösterecek.
     pub existing: Existing,
     pub options: InstallOptions,
     pub dir: PathBuf,
@@ -69,7 +80,6 @@ pub(crate) enum Phase {
 }
 
 impl Phase {
-    #[allow(dead_code)] // Task 12 sihirbazı ilerleme adımı metnini gösterecek.
     pub fn text(self) -> &'static str {
         match self {
             Phase::Closing => "Çalışan ApexPanel kapatılıyor…",
@@ -79,7 +89,6 @@ impl Phase {
         }
     }
 
-    #[allow(dead_code)] // Task 12 sihirbazı ilerleme yüzdesini gösterecek.
     pub fn percent(self) -> u8 {
         match self {
             Phase::Closing => 10,
@@ -103,7 +112,6 @@ pub(crate) enum UPhase {
 }
 
 impl UPhase {
-    #[allow(dead_code)] // Task 12 sihirbazı ilerleme adımı metnini gösterecek.
     pub fn text(self) -> &'static str {
         match self {
             UPhase::Closing => "Çalışan ApexPanel kapatılıyor…",
@@ -112,7 +120,6 @@ impl UPhase {
         }
     }
 
-    #[allow(dead_code)] // Task 12 sihirbazı ilerleme yüzdesini gösterecek.
     pub fn percent(self) -> u8 {
         match self {
             UPhase::Closing => 15,
@@ -122,20 +129,65 @@ impl UPhase {
     }
 }
 
+fn mode_from_args(args: &[String], exe_is_installer: bool) -> Option<SetupMode> {
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let from_settings = has("--ayardan");
+    if has("--kaldir") {
+        return Some(SetupMode::Uninstall {
+            from_settings,
+            dry: None,
+        });
+    }
+    #[cfg(debug_assertions)]
+    {
+        if has("--kaldir-deneme=hata") {
+            return Some(SetupMode::Uninstall {
+                from_settings,
+                dry: Some(true),
+            });
+        }
+        if has("--kaldir-deneme") {
+            return Some(SetupMode::Uninstall {
+                from_settings,
+                dry: Some(false),
+            });
+        }
+        if has("--kur-deneme=hata") {
+            return Some(SetupMode::Install { dry: Some(true) });
+        }
+        if has("--kur-deneme") {
+            return Some(SetupMode::Install { dry: Some(false) });
+        }
+    }
+    if has("--kur") || exe_is_installer {
+        return Some(SetupMode::Install { dry: None });
+    }
+    None
+}
+
 /// Kurulum/kaldırma kipindeyse işi yapar ve `true` döner (program sonra çıkmalı).
 pub fn handle() -> bool {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let has = |f: &str| args.iter().any(|a| a == f);
     let exe = std::env::current_exe().unwrap_or_default();
-    let (title, result) = if has("--kaldir") {
-        ("ApexPanel Kaldırma", uninstall())
-    } else if has("--kur") || is_installer(&exe) {
-        ("ApexPanel Kurulumu", install(&exe))
-    } else {
+    let Some(mode) = mode_from_args(&args, is_installer(&exe)) else {
         return false;
     };
-    if let Err(e) = result {
-        message(title, &e, MB_OK | MB_ICONERROR);
+    let title = match mode {
+        SetupMode::Install { .. } => "ApexPanel Kurulumu",
+        SetupMode::Uninstall { .. } => "ApexPanel Kaldırma",
+    };
+    if let Err(win_err) = crate::setup::run(mode, &exe) {
+        // Pencere açılamadı: gerçek kipte MessageBox akışına düşülür; deneme kipinde asla değil.
+        let result = match mode {
+            SetupMode::Install { dry: None } => install(&exe),
+            SetupMode::Uninstall { dry: None, .. } => uninstall(),
+            SetupMode::Install { dry: Some(_) } | SetupMode::Uninstall { dry: Some(_), .. } => {
+                Err(win_err)
+            }
+        };
+        if let Err(e) = result {
+            message(title, &e, MB_OK | MB_ICONERROR);
+        }
     }
     true
 }
@@ -326,7 +378,6 @@ fn classify(display_version: Option<String>, exe_exists: bool) -> Existing {
     }
 }
 
-#[allow(dead_code)] // Task 12 sihirbazı güncelleme metnini gösterecek.
 pub(crate) fn update_text(from: Option<&str>, to: &str) -> String {
     match from {
         None => format!("Kurulu ApexPanel {to} sürümüne güncellenecek. Ayarlarınız korunur."),
@@ -487,18 +538,41 @@ fn uninstall() -> Result<(), String> {
     if message(title, question, MB_OKCANCEL | MB_ICONQUESTION) != IDOK {
         return Ok(());
     }
-    uninstall_with(&UninstallOptions {
-        delete_settings: false,
-    }, &|_| {})?;
-    message(
-        title,
-        "ApexPanel kaldırıldı.\n\nAyar klasörü %APPDATA%\\ApexPanel silinmedi.",
-        MB_OK | MB_ICONINFORMATION,
+    let _ = std::env::set_current_dir(std::env::temp_dir());
+    let records_removed = std::cell::Cell::new(false);
+    let res = uninstall_with(
+        &UninstallOptions {
+            delete_settings: false,
+        },
+        &|p| {
+            if p == UPhase::Files {
+                records_removed.set(true);
+            }
+        },
     );
-    Ok(())
+    match res {
+        Ok(()) => {
+            message(
+                title,
+                "ApexPanel kaldırıldı.\n\nAyar klasörü %APPDATA%\\ApexPanel silinmedi.",
+                MB_OK | MB_ICONINFORMATION,
+            );
+            remove_install_dir_later()
+        }
+        Err(e) => {
+            if records_removed.get() {
+                message(title, &e, MB_OK | MB_ICONERROR);
+                let _ = remove_install_dir_later();
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+    }
 }
 
 /// Programı kaldırır `progress` adımlarıyla; `delete_settings` ise ayar klasörünü de siler.
+/// Kurulum klasörünün silinmesi süreç kapanırken `remove_install_dir_later` ile yapılır.
 pub(crate) fn uninstall_with(
     opts: &UninstallOptions,
     progress: &dyn Fn(UPhase),
@@ -540,11 +614,17 @@ pub(crate) fn uninstall_with(
             }
         }
     }
-    let removed = remove_dir_later(&dir);
     if let Some(e) = settings_err {
         return Err(e);
     }
-    removed
+    Ok(())
+}
+
+/// Kurulum klasörünü süreç çıktıktan sonra silen arka plan komutunu başlatır.
+/// Yalnız gerçek kaldırmada, program kayıtları silindikten sonra ve süreç kapanırken çağrılır.
+pub(crate) fn remove_install_dir_later() -> Result<(), String> {
+    let dir = install_dir()?;
+    remove_dir_later(&dir)
 }
 
 /// Kurulu exe'yi `--ui` ile açar.
@@ -981,5 +1061,66 @@ mod tests {
         ));
         assert!(!safe_remove_path(Path::new(r"Programs\ApexPanel"), expected));
         assert!(!safe_remove_path(expected, Path::new("")));
+    }
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn setup_mode_from_args() {
+        assert_eq!(mode_from_args(&args(&[]), false), None);
+        assert_eq!(mode_from_args(&args(&["--ui"]), false), None);
+        assert_eq!(
+            mode_from_args(&args(&[]), true),
+            Some(SetupMode::Install { dry: None })
+        );
+        assert_eq!(
+            mode_from_args(&args(&["--kur"]), false),
+            Some(SetupMode::Install { dry: None })
+        );
+        assert_eq!(
+            mode_from_args(&args(&["--kaldir"]), false),
+            Some(SetupMode::Uninstall {
+                from_settings: false,
+                dry: None,
+            })
+        );
+        assert_eq!(
+            mode_from_args(&args(&["--kaldir", "--ayardan"]), true),
+            Some(SetupMode::Uninstall {
+                from_settings: true,
+                dry: None,
+            })
+        );
+        #[cfg(debug_assertions)]
+        {
+            assert_eq!(
+                mode_from_args(&args(&["--kur-deneme"]), false),
+                Some(SetupMode::Install { dry: Some(false) })
+            );
+            assert_eq!(
+                mode_from_args(&args(&["--kur-deneme=hata"]), false),
+                Some(SetupMode::Install { dry: Some(true) })
+            );
+            assert_eq!(
+                mode_from_args(&args(&["--kur-deneme", "--tema=koyu"]), false),
+                Some(SetupMode::Install { dry: Some(false) })
+            );
+            assert_eq!(
+                mode_from_args(&args(&["--kaldir-deneme"]), false),
+                Some(SetupMode::Uninstall {
+                    from_settings: false,
+                    dry: Some(false),
+                })
+            );
+            assert_eq!(
+                mode_from_args(&args(&["--kaldir-deneme=hata", "--ayardan"]), false),
+                Some(SetupMode::Uninstall {
+                    from_settings: true,
+                    dry: Some(true),
+                })
+            );
+        }
     }
 }
