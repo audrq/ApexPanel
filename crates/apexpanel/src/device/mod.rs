@@ -207,9 +207,23 @@ pub fn run_pending(
 fn job_frames(job: ScreenJob) -> Result<(u8, Vec<Frame>), UploadError> {
     match job {
         ScreenJob::Layer { layer, rgb } => Ok((layer, vec![Frame { rgb, delay_ms: 0 }])),
-        ScreenJob::Gif { path, fit } => {
-            let frames = apex_screen::load_gif(Path::new(&path), fit)
-                .map_err(UploadError::Invalid)?
+        ScreenJob::Gif {
+            path,
+            fit,
+            quality,
+            zoom,
+            offset_x,
+            offset_y,
+        } => {
+            let frames = apex_screen::load_gif(Path::new(&path), fit, zoom, offset_x, offset_y)
+                .map_err(UploadError::Invalid)?;
+            let frames = apex_screen::decimate_frames(frames, quality);
+            if frames.len() < 2 {
+                return Err(UploadError::Invalid(
+                    "GIF en az 2 kare olmalı (tek karelik GIF sabit resim olarak gönderilir)".into(),
+                ));
+            }
+            let frames = frames
                 .into_iter()
                 .map(|(rgb, delay_ms)| Frame { rgb, delay_ms })
                 .collect();
@@ -1000,8 +1014,35 @@ mod tests {
         let missing = job_frames(ScreenJob::Gif {
             path: "yok-boyle-bir-dosya.gif".into(),
             fit: apex_screen::Fit::Contain,
+            quality: apex_screen::GifQuality::Full,
+            zoom: 100,
+            offset_x: 0,
+            offset_y: 0,
         });
         assert!(matches!(missing, Err(UploadError::Invalid(_))));
+    }
+
+    #[test]
+    fn job_frames_rejects_single_frame_gif() {
+        let t = Tmp::new("single-gif");
+        let path = t.0.join("tek.gif");
+        let mut gif = Vec::new();
+        gif.extend_from_slice(b"GIF89a");
+        gif.extend_from_slice(&1u16.to_le_bytes());
+        gif.extend_from_slice(&1u16.to_le_bytes());
+        gif.extend_from_slice(&[0xF0, 0, 0, 0, 0, 0, 255, 255, 255]);
+        gif.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
+        gif.extend_from_slice(&[2, 2, 0x44, 0x01, 0, 0x3B]);
+        std::fs::write(&path, gif).unwrap();
+        let r = job_frames(ScreenJob::Gif {
+            path: path.to_string_lossy().into_owned(),
+            fit: apex_screen::Fit::Contain,
+            quality: apex_screen::GifQuality::Full,
+            zoom: 100,
+            offset_x: 0,
+            offset_y: 0,
+        });
+        assert!(matches!(r, Err(UploadError::Invalid(_))), "{:?}", r.err());
     }
 
     fn profile(name: &str, rate: u32) -> Profile {

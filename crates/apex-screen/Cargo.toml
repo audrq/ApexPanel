@@ -7,6 +7,7 @@ edition = "2021"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 fontdue = "0.9"
 serde = { version = "1", features = ["derive"] }
+apex-proto = { path = "../apex-proto" }
 
 [dev-dependencies]
 toml = "1"
