@@ -1135,7 +1135,7 @@ fn register_uninstall(exe: &Path, dir: &Path) -> std::io::Result<()> {
     let result = text("DisplayName", "ApexPanel")
         .and_then(|()| text("DisplayVersion", env!("CARGO_PKG_VERSION")))
         .and_then(|()| text("DisplayIcon", &exe_text))
-        .and_then(|()| text("Publisher", "aaudraa"))
+        .and_then(|()| text("Publisher", "audrq"))
         .and_then(|()| text("InstallLocation", &dir.display().to_string()))
         .and_then(|()| text("UninstallString", &uninstall_command(exe)))
         .and_then(|()| number("NoModify", 1))
