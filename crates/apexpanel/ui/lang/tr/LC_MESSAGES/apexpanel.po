@@ -447,6 +447,12 @@ msgstr "Başlatma"
 msgid "Start with Windows"
 msgstr "Windows açılınca başlat"
 
+msgid "Silent startup (tray only)"
+msgstr "Sessiz başlatma (yalnız tepsi simgesi)"
+
+msgid "When off, the Settings window opens once automatically after sign-in."
+msgstr "Kapalıyken oturum açıldığında Ayarlar penceresi bir kez kendiliğinden açılır."
+
 msgid "Runs the background service automatically for battery alerts and profile switching."
 msgstr "Arka plan hizmeti kendiliğinden çalışır; pil uyarısı ve profil geçişi için gereklidir."
 

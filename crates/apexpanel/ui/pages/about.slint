@@ -9,11 +9,13 @@ export global AboutState {
     in-out property <bool> restore-confirm: false;
     in property <bool> restoring: false;
     in-out property <bool> autostart: true;
+    in-out property <bool> autostart-silent: true;
     in-out property <int> language-index: 0;
 
     callback restore-confirmed();
     callback start-background-clicked();
     callback autostart-toggled(bool);
+    callback autostart-silent-toggled(bool);
     callback language-selected(int);
     callback uninstall-clicked();
 }
@@ -111,6 +113,49 @@ export component AboutPage inherits Rectangle {
                                 checked <=> AboutState.autostart;
                                 tier: body.tier;
                                 toggled => { AboutState.autostart-toggled(self.checked); }
+                            }
+                        }
+                    }
+
+                    if AboutState.autostart: HorizontalLayout {
+                        padding-left: body.wider ? 22px : 16px;
+                        spacing: 12px;
+                        Rectangle {
+                            width: 2px;
+                            background: Theme.line2;
+                        }
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            min-height: body.wider ? 58px : body.wide ? 52px : 44px;
+                            padding-top: 6px;
+                            padding-bottom: 8px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: @tr("Silent startup (tray only)");
+                                    color: Theme.fg;
+                                    font-size: Theme.text-for(body.tier);
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: @tr("When off, the Settings window opens once automatically after sign-in.");
+                                    color: Theme.muted;
+                                    font-size: Theme.hint-for(body.tier);
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 0;
+                                alignment: center;
+                                Toggle {
+                                    label: @tr("Silent startup (tray only)");
+                                    checked <=> AboutState.autostart-silent;
+                                    tier: body.tier;
+                                    toggled => { AboutState.autostart-silent-toggled(self.checked); }
+                                }
                             }
                         }
                     }

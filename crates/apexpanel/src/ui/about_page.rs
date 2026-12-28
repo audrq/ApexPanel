@@ -68,6 +68,12 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
 
     let s = sh.clone();
+    g.on_autostart_silent_toggled(move |on| {
+        s.state.borrow_mut().set_autostart_silent(on);
+        s.refresh_all();
+    });
+
+    let s = sh.clone();
     g.on_language_selected(move |idx| {
         s.select_language(crate::i18n::LanguagePref::from_index(idx));
     });
@@ -104,6 +110,7 @@ pub fn refresh(win: &AppWindow, st: &model::EditState) {
         g.set_backup_label(label.into());
     }
     g.set_autostart(st.cfg.autostart);
+    g.set_autostart_silent(st.cfg.autostart_silent);
     g.set_language_index(st.cfg.language.index());
 }
 

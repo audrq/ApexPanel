@@ -111,10 +111,11 @@ component StageItem inherits Rectangle {
             }
         }
 
-        VerticalLayout {
+        Rectangle {
             horizontal-stretch: 1;
-            alignment: center;
             sl := Slider {
+                y: (parent.height - self.height) / 2;
+                width: 100%;
                 visible: root.slot-enabled;
                 label: @tr("Stage {} DPI", root.index + 1);
                 minimum: 0;
@@ -129,6 +130,8 @@ component StageItem inherits Rectangle {
                 }
             }
             if !root.slot-enabled: Text {
+                width: 100%;
+                height: 100%;
                 text: @tr("Disabled");
                 color: Theme.muted;
                 font-size: Theme.hint-for(root.tier);

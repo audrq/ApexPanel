@@ -118,6 +118,30 @@ fn keep_hub_owned(new: &mut Config, cur: &Config) {
     }
 }
 
+/// Kayıt defteri güncellemesi başarısız olursa `new.autostart` eski değerine geri alınır ki
+/// `config.toml`, tepsi menüsü ve ayarlar penceresi gerçek `Run` kaydıyla tutarlı kalsın.
+fn sync_autostart_with_rollback(
+    backend: &mut dyn autostart::RunBackend,
+    old_autostart: bool,
+    new_cfg: &mut Config,
+    exe: &std::path::Path,
+) -> Option<String> {
+    if new_cfg.autostart == old_autostart || exe.as_os_str().is_empty() {
+        return None;
+    }
+    match autostart::set_with(backend, new_cfg.autostart, exe) {
+        Ok(()) => None,
+        Err(e) => {
+            new_cfg.autostart = old_autostart;
+            Some(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("Could not update Windows startup: {e}"),
+                crate::i18n::Locale::ZhCn => format!("无法更新开机启动项：{e}"),
+                crate::i18n::Locale::Tr => format!("Açılışta başlatma ayarlanamadı: {e}"),
+            })
+        }
+    }
+}
+
 /// `SetConfig` sonrasında fare profilinin yeniden değerlendirilip değerlendirilmeyeceğini belirler:
 /// `(active_profile_sifirlansin_mi, evaluate_foreground_calissin_mi)`.
 /// Yalnızca yerel ayarlar (ekran, pil/OSD, açılış, dil, geçiş gecikmesi) değiştiyse fareye
@@ -754,14 +778,20 @@ impl Hub {
             &self.cfg_path.with_file_name("screen"),
             &mut new.screen.designs,
         ));
-        if let Err(e) = new.save(&self.cfg_path) {
-            return PipeResponse::err(format!("Ayarlar kaydedilemedi: {e}"));
+        if let Some(w) = sync_autostart_with_rollback(
+            &mut autostart::Win32RunBackend,
+            self.cfg.autostart,
+            &mut new,
+            &self.exe,
+        ) {
+            warnings.push(w);
         }
-        // Yalnızca seçenek değiştiyse: başka yoldan çalışan kopya her kayıtta Run yolunu değiştirmesin.
-        if new.autostart != self.cfg.autostart && !self.exe.as_os_str().is_empty() {
-            if let Err(e) = autostart::set(new.autostart, &self.exe) {
-                warnings.push(format!("Açılışta başlatma ayarlanamadı: {e}"));
+        if let Err(e) = new.save(&self.cfg_path) {
+            // Disk kaydı da başarısızsa kayıt defterini eski durumuna döndür.
+            if new.autostart != self.cfg.autostart && !self.exe.as_os_str().is_empty() {
+                let _ = autostart::set(self.cfg.autostart, &self.exe);
             }
+            return PipeResponse::err(format!("Ayarlar kaydedilemedi: {e}"));
         }
         foreground::set_delay(new.switch_delay_ms);
         self.alerter = BatteryAlerter::new(&new.battery.thresholds);
@@ -827,14 +857,45 @@ impl Hub {
                 if self.exe.as_os_str().is_empty() {
                     tray::notify(
                         self.hwnd,
-                        "Açılışta başlatma ayarlanamadı",
-                        "Uygulama yolu bulunamadı.",
+                        crate::i18n::pick(
+                            "Could not update startup",
+                            "无法更新开机启动",
+                            "Açılışta başlatma ayarlanamadı",
+                        ),
+                        crate::i18n::pick(
+                            "Executable path could not be determined.",
+                            "未找到当前程序路径。",
+                            "Uygulama yolu bulunamadı.",
+                        ),
                     );
                 } else if let Err(e) = autostart::set(want, &self.exe) {
-                    tray::notify(self.hwnd, "Açılışta başlatma ayarlanamadı", &e.to_string());
+                    tray::notify(
+                        self.hwnd,
+                        crate::i18n::pick(
+                            "Could not update startup",
+                            "无法更新开机启动",
+                            "Açılışta başlatma ayarlanamadı",
+                        ),
+                        &e.to_string(),
+                    );
                 } else {
+                    let prev = self.cfg.autostart;
                     self.cfg.autostart = want;
-                    self.save_config();
+                    if !self.config_broken {
+                        if let Err(e) = self.cfg.save(&self.cfg_path) {
+                            self.cfg.autostart = prev;
+                            let _ = autostart::set(prev, &self.exe);
+                            tray::notify(
+                                self.hwnd,
+                                crate::i18n::pick(
+                                    "Could not save settings",
+                                    "无法保存设置",
+                                    "Ayarlar kaydedilemedi",
+                                ),
+                                &e.to_string(),
+                            );
+                        }
+                    }
                 }
             }
             tray::MenuChoice::Exit => {
@@ -1061,6 +1122,7 @@ pub fn run(
     cfg_path: PathBuf,
     outcome: LoadOutcome,
     exe: PathBuf,
+    open_ui_on_ready: bool,
     start_worker: impl FnOnce(EventSink) -> Option<Sender<DeviceCmd>>,
 ) {
     let class = wide("ApexPanelHub");
@@ -1201,6 +1263,9 @@ pub fn run(
     state.device_tx = start_worker(sink);
     state.try_add_tray();
     state.evaluate_foreground();
+    if open_ui_on_ready && pipe_server.is_some() {
+        state.open_settings();
+    }
 
     let raw = Box::into_raw(Box::new(RefCell::new(state)));
     // SAFETY: raw geçerli bir RefCell<Hub>'dır; döngü bitip USERDATA sıfırlanana dek serbest
@@ -1386,6 +1451,26 @@ mod tests {
             should_reevaluate_mouse(&base, &pin_edit, Some("Varsayılan")),
             (false, true)
         );
+
+        // Kayıt defteri yazımı başarısız olursa `new.autostart` geri alınır, `autostart_silent` korunur.
+        let mut mem_run = autostart::fake::MemoryRun {
+            value: None,
+            fail_writes: true,
+        };
+        let mut want_on = Config {
+            autostart: true,
+            autostart_silent: false,
+            ..Config::default()
+        };
+        let warn = sync_autostart_with_rollback(
+            &mut mem_run,
+            false,
+            &mut want_on,
+            std::path::Path::new(r"C:\Program Files\Apex Panel\apexpanel.exe"),
+        );
+        assert!(warn.is_some());
+        assert!(!want_on.autostart, "başarısız Run yazımında autostart geri alınmalı");
+        assert!(!want_on.autostart_silent, "sessiz başlatma tercihi korunmalı");
     }
 
     #[test]

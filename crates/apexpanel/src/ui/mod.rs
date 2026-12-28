@@ -986,6 +986,34 @@ fn terminate_process(code: i32) -> ! {
     std::process::exit(code);
 }
 
+/// Elle `--ui` açıldığında arka plan hizmeti (`Local\ApexPanel-Arka`) çalışmıyorsa yalın kipte
+/// başlatır ve boru hazır olana dek kısa süre bekler (yalnız gerçek `--ui` sürecinde çağrılır).
+fn ensure_hub_running() {
+    if mutex_exists(crate::ARKA_KILIDI) {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut cmd = std::process::Command::new(&exe);
+    if let Some(dir) = exe.parent().filter(|p| !p.as_os_str().is_empty()) {
+        cmd.current_dir(dir);
+    }
+    if cmd.spawn().is_err() {
+        return;
+    }
+    let pipe_wide = wide(PIPE_NAME);
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(1500) {
+        // SAFETY: pipe_wide sıfır sonlandırmalıdır ve çağrı boyunca yaşar.
+        if unsafe { windows_sys::Win32::System::Pipes::WaitNamedPipeW(pipe_wide.as_ptr(), 50) } != 0
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 /// Ayar penceresini çalıştırır; çıkış kodunu döndürür.
 pub fn run() -> i32 {
     let name = wide(AYAR_KILIDI);
@@ -999,6 +1027,8 @@ pub fn run() -> i32 {
         one_getir();
         return 0;
     }
+
+    ensure_hub_running();
 
     let initial_loc = crate::config::Config::load(&crate::config::app_dir().join("config.toml"))
         .0
@@ -1195,7 +1225,7 @@ pub(super) mod test_platform {
         fn create_window_adapter(
             &self,
         ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
-            let win = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+            let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
             let (w, h) = DEFAULT_SIZE.with(std::cell::Cell::get);
             win.set_size(slint::PhysicalSize::new(w, h));
             TEST_WIN.with(|slot| *slot.borrow_mut() = Some(win.clone()));
@@ -2175,6 +2205,13 @@ mod tests {
             pending_threshold: Cell::new(None),
             screen: Default::default(),
         });
+        sh.install(&win);
+        overview_page::install(&sh, &win);
+        mouse_page::install(&sh, &win);
+        keys_page::install(&sh, &win);
+        profiles_page::install(&sh, &win);
+        battery_page::install(&sh, &win);
+        about_page::install(&sh, &win);
         win.show().unwrap();
 
         // Canlı dil geçişi SpinBox taslağını ve kirli (dirty) durumu bozmamalı.
@@ -2191,6 +2228,14 @@ mod tests {
         assert!(sh.pending_spin.borrow().is_some());
         assert_eq!(sh.state.borrow().cfg.language, LanguagePref::ZhCn);
 
+        // autostart kapatılıp açıldığında autostart_silent tercihi korunmalı.
+        sh.state.borrow_mut().set_autostart_silent(false);
+        sh.state.borrow_mut().set_autostart(false);
+        assert!(!sh.state.borrow().cfg.autostart_silent);
+        sh.state.borrow_mut().set_autostart(true);
+        assert!(!sh.state.borrow().cfg.autostart_silent);
+        sh.state.borrow_mut().set_autostart_silent(true);
+
         let out_dir = std::env::var_os("APEXPANEL_RENDER_OUT").map(std::path::PathBuf::from);
         if let Some(dir) = &out_dir {
             std::fs::create_dir_all(dir).unwrap();
@@ -2199,12 +2244,8 @@ mod tests {
         let mut locale_hashes = Vec::new();
         for (tag, loc) in [("en", Locale::En), ("zh_CN", Locale::ZhCn), ("tr", Locale::Tr)] {
             with_locale(loc, || {
+                sh.apply_locale(loc);
                 assert!(slint::select_bundled_translation(loc.slint_code()).is_ok());
-                apply_fonts_for(&win.global::<Theme>(), loc);
-                keys_page::refresh_static_lists(&win);
-                let st = sh.last_status.borrow().clone().unwrap();
-                *sh.last_conn.borrow_mut() = view::conn_view(&Ok(st));
-                sh.refresh_status_bar();
                 sh.refresh_all();
 
                 for (scale_tag, scale) in [("100pct", 1.0f32), ("150pct", 1.5f32)] {
@@ -2235,6 +2276,16 @@ mod tests {
                         if let Some(dir) = &out_dir {
                             img.save(dir.join(format!("{tag}_{scale_tag}_{page_name}.png")))
                                 .unwrap();
+                            if page_idx == 6 {
+                                sh.state.borrow_mut().set_autostart_silent(false);
+                                sh.refresh_all();
+                                let non_silent = super::test_platform::render_rgba(pw, ph);
+                                non_silent
+                                    .save(dir.join(format!("{tag}_{scale_tag}_application_nonsilent.png")))
+                                    .unwrap();
+                                sh.state.borrow_mut().set_autostart_silent(true);
+                                sh.refresh_all();
+                            }
                         }
                     }
                 }

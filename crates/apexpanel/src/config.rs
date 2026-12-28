@@ -13,11 +13,17 @@ use std::path::{Path, PathBuf};
 const REPORT_RATES: [u32; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
 pub const MAX_STAGES: usize = MAX_DPI_STAGES;
 
+fn default_autostart_silent() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "kebab-case", default)]
 pub struct Config {
     pub language: crate::i18n::LanguagePref,
     pub autostart: bool,
+    #[serde(default = "default_autostart_silent")]
+    pub autostart_silent: bool,
     pub battery: BatteryCfg,
     pub osd: OsdCfg,
     pub default_profile: String,
@@ -146,6 +152,7 @@ impl Default for Config {
         Self {
             language: crate::i18n::LanguagePref::Auto,
             autostart: true,
+            autostart_silent: true,
             battery: BatteryCfg::default(),
             osd: OsdCfg::default(),
             default_profile: "Varsayılan".into(),
@@ -437,6 +444,14 @@ mod tests {
         assert_eq!(cfg.screen.auto_design, None);
         assert_eq!(cfg.screen.auto_min_minutes, 30);
         assert!(cfg.screen.clock_sync);
+        assert!(cfg.autostart_silent, "legacy config defaults to silent startup");
+        assert_eq!(cfg.language, crate::i18n::LanguagePref::Auto);
+        let non_silent: Config =
+            toml::from_str("autostart = false\nautostart-silent = false\nlanguage = \"zh-cn\"\n")
+                .unwrap();
+        assert!(!non_silent.autostart);
+        assert!(!non_silent.autostart_silent);
+        assert_eq!(non_silent.language, crate::i18n::LanguagePref::ZhCn);
         // Eski sürümün kaldırılan anahtarı yok sayılır.
         let old: Config = toml::from_str("[screen]\ngif-enabled = false\n").unwrap();
         assert_eq!(old.screen, ScreenCfg::default());
@@ -832,5 +847,44 @@ mod tests {
         };
         let w = cfg.sanitize();
         assert!(w.iter().any(|m| m.contains("x.exe") && m.contains("Yok")));
+    }
+
+    #[test]
+    fn large_profiles_roundtrip_and_failed_save_cleans_up_temp_file() {
+        let profiles: Vec<Profile> = (0..240)
+            .map(|i| Profile {
+                name: format!("Profil-{i:03}"),
+                dpi_stages: vec![0, 800 + (i % 10) * 50, 1600, 0, 0, 0, 0, 0],
+                active_stage: 2,
+                ..Profile::default()
+            })
+            .collect();
+        let games: Vec<GameBinding> = (0..480)
+            .map(|i| GameBinding {
+                exe: format!("game_{i:03}.exe"),
+                profile: format!("Profil-{:03}", i % 240),
+            })
+            .collect();
+        let mut big = Config {
+            default_profile: "Profil-000".into(),
+            profiles,
+            games,
+            ..Config::default()
+        };
+        assert!(big.sanitize().is_empty());
+
+        let t = TmpDir::new("big-and-fail");
+        let ok_path = t.0.join("config.toml");
+        big.save(&ok_path).unwrap();
+        let (loaded, out) = Config::load(&ok_path);
+        assert_eq!(out, LoadOutcome::Loaded(vec![]));
+        assert_eq!(loaded.profiles.len(), 240);
+        assert_eq!(loaded.games.len(), 480);
+
+        // Hedef bir klasör olduğunda atomik rename başarısız olur ve `.toml.tmp` temizlenir.
+        let blocked_target = t.0.join("dir_as_file.toml");
+        std::fs::create_dir_all(&blocked_target).unwrap();
+        assert!(big.save(&blocked_target).is_err());
+        assert!(!blocked_target.with_extension("toml.tmp").exists());
     }
 }

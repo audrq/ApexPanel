@@ -287,10 +287,18 @@ impl EditState {
         }
     }
 
-    /// Windows açılışında başlatmayı açar/kapatır; değişiklik varsa `dirty` işaretler.
+    /// Windows açılışında başlatmayı açar/kapatır (`autostart_silent` korunur); değişiklik varsa `dirty` işaretler.
     pub fn set_autostart(&mut self, autostart: bool) {
         if self.cfg.autostart != autostart {
             self.cfg.autostart = autostart;
+            self.dirty = true;
+        }
+    }
+
+    /// Sessiz başlatmayı açar/kapatır; değişiklik varsa `dirty` işaretler.
+    pub fn set_autostart_silent(&mut self, silent: bool) {
+        if self.cfg.autostart_silent != silent {
+            self.cfg.autostart_silent = silent;
             self.dirty = true;
         }
     }

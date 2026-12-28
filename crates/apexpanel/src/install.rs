@@ -663,7 +663,7 @@ fn run_autostart(target: &Path) -> Option<bool> {
     if rc != ERROR_SUCCESS {
         return None;
     }
-    Some(autostart::is_set(target))
+    Some(autostart::is_set_or_legacy(target))
 }
 
 /// Seçenek için açılışta başlatma değeri: ilk kurulumda korunmuş config, güncellemede Run kaydı
@@ -884,9 +884,10 @@ pub(crate) fn install_with(
     if let Err(e) = apply_autostart_file(&config::app_dir().join("config.toml"), opts.autostart) {
         errors.push(e);
     }
-    // Adımlar hatasızsa eski yolu gösteren Run kaydı silinir; hedefi gösteriyorsa korunur.
-    if errors.is_empty() && !autostart::is_set(&target) {
-        let _ = autostart::set(false, &target);
+    if errors.is_empty() {
+        if let Err(e) = autostart::set(opts.autostart, &target) {
+            errors.push(format!("Açılışta başlatma ayarlanamadı: {e}"));
+        }
     }
     // Kısayol/kayıt adımı hata verse de arka plan başlatılır.
     if let Err(e) = spawn_background(&target, &dir) {

@@ -447,6 +447,12 @@ msgstr "启动与服务"
 msgid "Start with Windows"
 msgstr "随 Windows 开机启动"
 
+msgid "Silent startup (tray only)"
+msgstr "静默启动（仅驻留系统托盘）"
+
+msgid "When off, the Settings window opens once automatically after sign-in."
+msgstr "关闭后，登录系统时将自动打开一次设置窗口。"
+
 msgid "Runs the background service automatically for battery alerts and profile switching."
 msgstr "自动运行后台服务，以支持低电量提醒与按游戏自动切换配置。"
 
