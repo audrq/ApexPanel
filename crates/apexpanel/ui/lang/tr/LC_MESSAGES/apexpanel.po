@@ -96,9 +96,6 @@ msgstr "Varsayılan"
 msgid "Battery"
 msgstr "Pil"
 
-msgid "Alerts at 20% and 10%."
-msgstr "%20 ve %10'da uyarı verilir."
-
 msgid "Change"
 msgstr "Değiştir"
 
@@ -540,17 +537,17 @@ msgstr "Sağ alt"
 msgid "Slot {}, filled"
 msgstr "Yuva {}, dolu"
 
-msgid "Slot {}, empty"
-msgstr "Yuva {}, boş"
+msgid "Slot {}, no local preview (device content unknown)"
+msgstr "Yuva {}, yerel önizleme yok (cihazdaki içerik bilinmiyor)"
 
-msgid "empty"
-msgstr "boş"
+msgid "No preview"
+msgstr "Önizleme yok"
 
 msgid "GIF, filled"
 msgstr "GIF, dolu"
 
-msgid "GIF, empty"
-msgstr "GIF, boş"
+msgid "GIF, no local preview (device content unknown)"
+msgstr "GIF, yerel önizleme yok (cihazdaki içerik bilinmiyor)"
 
 msgid "Most users do not need these options."
 msgstr "Çoğu kullanıcının buna ihtiyacı olmaz."

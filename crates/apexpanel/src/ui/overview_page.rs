@@ -78,6 +78,10 @@ pub fn refresh(
         }
     }
     g.set_battery_level(view::battery_level(conn.battery));
+    g.set_battery_alert_text(
+        crate::i18n::battery_alert_summary(st.cfg.battery.notify, &st.cfg.battery.thresholds)
+            .into(),
+    );
     g.set_link_text(conn.link.as_str().into());
 
     // Etkin profil ve "Şu an farede" yalnız fare bağlı ve yazılabilirken geçerlidir (F15).
@@ -120,11 +124,13 @@ pub fn refresh(
     let profiles: Vec<OverviewProfile> = idxs
         .into_iter()
         .map(|i| {
-            let name = &names[i];
+            let raw = &names[i];
+            let shown = crate::i18n::display_profile_name(raw, &names);
             OverviewProfile {
-                name: name.as_str().into(),
-                is_default: st.cfg.default_profile == *name,
-                on_mouse: conn.connected && !active.is_empty() && active == name.as_str(),
+                name: shown.into(),
+                raw_name: raw.as_str().into(),
+                is_default: st.cfg.default_profile == *raw,
+                on_mouse: conn.connected && !active.is_empty() && active == raw.as_str(),
             }
         })
         .collect();

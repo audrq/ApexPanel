@@ -96,9 +96,6 @@ msgstr "默认"
 msgid "Battery"
 msgstr "电量"
 
-msgid "Alerts at 20% and 10%."
-msgstr "电量降至 20% 与 10% 时提醒。"
-
 msgid "Change"
 msgstr "修改"
 
@@ -540,17 +537,17 @@ msgstr "右下"
 msgid "Slot {}, filled"
 msgstr "槽位 {}，已写入"
 
-msgid "Slot {}, empty"
-msgstr "槽位 {}，空"
+msgid "Slot {}, no local preview (device content unknown)"
+msgstr "槽位 {}，无本地预览（设备已有内容未知）"
 
-msgid "empty"
-msgstr "空"
+msgid "No preview"
+msgstr "无预览"
 
 msgid "GIF, filled"
 msgstr "GIF，已写入"
 
-msgid "GIF, empty"
-msgstr "GIF，空"
+msgid "GIF, no local preview (device content unknown)"
+msgstr "GIF，无本地预览（设备已有内容未知）"
 
 msgid "Most users do not need these options."
 msgstr "大多数用户无需更改这些高级选项。"

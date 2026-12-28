@@ -710,6 +710,7 @@ pub fn on_status(sh: &Rc<Shell>, st: &StatusData, recovered: bool) {
             .dpi_stages
             .get(usize::from(st.active_stage))
             .copied()
+            .filter(|&v| v != 0)
             .or(live.dpi);
         if !st.active_profile.is_empty() {
             live.profile.clone_from(&st.active_profile);

@@ -178,14 +178,18 @@ impl EditState {
         self.cfg.profiles.iter().map(|p| p.name.clone()).collect()
     }
 
-    /// Hiç profil yokken fareden okunan ilk profili varsayılan profil olarak ekler ve seçer.
+    /// Hiç profil yokken fareden elle okunan ilk profili YEREL olarak ekler ve seçer;
+    /// `default_profile` boş bırakılır ki arka plan otomatik `ApplyProfile` ile farenin o anki
+    /// donanım yuvasını (ör. yuva 1..7) ezmesin ya da yuva 0'a çekmesin.
     pub fn import_first_profile(&mut self, mut p: Profile) -> String {
-        let name = if self.cfg.default_profile.trim().is_empty() {
-            "Varsayılan".to_string()
+        let name = if self.cfg.default_profile.trim().is_empty()
+            || crate::i18n::is_builtin_default_name(&self.cfg.default_profile)
+        {
+            crate::i18n::default_profile_name().to_string()
         } else {
-            self.cfg.default_profile.clone()
+            self.cfg.default_profile.trim().to_string()
         };
-        self.cfg.default_profile = name.clone();
+        self.cfg.default_profile.clear();
         p.name = name.clone();
         self.cfg.profiles.push(p);
         self.selected = name.clone();
@@ -596,45 +600,60 @@ pub const SWITCH_DELAY_RANGE: (u32, u32) = (300, 10000);
 const PROFILE_NAME_MAX: usize = 32;
 
 fn valid_name(cfg: &Config, name: &str, except: Option<&str>) -> Result<String, String> {
+    use crate::i18n::{locale, pick, Locale};
     let name = name.trim();
     if name.is_empty() {
-        return Err("Profil adı boş olamaz".into());
+        return Err(pick(
+            "Profile name cannot be empty",
+            "配置名称不能为空",
+            "Profil adı boş olamaz",
+        )
+        .into());
     }
     if name.chars().count() > PROFILE_NAME_MAX {
-        return Err(format!(
-            "Profil adı en fazla {PROFILE_NAME_MAX} karakter olabilir"
-        ));
+        return Err(match locale() {
+            Locale::En => format!("Profile name can be at most {PROFILE_NAME_MAX} characters"),
+            Locale::ZhCn => format!("配置名称不能超过 {PROFILE_NAME_MAX} 个字符"),
+            Locale::Tr => format!("Profil adı en fazla {PROFILE_NAME_MAX} karakter olabilir"),
+        });
     }
     if cfg
         .profiles
         .iter()
         .any(|p| p.name == name && except != Some(p.name.as_str()))
     {
-        return Err(format!("\"{name}\" adlı bir profil zaten var"));
+        return Err(match locale() {
+            Locale::En => format!("A profile named \"{name}\" already exists"),
+            Locale::ZhCn => format!("已存在名为“{name}”的配置"),
+            Locale::Tr => format!("\"{name}\" adlı bir profil zaten var"),
+        });
     }
     Ok(name.to_string())
 }
 
 /// Yeni profil: `from` verilirse onun kopyası, yoksa varsayılan değerler (tuş ataması yok,
-/// uyku süresi farenin değerinde kalır).
+/// uyku süresi farenin değerinde kalır). Hiç profil yokken oluşturulan ilk profil de yerel
+/// kalır (`default_profile` boşaltılır); kullanıcı açıkça varsayılan yapana ya da uygulayana dek
+/// donanımın mevcut yuvası/ayarları kendiliğinden ezilmez.
 pub fn create_profile(cfg: &mut Config, name: &str, from: Option<&str>) -> Result<(), String> {
     let name = valid_name(cfg, name, None)?;
     let first = cfg.profiles.is_empty();
     let mut p = match from {
-        Some(f) => cfg
-            .profile(f)
-            .cloned()
-            .ok_or_else(|| format!("Kopyalanacak profil bulunamadı: {f}"))?,
+        Some(f) => cfg.profile(f).cloned().ok_or_else(|| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Source profile to copy not found: {f}"),
+            crate::i18n::Locale::ZhCn => format!("未找到要复制的源配置：{f}"),
+            crate::i18n::Locale::Tr => format!("Kopyalanacak profil bulunamadı: {f}"),
+        })?,
         None => Profile {
             keys: Vec::new(),
             sleep_s: None,
             ..Profile::default()
         },
     };
-    p.name = name.clone();
+    p.name = name;
     cfg.profiles.push(p);
     if first {
-        cfg.default_profile = name;
+        cfg.default_profile.clear();
     }
     Ok(())
 }
@@ -643,7 +662,11 @@ pub fn create_profile(cfg: &mut Config, name: &str, from: Option<&str>) -> Resul
 /// güncellenir.
 pub fn rename_profile(cfg: &mut Config, old: &str, new: &str) -> Result<(), String> {
     if cfg.profile(old).is_none() {
-        return Err(format!("Profil bulunamadı: {old}"));
+        return Err(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Profile not found: {old}"),
+            crate::i18n::Locale::ZhCn => format!("未找到配置：{old}"),
+            crate::i18n::Locale::Tr => format!("Profil bulunamadı: {old}"),
+        });
     }
     let new = valid_name(cfg, new, Some(old))?;
     if new == old {
@@ -668,10 +691,19 @@ pub fn rename_profile(cfg: &mut Config, old: &str, new: &str) -> Result<(), Stri
 /// sabitleme kalkar.
 pub fn delete_profile(cfg: &mut Config, name: &str) -> Result<usize, String> {
     if cfg.profile(name).is_none() {
-        return Err(format!("Profil bulunamadı: {name}"));
+        return Err(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Profile not found: {name}"),
+            crate::i18n::Locale::ZhCn => format!("未找到配置：{name}"),
+            crate::i18n::Locale::Tr => format!("Profil bulunamadı: {name}"),
+        });
     }
     if cfg.default_profile == name {
-        return Err("Varsayılan profil silinemez; önce başka bir profili varsayılan yapın".into());
+        return Err(crate::i18n::pick(
+            "Default profile cannot be deleted; set another profile as default first",
+            "无法删除默认配置，请先将其他配置设为默认",
+            "Varsayılan profil silinemez; önce başka bir profili varsayılan yapın",
+        )
+        .into());
     }
     cfg.profiles.retain(|p| p.name != name);
     let before = cfg.games.len();
@@ -691,13 +723,27 @@ fn file_name(path: &str) -> &str {
 pub fn bind_game(cfg: &mut Config, exe_path: &str, profile: &str) -> Result<(), String> {
     let exe = file_name(exe_path).trim();
     if exe.is_empty() {
-        return Err("Program adı boş olamaz".into());
+        return Err(crate::i18n::pick(
+            "Program name cannot be empty",
+            "程序名称不能为空",
+            "Program adı boş olamaz",
+        )
+        .into());
     }
     if !exe.to_ascii_lowercase().ends_with(".exe") || exe.len() <= 4 {
-        return Err("Program adı \".exe\" ile bitmeli (ör. cs2.exe)".into());
+        return Err(crate::i18n::pick(
+            "Program name must end with \".exe\" (e.g. cs2.exe)",
+            "程序名称必须以“.exe”结尾（例如 cs2.exe）",
+            "Program adı \".exe\" ile bitmeli (ör. cs2.exe)",
+        )
+        .into());
     }
     if cfg.profile(profile).is_none() {
-        return Err(format!("Profil bulunamadı: {profile}"));
+        return Err(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Profile not found: {profile}"),
+            crate::i18n::Locale::ZhCn => format!("未找到配置：{profile}"),
+            crate::i18n::Locale::Tr => format!("Profil bulunamadı: {profile}"),
+        });
     }
     match cfg
         .games
@@ -726,14 +772,27 @@ pub fn unbind_game(cfg: &mut Config, exe: &str) {
 /// Pil eşiği ekler: 1–100 aralığında, yinelenemez, en çok `MAX_THRESHOLDS` tane; liste büyükten
 /// küçüğe sıralı kalır.
 pub fn add_threshold(cfg: &mut Config, pct: u8) -> Result<(), String> {
+    use crate::i18n::{locale, Locale};
     if !(1..=100).contains(&pct) {
-        return Err(format!("Eşik %{pct} 1–100 aralığında olmalı"));
+        return Err(match locale() {
+            Locale::En => format!("Threshold {pct}% must be between 1 and 100"),
+            Locale::ZhCn => format!("电量阈值 {pct}% 必须在 1–100 之间"),
+            Locale::Tr => format!("Eşik %{pct} 1–100 aralığında olmalı"),
+        });
     }
     if cfg.battery.thresholds.contains(&pct) {
-        return Err(format!("%{pct} eşiği zaten var"));
+        return Err(match locale() {
+            Locale::En => format!("Threshold {pct}% already exists"),
+            Locale::ZhCn => format!("电量阈值 {pct}% 已存在"),
+            Locale::Tr => format!("%{pct} eşiği zaten var"),
+        });
     }
     if cfg.battery.thresholds.len() >= MAX_THRESHOLDS {
-        return Err(format!("En fazla {MAX_THRESHOLDS} pil eşiği olabilir"));
+        return Err(match locale() {
+            Locale::En => format!("At most {MAX_THRESHOLDS} battery thresholds are allowed"),
+            Locale::ZhCn => format!("最多可设置 {MAX_THRESHOLDS} 个低电量阈值"),
+            Locale::Tr => format!("En fazla {MAX_THRESHOLDS} pil eşiği olabilir"),
+        });
     }
     cfg.battery.thresholds.push(pct);
     cfg.battery.thresholds.sort_unstable_by(|a, b| b.cmp(a));
@@ -1261,8 +1320,26 @@ mod tests {
         let mut st = EditState::new(Config::default());
         assert!(st.cfg.profiles.is_empty());
         st.create_profile("Günlük", None).unwrap();
-        assert_eq!(st.cfg.default_profile, "Günlük");
+        assert_eq!(
+            st.cfg.default_profile, "",
+            "creating first profile on empty config must stay local until explicitly set as default"
+        );
         assert_eq!(st.selected, "Günlük");
+        st.set_default("Günlük");
+        assert_eq!(st.cfg.default_profile, "Günlük");
+
+        crate::i18n::with_locale(crate::i18n::Locale::En, || {
+            assert_eq!(
+                st.create_profile("", None).unwrap_err(),
+                "Profile name cannot be empty"
+            );
+        });
+        crate::i18n::with_locale(crate::i18n::Locale::ZhCn, || {
+            assert_eq!(
+                st.create_profile("Günlük", None).unwrap_err(),
+                "已存在名为“Günlük”的配置"
+            );
+        });
 
         let mut empty = EditState::new(Config::default());
         empty.set_battery_notify(false);

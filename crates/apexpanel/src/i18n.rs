@@ -159,6 +159,67 @@ pub fn pick<'a>(en: &'a str, zh: &'a str, tr: &'a str) -> &'a str {
     }
 }
 
+pub const BUILTIN_DEFAULT_NAMES: [&str; 3] = ["Varsayılan", "Default", "默认"];
+
+pub fn is_builtin_default_name(name: &str) -> bool {
+    BUILTIN_DEFAULT_NAMES.contains(&name.trim())
+}
+
+pub fn default_profile_name() -> &'static str {
+    pick("Default", "默认", "Varsayılan")
+}
+
+/// Maps a stored profile name to its UI display label: built-in default names localize to the
+/// current UI language unless another profile in `all_raw` already uses that target name.
+pub fn display_profile_name<'a>(raw: &'a str, all_raw: &[String]) -> &'a str {
+    if is_builtin_default_name(raw) {
+        let target = default_profile_name();
+        if target == raw || !all_raw.iter().any(|n| n == target) {
+            return target;
+        }
+    }
+    raw
+}
+
+pub fn battery_alert_summary(notify: bool, thresholds: &[u8]) -> String {
+    if !notify || thresholds.is_empty() {
+        return pick(
+            "Low-battery alerts are off.",
+            "低电量提醒已关闭。",
+            "Düşük pil bildirimleri kapalı.",
+        )
+        .into();
+    }
+    match locale() {
+        Locale::En => match thresholds {
+            [a] => format!("Alert at {a}%."),
+            [a, b] => format!("Alerts at {a}% and {b}%."),
+            many => {
+                let head: Vec<String> = many[..many.len() - 1]
+                    .iter()
+                    .map(|v| format!("{v}%"))
+                    .collect();
+                format!("Alerts at {}, and {}%.", head.join(", "), many[many.len() - 1])
+            }
+        },
+        Locale::ZhCn => {
+            let list: Vec<String> = thresholds.iter().map(|v| format!("{v}%")).collect();
+            format!("电量降至 {} 时提醒。", list.join("、"))
+        }
+        Locale::Tr => match thresholds {
+            [a] => format!("%{a} düzeyinde bildirim."),
+            [a, b] => format!("%{a} ve %{b} düzeylerinde bildirim."),
+            many => {
+                let head: Vec<String> = many[..many.len() - 1]
+                    .iter()
+                    .map(|v| format!("%{v}"))
+                    .collect();
+                format!("{} ve %{} düzeylerinde bildirim.", head.join(", "), many[many.len() - 1])
+            }
+        },
+    }
+}
+
 /// Turkish locative suffix for slots 1..=5 (`D7`: scoped strictly to `Locale::Tr`).
 pub fn turkish_slot_locative(slot1: u8) -> &'static str {
     match slot1 {

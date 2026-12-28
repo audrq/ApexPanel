@@ -10,7 +10,7 @@ pub(crate) mod devopts;
 mod filedlg;
 mod keys;
 mod keys_page;
-mod model;
+pub(crate) mod model;
 mod mouse_page;
 mod overview_page;
 mod profiles_page;
@@ -70,24 +70,27 @@ pub(super) fn sync_model<T: Clone + PartialEq + 'static>(
     }
 }
 
-/// Sayfa başlığındaki profil açılır listesini ve seçili sırasını eşitler.
+/// Sayfa başlığındaki profil açılır listesini (yerelleştirilmiş gösterim adlarıyla) ve seçili sırasını eşitler.
 pub(super) fn sync_profile_list(
     current_model: slint::ModelRc<slint::SharedString>,
     set_model: impl FnOnce(slint::ModelRc<slint::SharedString>),
     set_index: impl FnOnce(i32),
-    names: &[String],
-    selected: &str,
+    raw_names: &[String],
+    selected_raw: &str,
 ) {
     use slint::Model;
-    let shared: Vec<slint::SharedString> = names.iter().map(|n| n.as_str().into()).collect();
+    let shared: Vec<slint::SharedString> = raw_names
+        .iter()
+        .map(|n| crate::i18n::display_profile_name(n, raw_names).into())
+        .collect();
     let current: Vec<slint::SharedString> = current_model.iter().collect();
     if current != shared {
         set_model(slint::ModelRc::new(slint::VecModel::from(shared)));
     }
     set_index(
-        names
+        raw_names
             .iter()
-            .position(|n| n == selected)
+            .position(|n| n == selected_raw)
             .map_or(-1, |i| i as i32),
     );
 }
@@ -197,7 +200,9 @@ impl Shell {
     pub fn ok_data(res: Result<PipeResponse, ClientError>) -> Result<serde_json::Value, String> {
         match res {
             Err(e) => Err(e.to_string()),
-            Ok(r) if !r.ok => Err(r.error.unwrap_or_else(|| "bilinmeyen hata".into())),
+            Ok(r) if !r.ok => Err(r.error.unwrap_or_else(|| {
+                crate::i18n::pick("unknown error", "未知错误", "bilinmeyen hata").into()
+            })),
             Ok(r) => Ok(r.data.unwrap_or_default()),
         }
     }
@@ -436,7 +441,18 @@ impl Shell {
         keys_page::refresh(&win, loaded, &names, &st.selected, st.profile());
         let active = self.active_profile.borrow();
         profiles_page::refresh(&win, &st, &active, loaded);
-        let strip = view::profile_strip(&st.selected, &active).unwrap_or_default();
+        let sel_disp = crate::i18n::display_profile_name(&st.selected, &names);
+        let act_disp = if active.is_empty() {
+            ""
+        } else {
+            crate::i18n::display_profile_name(&active, &names)
+        };
+        let strip = if st.selected == *active {
+            None
+        } else {
+            view::profile_strip(sel_disp, act_disp)
+        }
+        .unwrap_or_default();
         win.global::<ShellState>().set_strip_text(strip.into());
         drop(active);
         screen_page::refresh(self, &win, &st, loaded);
@@ -670,9 +686,21 @@ impl Shell {
             *self.active_profile.borrow_mut() = active;
             if let Some(w) = self.win.upgrade() {
                 let st = self.state.borrow();
+                let names = st.profile_names();
                 let act = self.active_profile.borrow();
                 profiles_page::refresh(&w, &st, &act, self.loaded.get());
-                let strip = view::profile_strip(&st.selected, &act).unwrap_or_default();
+                let sel_disp = crate::i18n::display_profile_name(&st.selected, &names);
+                let act_disp = if act.is_empty() {
+                    ""
+                } else {
+                    crate::i18n::display_profile_name(&act, &names)
+                };
+                let strip = if st.selected == *act {
+                    None
+                } else {
+                    view::profile_strip(sel_disp, act_disp)
+                }
+                .unwrap_or_default();
                 w.global::<ShellState>().set_strip_text(strip.into());
             }
         }
@@ -2250,6 +2278,19 @@ mod tests {
         about_page::install(&sh, &win);
         win.show().unwrap();
 
+        let synced_status = StatusData {
+            connected: true,
+            mouse_awake: true,
+            battery: Some(85),
+            active_profile: "Varsayılan".into(),
+            dpi_stages: vec![0, 800, 1000, 0, 0, 0, 0, 0],
+            active_stage: 2,
+            via_receiver: Some(true),
+            read_failed: false,
+            ..StatusData::default()
+        };
+        sh.handle_status(Ok(synced_status.clone()));
+
         // Canlı dil geçişi SpinBox taslağını ve kirli (dirty) durumu bozmamalı.
         sh.set_spin_draft(
             model::SpinTarget::MouseStage {
@@ -2282,7 +2323,31 @@ mod tests {
             with_locale(loc, || {
                 sh.apply_locale(loc);
                 assert!(slint::select_bundled_translation(loc.slint_code()).is_ok());
+                sh.handle_status(Ok(synced_status.clone()));
+                sh.set_apply(view::Apply::Applied {
+                    hour: 14,
+                    minute: 30,
+                });
                 sh.refresh_all();
+
+                let expected_def = match loc {
+                    Locale::En => "Default",
+                    Locale::ZhCn => "默认",
+                    Locale::Tr => "Varsayılan",
+                };
+                {
+                    use slint::Model;
+                    assert_eq!(
+                        win.global::<MouseState>()
+                            .get_profile_names()
+                            .row_data(0)
+                            .unwrap()
+                            .as_str(),
+                        expected_def,
+                        "built-in default profile must localize in UI while preserving underlying storage"
+                    );
+                }
+                assert_eq!(sh.state.borrow().cfg.profiles[0].name, "Varsayılan");
 
                 for (scale_tag, scale) in [("100pct", 1.0f32), ("150pct", 1.5f32)] {
                     let pw = (1046.0 * scale).round() as u32;
@@ -2317,12 +2382,56 @@ mod tests {
                                 sh.refresh_all();
                                 let non_silent = super::test_platform::render_rgba(pw, ph);
                                 non_silent
-                                    .save(dir.join(format!("{tag}_{scale_tag}_application_nonsilent.png")))
+                                    .save(dir.join(format!(
+                                        "{tag}_{scale_tag}_application_nonsilent.png"
+                                    )))
                                     .unwrap();
+                                sh.state.borrow_mut().set_autostart(false);
+                                sh.refresh_all();
+                                let autostart_off = super::test_platform::render_rgba(pw, ph);
+                                autostart_off
+                                    .save(dir.join(format!(
+                                        "{tag}_{scale_tag}_application_autostart_off.png"
+                                    )))
+                                    .unwrap();
+                                sh.state.borrow_mut().set_autostart(true);
                                 sh.state.borrow_mut().set_autostart_silent(true);
                                 sh.refresh_all();
                             }
                         }
+                    }
+
+                    // Dock-only + zero-profile fixture: stand connected, mouse asleep, profiles = [].
+                    if let Some(dir) = &out_dir {
+                        let saved_edit = sh.state.borrow().clone();
+                        *sh.state.borrow_mut() = EditState::new(Config {
+                            language: saved_edit.cfg.language,
+                            ..Config::default()
+                        });
+                        sh.handle_status(Ok(StatusData {
+                            connected: true,
+                            mouse_awake: false,
+                            via_receiver: Some(true),
+                            ..StatusData::default()
+                        }));
+                        sh.set_apply(view::Apply::Idle);
+                        sh.refresh_all();
+                        for (idx, suffix) in [
+                            (1, "mouse_dock_only_empty"),
+                            (4, "screen_dock_only_empty"),
+                        ] {
+                            win.global::<ShellState>().set_page(idx);
+                            let img = super::test_platform::render_rgba(pw, ph);
+                            img.save(dir.join(format!("{tag}_{scale_tag}_{suffix}.png")))
+                                .unwrap();
+                        }
+                        *sh.state.borrow_mut() = saved_edit;
+                        sh.handle_status(Ok(synced_status.clone()));
+                        sh.set_apply(view::Apply::Applied {
+                            hour: 14,
+                            minute: 30,
+                        });
+                        sh.refresh_all();
                     }
                 }
             });

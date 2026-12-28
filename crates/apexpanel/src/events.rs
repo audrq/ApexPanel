@@ -14,6 +14,7 @@ pub const WM_APP_EVENT: u32 = WM_APP + 1;
 pub struct DeviceStatus {
     pub connected: bool,
     pub mouse_awake: bool,
+    pub read_failed: bool,
     pub dpi_stages: Vec<u32>,
     pub active_stage: u8,
     /// Bağlantı alıcı üzerinden: stand ekranı var.

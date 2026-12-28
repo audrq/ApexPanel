@@ -249,7 +249,7 @@ component SlotPicker inherits HorizontalLayout {
             accessible-enabled: self.selectable;
             accessible-label: self.present
                 ? @tr("Slot {}, filled", i + 1)
-                : @tr("Slot {}, empty", i + 1);
+                : @tr("Slot {}, no local preview (device content unknown)", i + 1);
             accessible-action-default => {
                 if (self.selectable) { ScreenState.slot-picked(i); }
             }
@@ -279,11 +279,12 @@ component SlotPicker inherits HorizontalLayout {
             if !box.present: Text {
                 width: 100%;
                 height: 100%;
-                text: @tr("empty");
+                text: @tr("No preview");
                 color: #808080;
-                font-size: 11px;
+                font-size: 10px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                wrap: word-wrap;
                 accessible-role: none;
             }
             Rectangle {
@@ -346,7 +347,9 @@ component SlotPicker inherits HorizontalLayout {
             background: #000000;
             forward-focus: gif-fs;
             accessible-role: image;
-            accessible-label: self.present ? @tr("GIF, filled") : @tr("GIF, empty");
+            accessible-label: self.present
+                ? @tr("GIF, filled")
+                : @tr("GIF, no local preview (device content unknown)");
 
             changed hov => {
                 if (self.hov) {
@@ -373,11 +376,12 @@ component SlotPicker inherits HorizontalLayout {
             if !gif-box.present: Text {
                 width: 100%;
                 height: 100%;
-                text: @tr("empty");
+                text: @tr("No preview");
                 color: #808080;
-                font-size: 11px;
+                font-size: 10px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                wrap: word-wrap;
                 accessible-role: none;
             }
             Rectangle {

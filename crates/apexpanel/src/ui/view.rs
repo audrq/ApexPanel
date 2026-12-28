@@ -88,7 +88,9 @@ pub fn conn_view(r: &Result<StatusData, ClientError>) -> ConnView {
             overview_sub: absent_sub.into(),
         },
         Ok(st) => {
-            let title = if st.mouse_awake {
+            let title = if st.read_failed {
+                pick("Read error", "读取异常", "Okuma hatası")
+            } else if st.mouse_awake {
                 pick("Connected", "已连接", "Bağlı")
             } else {
                 pick("Mouse asleep", "鼠标休眠中", "Fare uyuyor")
@@ -104,7 +106,13 @@ pub fn conn_view(r: &Result<StatusData, ClientError>) -> ConnView {
                 Some(false) => pick("Wired", "有线连接", "Kablolu"),
                 None => "—",
             };
-            let overview_sub = if st.mouse_awake {
+            let overview_sub = if st.read_failed {
+                pick(
+                    "Connected, but mouse settings could not be read.",
+                    "已连接，但无法解析鼠标返回的参数。",
+                    "Bağlı, ancak fare ayarları okunamadı.",
+                )
+            } else if st.mouse_awake {
                 pick(
                     "AJ159 APEX connected and ready.",
                     "AJ159 APEX 已连接并就绪。",
@@ -533,13 +541,13 @@ pub fn send_line(i: &SendIn) -> (String, i32) {
     } else {
         let text = match locale() {
             Locale::En => format!(
-                "Slot {slot1} is empty. Dock flash has limited write endurance; avoid frequent uploads."
+                "Slot {slot1}: no local preview (device content unknown). Dock flash has limited write endurance; avoid frequent uploads."
             ),
             Locale::ZhCn => format!(
-                "槽位 {slot1} 为空。底座闪存写入寿命有限，请勿频繁上传。"
+                "槽位 {slot1} 无本地预览（设备已有内容未知）。底座闪存写入寿命有限，请勿频繁上传。"
             ),
             Locale::Tr => format!(
-                "Yuva {slot1} boş. Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
+                "Yuva {slot1} için yerel önizleme yok (cihazdaki içerik bilinmiyor). Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
             ),
         };
         (text, 1)
@@ -1084,8 +1092,14 @@ mod tests {
                 ..si()
             })
             .0,
-            "Yuva 3 boş. Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
+            "Yuva 3 için yerel önizleme yok (cihazdaki içerik bilinmiyor). Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
         );
+
+        let mut rf = st(true, false, Some(70), Some(true));
+        rf.read_failed = true;
+        let cv_rf = conn_view(&Ok(rf));
+        assert_eq!(cv_rf.title, "Okuma hatası");
+        assert_eq!(cv_rf.overview_sub, "Bağlı, ancak fare ayarları okunamadı.");
     }
 
     #[test]

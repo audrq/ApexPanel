@@ -879,15 +879,19 @@ pub(crate) fn install_with(
 
     progress(Phase::Registering);
     if let Err(e) = register_uninstall(&target, &dir) {
-        errors.push(format!("Kaldırma kaydı yazılamadı: {e}"));
+        errors.push(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not write uninstall registry entry: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法写入卸载注册表项：{e}"),
+            crate::i18n::Locale::Tr => format!("Kaldırma kaydı yazılamadı: {e}"),
+        });
     }
-    if let Err(e) = apply_autostart_file(&config::app_dir().join("config.toml"), opts.autostart) {
+    if let Err(e) = sync_installer_autostart(
+        &config::app_dir().join("config.toml"),
+        opts.autostart,
+        &target,
+        &mut autostart::Win32RunBackend,
+    ) {
         errors.push(e);
-    }
-    if errors.is_empty() {
-        if let Err(e) = autostart::set(opts.autostart, &target) {
-            errors.push(format!("Açılışta başlatma ayarlanamadı: {e}"));
-        }
     }
     // Kısayol/kayıt adımı hata verse de arka plan başlatılır.
     if let Err(e) = spawn_background(&target, &dir) {
@@ -897,6 +901,34 @@ pub(crate) fn install_with(
         return Err(e);
     }
     Ok(target)
+}
+
+/// `config.toml` ile `HKCU\...\Run` kaydını birlikte eşitler (kısayol hatalarından bağımsız):
+/// `config.toml` güncellendiyse `Run` kaydı mutlaka denenir; `Run` başarısızsa `config.toml` eski baytlarına geri alınır.
+fn sync_installer_autostart(
+    cfg_path: &Path,
+    want: bool,
+    target: &Path,
+    backend: &mut dyn autostart::RunBackend,
+) -> Result<(), String> {
+    let prev_bytes = std::fs::read(cfg_path).ok();
+    apply_autostart_file(cfg_path, want)?;
+    if let Err(e) = autostart::set_with(backend, want, target) {
+        match prev_bytes {
+            Some(bytes) => {
+                let _ = std::fs::write(cfg_path, bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(cfg_path);
+            }
+        }
+        return Err(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not update Windows startup: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法更新开机启动项：{e}"),
+            crate::i18n::Locale::Tr => format!("Açılışta başlatma ayarlanamadı: {e}"),
+        });
+    }
+    Ok(())
 }
 
 fn uninstall() -> Result<(), String> {
@@ -1843,5 +1875,33 @@ mod tests {
             r"C:\Users\U\AppData\Local\Programs\ApexPanel\apexpanel.exe"
         ));
         assert!(!is_apexpanel_image(r"C:\Windows\System32\notepad.exe"));
+    }
+
+    #[test]
+    fn sync_installer_autostart_couples_to_config_and_rolls_back_on_run_failure() {
+        let t = TmpDir::new("inst-run-sync");
+        let cfg_path = t.0.join("config.toml");
+        let exe = Path::new(r"C:\Users\Test\AppData\Local\Programs\ApexPanel\apexpanel.exe");
+        let initial = "# kullanıcı yorumu\nautostart = false\n";
+        std::fs::write(&cfg_path, initial).unwrap();
+
+        // Even after a prior non-fatal shortcut failure in the installer, `sync_installer_autostart`
+        // updates both config.toml and Run entry together.
+        let mut ok_run = autostart::fake::MemoryRun::default();
+        sync_installer_autostart(&cfg_path, true, exe, &mut ok_run).unwrap();
+        assert!(std::fs::read_to_string(&cfg_path).unwrap().contains("autostart = true"));
+        assert!(ok_run.value.as_deref().unwrap().contains("--autostart"));
+
+        // If Run registration fails, config.toml rolls back to its exact prior bytes (comments intact).
+        let mut fail_run = autostart::fake::MemoryRun {
+            value: None,
+            fail_writes: true,
+        };
+        std::fs::write(&cfg_path, initial).unwrap();
+        let err = crate::i18n::with_locale(crate::i18n::Locale::En, || {
+            sync_installer_autostart(&cfg_path, true, exe, &mut fail_run).unwrap_err()
+        });
+        assert!(err.contains("Could not update Windows startup"), "{err}");
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), initial);
     }
 }

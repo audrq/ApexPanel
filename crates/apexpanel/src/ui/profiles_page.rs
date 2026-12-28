@@ -374,7 +374,7 @@ pub fn refresh(win: &AppWindow, st: &model::EditState, active_profile: &str, loa
         .profiles
         .iter()
         .map(|p| ProfileRow {
-            name: p.name.as_str().into(),
+            name: crate::i18n::display_profile_name(&p.name, &names).into(),
             subline: subline(cfg, &p.name).into(),
             is_active: active_profile == p.name,
         })
@@ -382,8 +382,18 @@ pub fn refresh(win: &AppWindow, st: &model::EditState, active_profile: &str, loa
     super::sync_model(g.get_profiles(), &rows);
 
     let sel = names.iter().position(|n| *n == st.selected);
+    let shown_sel = if st.selected.is_empty() {
+        ""
+    } else {
+        crate::i18n::display_profile_name(&st.selected, &names)
+    };
+    let shown_def = if cfg.default_profile.is_empty() {
+        ""
+    } else {
+        crate::i18n::display_profile_name(&cfg.default_profile, &names)
+    };
     g.set_selected_index(sel.map_or(-1, |i| i as i32));
-    g.set_selected_name(st.selected.as_str().into());
+    g.set_selected_name(shown_sel.into());
     g.set_selected_is_default(sel.is_some() && cfg.default_profile == st.selected);
     g.set_selected_is_pinned(
         sel.is_some() && cfg.pinned_profile.as_deref() == Some(st.selected.as_str()),
@@ -391,8 +401,8 @@ pub fn refresh(win: &AppWindow, st: &model::EditState, active_profile: &str, loa
     g.set_selected_on_mouse(
         sel.is_some() && !active_profile.is_empty() && active_profile == st.selected,
     );
-    g.set_default_name(cfg.default_profile.as_str().into());
-    g.set_default_hint(super::view::default_hint(&cfg.default_profile).into());
+    g.set_default_name(shown_def.into());
+    g.set_default_hint(super::view::default_hint(shown_def).into());
 
     let games: Vec<GameRow> = cfg
         .games
