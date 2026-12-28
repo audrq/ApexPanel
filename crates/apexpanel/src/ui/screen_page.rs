@@ -598,9 +598,7 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
     match image {
         Some(p) => {
             if sh.screen.picture_path.borrow().as_deref() != Some(p) {
-                let dims = apex_screen::load_image(Path::new(p))
-                    .ok()
-                    .map(|img| (img.width(), img.height()));
+                let dims = apex_screen::image_dimensions(Path::new(p)).ok();
                 sh.screen.picture_size.set(dims);
                 *sh.screen.picture_path.borrow_mut() = Some(p.to_string());
             }

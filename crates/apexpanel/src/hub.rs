@@ -102,11 +102,41 @@ const PIPE_TIMEOUT_DEVICE: std::time::Duration = std::time::Duration::from_secs(
 const PIPE_TIMEOUT_RESTORE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Arayüzden gelen config'te hub'ın yönettiği alanları (yedek yolu, kablolu yazma) mevcut
-/// değerinde tutar: arayüz bunları göstermez/değiştirmez, eski kopyası değişikliğin üzerine
-/// yazmamalı (`wired_write` yalnızca `config.toml`'dan ve uygulama yeniden başlayınca değişir).
+/// değerinde tutar; ayrıca arayüz henüz profil yokken açılıp yalnızca yerel ayar kaydettiyse
+/// bu sırada arka planın içe aktardığı `FirstProfile` silinmez.
 fn keep_hub_owned(new: &mut Config, cur: &Config) {
     new.backup_path = cur.backup_path.clone();
     new.wired_write = cur.wired_write;
+    if new.profiles.is_empty() && !cur.profiles.is_empty() {
+        new.profiles = cur.profiles.clone();
+        if new.profile(&cur.default_profile).is_some() {
+            new.default_profile = cur.default_profile.clone();
+        }
+        if new.pinned_profile.is_none() {
+            new.pinned_profile = cur.pinned_profile.clone();
+        }
+    }
+}
+
+/// `SetConfig` sonrasında fare profilinin yeniden değerlendirilip değerlendirilmeyeceğini belirler:
+/// `(active_profile_sifirlansin_mi, evaluate_foreground_calissin_mi)`.
+/// Yalnızca yerel ayarlar (ekran, pil/OSD, açılış, dil, geçiş gecikmesi) değiştiyse fareye
+/// gereksiz `ApplyProfile` gönderilmez.
+fn should_reevaluate_mouse(old: &Config, new: &Config, active: Option<&str>) -> (bool, bool) {
+    if new.profiles.is_empty() {
+        return (active.is_some(), false);
+    }
+    let routing_changed = old.default_profile != new.default_profile
+        || old.pinned_profile != new.pinned_profile
+        || old.games != new.games;
+    let active_changed = match active {
+        Some(name) => {
+            old.profile(name) != new.profile(name)
+                || (old.default_profile == name) != (new.default_profile == name)
+        }
+        None => old.profiles != new.profiles || routing_changed,
+    };
+    (active_changed, active_changed || routing_changed)
 }
 
 /// Boru isteği süre içinde cevaplanmadığında dönen ileti.
@@ -710,10 +740,16 @@ impl Hub {
         }
         foreground::set_delay(new.switch_delay_ms);
         self.alerter = BatteryAlerter::new(&new.battery.thresholds);
+        let (reset_active, eval_mouse) =
+            should_reevaluate_mouse(&self.cfg, &new, self.active_profile.as_deref());
         self.cfg = new;
         self.config_broken = false;
-        self.active_profile = None;
-        self.evaluate_foreground();
+        if reset_active {
+            self.active_profile = None;
+        }
+        if eval_mouse {
+            self.evaluate_foreground();
+        }
         self.refresh_tray();
         PipeResponse::ok(serde_json::json!({ "config": &self.cfg, "warnings": warnings }))
     }
@@ -1254,6 +1290,51 @@ mod tests {
         let mut off = Config::default();
         keep_hub_owned(&mut off, &Config::default());
         assert!(!off.wired_write);
+
+        // Arayüz boş profil listesiyle yerel ayar kaydederken arka planda FirstProfile gelmişse ezilmez.
+        let imported = Config {
+            profiles: vec![crate::config::Profile::default()],
+            ..Config::default()
+        };
+        let mut ui_empty = Config {
+            autostart: false,
+            ..Config::default()
+        };
+        keep_hub_owned(&mut ui_empty, &imported);
+        assert_eq!(ui_empty.profiles.len(), 1);
+        assert!(!ui_empty.autostart);
+    }
+
+    #[test]
+    fn local_only_config_saves_do_not_trigger_mouse_reevaluation() {
+        let base = Config {
+            profiles: vec![crate::config::Profile::default()],
+            ..Config::default()
+        };
+        let mut local_edit = base.clone();
+        local_edit.autostart = !base.autostart;
+        local_edit.battery.notify = false;
+        local_edit.osd.duration_ms = 2500;
+        local_edit.switch_delay_ms = 1500;
+        local_edit.screen.clock_sync = false;
+        assert_eq!(
+            should_reevaluate_mouse(&base, &local_edit, Some("Varsayılan")),
+            (false, false)
+        );
+
+        let mut dpi_edit = base.clone();
+        dpi_edit.profiles[0].report_rate_hz = 2000;
+        assert_eq!(
+            should_reevaluate_mouse(&base, &dpi_edit, Some("Varsayılan")),
+            (true, true)
+        );
+
+        let mut pin_edit = base.clone();
+        pin_edit.pinned_profile = Some("Varsayılan".into());
+        assert_eq!(
+            should_reevaluate_mouse(&base, &pin_edit, Some("Varsayılan")),
+            (false, true)
+        );
     }
 
     #[test]

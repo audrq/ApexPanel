@@ -8,7 +8,7 @@ use super::{AppWindow, KeyRow, KeysState, Shell};
 use crate::config::Profile;
 use crate::ipc::PipeRequest;
 use apex_proto::keys::{is_supported, USER_KEYS};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
@@ -453,20 +453,16 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 }
 
 /// Durumu arayüze yazar (yalnızca değişen satırlara dokunulur).
-pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Profile>) {
+pub fn refresh(win: &AppWindow, loaded: bool, names: &[String], selected: &str, p: Option<&Profile>) {
     let g = win.global::<KeysState>();
+    g.set_loaded(loaded);
     g.set_ready(p.is_some());
-
-    let shared: Vec<SharedString> = names.iter().map(|n| n.as_str().into()).collect();
-    let current: Vec<SharedString> = g.get_profile_names().iter().collect();
-    if current != shared {
-        g.set_profile_names(ModelRc::new(VecModel::from(shared)));
-    }
-    g.set_profile_index(
-        names
-            .iter()
-            .position(|n| n == selected)
-            .map_or(-1, |i| i as i32),
+    super::sync_profile_list(
+        g.get_profile_names(),
+        |m| g.set_profile_names(m),
+        |i| g.set_profile_index(i),
+        names,
+        selected,
     );
 
     let pending_flags = PENDING.with(Cell::get);
@@ -502,20 +498,7 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
             }
         })
         .collect();
-
-    let model = g.get_rows();
-    if let Some(vm) = model.as_any().downcast_ref::<VecModel<KeyRow>>() {
-        for (i, row) in rows.iter().enumerate() {
-            if i >= vm.row_count() {
-                vm.push(row.clone());
-            } else if vm.row_data(i).as_ref() != Some(row) {
-                vm.set_row_data(i, row.clone());
-            }
-        }
-        while vm.row_count() > rows.len() {
-            vm.remove(vm.row_count() - 1);
-        }
-    }
+    super::sync_model(g.get_rows(), &rows);
 }
 
 #[cfg(test)]

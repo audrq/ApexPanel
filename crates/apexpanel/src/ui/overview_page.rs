@@ -1,10 +1,8 @@
 //! "Genel bakış" sayfasının Slint ↔ `EditState` / `StatusData` bağlantısı.
 
-use super::{
-    model, mouse_page, profiles_page, view, AppWindow, OverviewProfile, OverviewState, Shell,
-};
+use super::{model, mouse_page, profiles_page, view, AppWindow, OverviewProfile, OverviewState, Shell};
 use crate::ipc::StatusData;
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 use std::rc::Rc;
 
 const MAX_PROFILES: usize = 5;
@@ -51,32 +49,17 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
 }
 
-fn sync_vec<T: Clone + PartialEq + 'static>(model: ModelRc<T>, items: Vec<T>) {
-    let Some(vm) = model.as_any().downcast_ref::<VecModel<T>>() else {
-        return;
-    };
-    for (i, item) in items.iter().enumerate() {
-        if i >= vm.row_count() {
-            vm.push(item.clone());
-        } else if vm.row_data(i).as_ref() != Some(item) {
-            vm.set_row_data(i, item.clone());
-        }
-    }
-    while vm.row_count() > items.len() {
-        vm.remove(vm.row_count() - 1);
-    }
-}
-
 /// Genel bakış kartlarını yapılandırma ve son bağlantı durumundan doldurur.
 pub fn refresh(
     win: &AppWindow,
     st: &model::EditState,
     status: Option<&StatusData>,
     conn: &view::ConnView,
+    loaded: bool,
 ) {
     let g = win.global::<OverviewState>();
     let names = st.profile_names();
-    g.set_ready(!names.is_empty());
+    g.set_ready(loaded);
     g.set_subtitle(conn.overview_sub.as_str().into());
 
     // Pil kartı.
@@ -106,10 +89,8 @@ pub fn refresh(
         .flatten()
         .map(|p| p.dpi_stages.as_slice())
         .unwrap_or_else(|| status.map(|s| s.dpi_stages.as_slice()).unwrap_or(&[]));
-    sync_vec(
-        g.get_stages(),
-        stages.iter().map(|&d| d as i32).collect(),
-    );
+    let stages_i32: Vec<i32> = stages.iter().map(|&d| d as i32).collect();
+    super::sync_model(g.get_stages(), &stages_i32);
     let active_stage = match (conn.connected, status) {
         (true, Some(s))
             if stages
@@ -143,7 +124,7 @@ pub fn refresh(
             }
         })
         .collect();
-    sync_vec(g.get_profiles(), profiles);
+    super::sync_model(g.get_profiles(), &profiles);
     g.set_profile_total(names.len() as i32);
     g.set_pinned(
         conn.connected && !active.is_empty() && st.cfg.pinned_profile.as_deref() == Some(active),

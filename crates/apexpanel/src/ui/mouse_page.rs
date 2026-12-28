@@ -4,7 +4,7 @@
 use super::{model, view, AppWindow, MouseState, Shell, StageRow};
 use crate::config::{Profile, SLEEP_MAX_S};
 use crate::ipc::PipeRequest;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 use std::rc::Rc;
 
 /// Açılır listedeki tarama hızları (sıra, `rate-index`).
@@ -220,20 +220,16 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 }
 
 /// Durumu arayüze yazar (yalnızca değişen değerler dokunulur).
-pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Profile>) {
+pub fn refresh(win: &AppWindow, loaded: bool, names: &[String], selected: &str, p: Option<&Profile>) {
     let g = win.global::<MouseState>();
+    g.set_loaded(loaded);
     g.set_ready(p.is_some());
-
-    let shared: Vec<SharedString> = names.iter().map(|n| n.as_str().into()).collect();
-    let current: Vec<SharedString> = g.get_profile_names().iter().collect();
-    if current != shared {
-        g.set_profile_names(ModelRc::new(VecModel::from(shared)));
-    }
-    g.set_profile_index(
-        names
-            .iter()
-            .position(|n| n == selected)
-            .map_or(-1, |i| i as i32),
+    super::sync_profile_list(
+        g.get_profile_names(),
+        |m| g.set_profile_names(m),
+        |i| g.set_profile_index(i),
+        names,
+        selected,
     );
 
     let default = Profile::default();
@@ -241,24 +237,15 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
     let stages: &[u32] = if names.is_empty() { &[] } else { &p.dpi_stages };
     let enabled_n = apex_proto::enabled_stage_count(stages);
 
-    let rows = g.get_stages();
-    if let Some(vm) = rows.as_any().downcast_ref::<VecModel<StageRow>>() {
-        for (i, &d) in stages.iter().enumerate() {
-            let row = StageRow {
-                dpi: if d == 0 { 800 } else { d as i32 },
-                pos: view::dpi_to_slider(if d == 0 { 800 } else { d }),
-                slot_enabled: d != 0,
-            };
-            if i >= vm.row_count() {
-                vm.push(row);
-            } else if vm.row_data(i).as_ref() != Some(&row) {
-                vm.set_row_data(i, row);
-            }
-        }
-        while vm.row_count() > stages.len() {
-            vm.remove(vm.row_count() - 1);
-        }
-    }
+    let stage_rows: Vec<StageRow> = stages
+        .iter()
+        .map(|&d| StageRow {
+            dpi: if d == 0 { 800 } else { d as i32 },
+            pos: view::dpi_to_slider(if d == 0 { 800 } else { d }),
+            slot_enabled: d != 0,
+        })
+        .collect();
+    super::sync_model(g.get_stages(), &stage_rows);
     g.set_active_stage(i32::from(p.active_stage));
     g.set_can_add_stage(enabled_n < crate::config::MAX_STAGES);
     g.set_can_remove_stage(enabled_n > 1);

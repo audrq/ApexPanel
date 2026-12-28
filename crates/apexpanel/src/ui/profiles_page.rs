@@ -4,7 +4,7 @@
 
 use super::{filedlg, keys_page, model, AppWindow, GameRow, ProfileRow, ProfilesState, Shell};
 use crate::ipc::PipeRequest;
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -266,23 +266,6 @@ pub(super) fn send_pin(sh: &Rc<Shell>, name: Option<String>) {
     );
 }
 
-/// Modeli yalnızca değişen satırlara dokunarak `rows` ile eşitler.
-fn sync_rows<T: Clone + PartialEq + 'static>(model: ModelRc<T>, rows: Vec<T>) {
-    let Some(vm) = model.as_any().downcast_ref::<VecModel<T>>() else {
-        return;
-    };
-    for (i, row) in rows.iter().enumerate() {
-        if i >= vm.row_count() {
-            vm.push(row.clone());
-        } else if vm.row_data(i).as_ref() != Some(row) {
-            vm.set_row_data(i, row.clone());
-        }
-    }
-    while vm.row_count() > rows.len() {
-        vm.remove(vm.row_count() - 1);
-    }
-}
-
 /// Profilin muted alt satırı: "Varsayılan", "Sabit", "N oyun"; hiçbiri yoksa oyun uyarısı.
 fn subline(cfg: &crate::config::Config, name: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -303,10 +286,11 @@ fn subline(cfg: &crate::config::Config, name: &str) -> String {
 }
 
 /// Durumu arayüze yazar. `active_profile` farede şu an etkin olan profil (yoksa boş).
-pub fn refresh(win: &AppWindow, st: &model::EditState, active_profile: &str) {
+pub fn refresh(win: &AppWindow, st: &model::EditState, active_profile: &str, loaded: bool) {
     let g = win.global::<ProfilesState>();
     let cfg = &st.cfg;
     let names = st.profile_names();
+    g.set_loaded(loaded);
     g.set_ready(!names.is_empty());
 
     let rows: Vec<ProfileRow> = cfg
@@ -318,7 +302,7 @@ pub fn refresh(win: &AppWindow, st: &model::EditState, active_profile: &str) {
             is_active: active_profile == p.name,
         })
         .collect();
-    sync_rows(g.get_profiles(), rows);
+    super::sync_model(g.get_profiles(), &rows);
 
     let sel = names.iter().position(|n| *n == st.selected);
     g.set_selected_index(sel.map_or(-1, |i| i as i32));
@@ -341,7 +325,7 @@ pub fn refresh(win: &AppWindow, st: &model::EditState, active_profile: &str) {
             exe: b.exe.as_str().into(),
         })
         .collect();
-    sync_rows(g.get_games(), games);
+    super::sync_model(g.get_games(), &games);
 
     g.set_switch_delay(cfg.switch_delay_ms as i32);
 }

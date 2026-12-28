@@ -1,8 +1,8 @@
 // "Fare" sayfası (tasarım §4.2, §7 sözlük, maket): DPI düzeyleri ve tepki ayarları.
 import { Theme } from "../theme.slint";
 import { ShellState } from "../state.slint";
-import { Button, ComboBox, FocusRing, Icon, IconButton, Segmented, Slider, SpinBox, Toggle } from "../widgets.slint";
-import { Card, LoadingNote, PageBody, PageHeader, ProfileStrip, RadioDot, SettingRow } from "../kit.slint";
+import { Button, FocusRing, Icon, IconButton, Segmented, Slider, SpinBox, Toggle } from "../widgets.slint";
+import { Card, EmptyProfilesNote, LoadingNote, PageBody, PageHeader, ProfilePicker, ProfileStrip, RadioDot, SettingRow } from "../kit.slint";
 
 export struct StageRow {
     dpi: int,
@@ -14,6 +14,7 @@ export struct StageRow {
 // "Fare" sayfasının durumu. Rust (`ui/mouse_page.rs`) doldurur; kullanıcı değişiklikleri
 // geri çağrılarla Rust'a gider, Rust yuvarlayıp değerleri geri yazar.
 export global MouseState {
+    in property <bool> loaded: false;
     in property <bool> ready: false;
     in property <[string]> profile-names;
     in-out property <int> profile-index: 0;
@@ -255,17 +256,8 @@ export component MousePage inherits Rectangle {
             subtitle: "Hassasiyet ve tepki ayarları. Değişiklikler kendiliğinden uygulanır.";
             tier: body.tier;
 
-            Text {
-                text: "Düzenlenen profil";
-                color: Theme.muted;
-                font-size: Theme.hint-for(body.tier);
-                vertical-alignment: center;
-            }
-            ComboBox {
-                width: body.wider ? 240px : body.wide ? 210px : 180px;
-                horizontal-stretch: 0;
+            ProfilePicker {
                 tier: body.tier;
-                label: "Düzenlenen profil";
                 model: MouseState.profile-names;
                 current-index <=> MouseState.profile-index;
                 enabled: MouseState.ready;
@@ -275,7 +267,8 @@ export component MousePage inherits Rectangle {
 
         if ShellState.strip-text != "": ProfileStrip { tier: body.tier; }
 
-        if !MouseState.ready: LoadingNote { }
+        if !MouseState.loaded: LoadingNote { }
+        if MouseState.loaded && !MouseState.ready: EmptyProfilesNote { }
 
         // Geniş kademede iki sütun (%47 Hassasiyet / %53 Tepki: 1280 px'te de etiketler sarmaz),
         // dar pencerede alt alta. Tek örnekler x/y/width ile taşınır; odak ve sayı kutusu korunur.
@@ -495,16 +488,25 @@ export component MousePage inherits Rectangle {
             }
         }
 
-        // Sayfa sonu: fareden yeniden okuma.
+        // Sayfa sonu: fareden yeniden okuma (boş profilde de etkin) ve yeni profil kısayolu.
         HorizontalLayout {
             alignment: start;
+            spacing: 8px;
             read-btn := Button {
                 icon: "\u{E72C}";
-                text: MouseState.reading ? "Okunuyor…" : "Ayarları fareden yeniden oku";
+                text: MouseState.reading ? "Okunuyor…"
+                    : MouseState.ready ? "Ayarları fareden yeniden oku" : "Ayarları fareden oku";
                 flat: true;
                 tier: body.tier;
-                enabled: MouseState.ready && ShellState.connected && !MouseState.reading;
+                enabled: MouseState.loaded && ShellState.connected && !MouseState.reading;
                 clicked => { MouseState.read-clicked(); }
+            }
+            if MouseState.loaded && !MouseState.ready: Button {
+                icon: "\u{E710}";
+                text: "Yeni profil oluştur →";
+                flat: true;
+                tier: body.tier;
+                clicked => { ShellState.select-page(3); }
             }
         }
     }

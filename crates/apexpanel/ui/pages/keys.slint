@@ -2,7 +2,7 @@
 import { Theme } from "../theme.slint";
 import { ShellState } from "../state.slint";
 import { Button, CloseButton, ComboBox, ErrorText, FocusRing, Icon, Toggle } from "../widgets.slint";
-import { Card, LoadingNote, PageBody, PageHeader, ProfileStrip, SettingRow } from "../kit.slint";
+import { Card, EmptyProfilesNote, LoadingNote, PageBody, PageHeader, ProfilePicker, ProfileStrip, SettingRow } from "../kit.slint";
 
 // Bir tuş satırı. `kind` tür listesi sırasıdır (0 devre dışı, 1 fare, 2 tekerlek, 3 DPI,
 // 4 klavye, 5 medya ve Windows, 6 diğer); `sub` türün alt listesindeki sıradır.
@@ -21,6 +21,7 @@ export struct KeyRow {
 // "Tuşlar" sayfasının durumu. Rust (`ui/keys_page.rs`) doldurur; seçenek listeleri bir kez
 // Rust'tan (`ui/keys.rs`) gelir, böylece Slint'te yinelenmez.
 export global KeysState {
+    in property <bool> loaded: false;
     in property <bool> ready: false;
     in property <[string]> profile-names;
     in-out property <int> profile-index: 0;
@@ -319,17 +320,8 @@ export component KeysPage inherits Rectangle {
             subtitle: "Farenin 6 tuşuna ne yapacağını söyleyin.";
             tier: body.tier;
 
-            Text {
-                text: "Düzenlenen profil";
-                color: Theme.muted;
-                font-size: Theme.hint-for(body.tier);
-                vertical-alignment: center;
-            }
-            ComboBox {
-                width: body.wider ? 240px : body.wide ? 210px : 180px;
-                horizontal-stretch: 0;
+            ProfilePicker {
                 tier: body.tier;
-                label: "Düzenlenen profil";
                 model: KeysState.profile-names;
                 current-index <=> KeysState.profile-index;
                 enabled: KeysState.ready;
@@ -339,7 +331,8 @@ export component KeysPage inherits Rectangle {
 
         if ShellState.strip-text != "": ProfileStrip { tier: body.tier; }
 
-        if !KeysState.ready: LoadingNote { }
+        if !KeysState.loaded: LoadingNote { }
+        if KeysState.loaded && !KeysState.ready: EmptyProfilesNote { }
 
         // Geniş kademede Kart A makul genişlikte solda, yeniden okuma eylemi sağda hizalanır;
         // dar pencerede Kart A tam genişlik ve yeniden okuma tablonun altında durur.

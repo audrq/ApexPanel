@@ -49,6 +49,49 @@ const AYAR_KILIDI: &str = "Local\\ApexPanel-Ayar";
 
 use crate::wide;
 
+/// `VecModel<T>` içeriğini yalnızca değişen satırlara dokunarak eşitler.
+pub(super) fn sync_model<T: Clone + PartialEq + 'static>(
+    model: slint::ModelRc<T>,
+    items: &[T],
+) {
+    use slint::Model;
+    let Some(vm) = model.as_any().downcast_ref::<slint::VecModel<T>>() else {
+        return;
+    };
+    for (i, item) in items.iter().enumerate() {
+        if i >= vm.row_count() {
+            vm.push(item.clone());
+        } else if vm.row_data(i).as_ref() != Some(item) {
+            vm.set_row_data(i, item.clone());
+        }
+    }
+    while vm.row_count() > items.len() {
+        vm.remove(vm.row_count() - 1);
+    }
+}
+
+/// Sayfa başlığındaki profil açılır listesini ve seçili sırasını eşitler.
+pub(super) fn sync_profile_list(
+    current_model: slint::ModelRc<slint::SharedString>,
+    set_model: impl FnOnce(slint::ModelRc<slint::SharedString>),
+    set_index: impl FnOnce(i32),
+    names: &[String],
+    selected: &str,
+) {
+    use slint::Model;
+    let shared: Vec<slint::SharedString> = names.iter().map(|n| n.as_str().into()).collect();
+    let current: Vec<slint::SharedString> = current_model.iter().collect();
+    if current != shared {
+        set_model(slint::ModelRc::new(slint::VecModel::from(shared)));
+    }
+    set_index(
+        names
+            .iter()
+            .position(|n| n == selected)
+            .map_or(-1, |i| i as i32),
+    );
+}
+
 /// Bir ayar süreci (`--ui`) hâlâ çalışıyor mu?
 pub(crate) fn running() -> bool {
     mutex_exists(AYAR_KILIDI)
@@ -349,6 +392,7 @@ impl Shell {
             return;
         };
         let st = self.state.borrow();
+        let loaded = self.loaded.get();
         win.global::<ShellState>().set_dirty(st.dirty);
         let names = st.profile_names();
         overview_page::refresh(
@@ -356,18 +400,17 @@ impl Shell {
             &st,
             self.last_status.borrow().as_ref(),
             &self.last_conn.borrow(),
+            loaded,
         );
-        mouse_page::refresh(&win, &names, &st.selected, st.profile());
-        keys_page::refresh(&win, &names, &st.selected, st.profile());
+        mouse_page::refresh(&win, loaded, &names, &st.selected, st.profile());
+        keys_page::refresh(&win, loaded, &names, &st.selected, st.profile());
         let active = self.active_profile.borrow();
-        profiles_page::refresh(&win, &st, &active);
+        profiles_page::refresh(&win, &st, &active, loaded);
         let strip = view::profile_strip(&st.selected, &active).unwrap_or_default();
         win.global::<ShellState>().set_strip_text(strip.into());
         drop(active);
-        // Profil yokken (fare henüz bağlanmadı) config boştur; kaydetmek yeni profilleri silerdi.
-        let ready = self.loaded.get() && !st.cfg.profiles.is_empty();
-        screen_page::refresh(self, &win, &st, ready);
-        battery_page::refresh(&win, &st, ready);
+        screen_page::refresh(self, &win, &st, loaded);
+        battery_page::refresh(&win, &st, loaded);
         about_page::refresh(&win, &st);
         drop(st);
         self.schedule_apply(&win);
@@ -414,12 +457,6 @@ impl Shell {
     /// Config şu an kaydedilemiyorsa nedeni.
     fn blocked(&self) -> Option<String> {
         let st = self.state.borrow();
-        if st.cfg.profiles.is_empty() {
-            return Some(
-                "Henüz profil yok (fare bağlanınca oluşur); kaydedilirse profiller silinirdi."
-                    .into(),
-            );
-        }
         st.cfg
             .profiles
             .iter()
@@ -582,7 +619,7 @@ impl Shell {
             s.set_driver_conflict(st.is_some_and(|s| s.driver_conflict));
             s.set_driver_leftover(st.is_some_and(|s| s.driver_leftover));
             let edit = self.state.borrow();
-            overview_page::refresh(&w, &edit, st, &cv);
+            overview_page::refresh(&w, &edit, st, &cv, self.loaded.get());
             about_page::refresh(&w, &edit);
         }
         self.refresh_status_bar();
@@ -599,7 +636,7 @@ impl Shell {
             if let Some(w) = self.win.upgrade() {
                 let st = self.state.borrow();
                 let act = self.active_profile.borrow();
-                profiles_page::refresh(&w, &st, &act);
+                profiles_page::refresh(&w, &st, &act, self.loaded.get());
                 let strip = view::profile_strip(&st.selected, &act).unwrap_or_default();
                 w.global::<ShellState>().set_strip_text(strip.into());
             }
@@ -688,14 +725,10 @@ impl Shell {
     /// Yalnızca ekran bölümünü kaydeder (öteki sayfaların bekleyen düzenlemeleri uygulanmaz);
     /// sonucu `then`e bildirir.
     fn save_screen_then(self: &Rc<Self>, then: impl FnOnce(&Rc<Shell>, bool) + 'static) {
-        let profiles_empty = {
-            let st = self.state.borrow();
-            st.saved.profiles.is_empty()
-        };
         let refuse = if self.saving.get() {
             Some("Kayıt sürüyor; bitince yeniden deneyin.")
-        } else if profiles_empty {
-            Some("Henüz profil yok (fare bağlanınca oluşur); tasarım kaydedilemez.")
+        } else if !self.loaded.get() {
+            Some("Ayarlar henüz yüklenmedi; birkaç saniye içinde yeniden deneyin.")
         } else {
             None
         };

@@ -38,14 +38,27 @@ impl EditState {
         }
     }
 
+    /// Kayıt uçuşundayken arka planın içe aktardığı ilk profili yerel boş duruma kopyalar.
+    fn adopt_concurrent_profiles(&mut self, returned: &Config) {
+        if self.cfg.profiles.is_empty() && !returned.profiles.is_empty() {
+            self.cfg.profiles = returned.profiles.clone();
+            self.cfg.default_profile = returned.default_profile.clone();
+            if self.cfg.pinned_profile.is_none() {
+                self.cfg.pinned_profile = returned.pinned_profile.clone();
+            }
+            self.selected = default_selection(&self.cfg);
+        }
+    }
+
     /// `set_config` cevabı (seçim mümkünse korunur): gönderilen kopya hâlâ yereldekiyle aynıysa hub'ın döndürdüğü (doğrulanmış)
     /// config yerine geçer; kullanıcı bu arada düzenlemişse düzenleme korunur, `dirty` kalır.
     pub fn apply_saved(&mut self, sent: &Config, returned: Config) {
         if self.cfg == *sent {
             self.reload(returned);
         } else {
+            self.adopt_concurrent_profiles(&returned);
             self.saved = returned;
-            self.dirty = true;
+            self.dirty = self.cfg != self.saved;
         }
     }
 
@@ -69,6 +82,7 @@ impl EditState {
         if unchanged {
             self.reload(returned);
         } else {
+            self.adopt_concurrent_profiles(&returned);
             self.cfg.backup_path = returned.backup_path.clone();
             self.cfg.screen = returned.screen.clone();
             self.saved = returned;
@@ -555,6 +569,7 @@ impl EditState {
         if current {
             self.cfg.screen = returned.screen.clone();
         }
+        self.adopt_concurrent_profiles(&returned);
         self.cfg.backup_path = returned.backup_path.clone();
         self.saved = returned;
         self.dirty = self.cfg != self.saved;
@@ -588,6 +603,7 @@ fn valid_name(cfg: &Config, name: &str, except: Option<&str>) -> Result<String, 
 /// uyku süresi farenin değerinde kalır).
 pub fn create_profile(cfg: &mut Config, name: &str, from: Option<&str>) -> Result<(), String> {
     let name = valid_name(cfg, name, None)?;
+    let first = cfg.profiles.is_empty();
     let mut p = match from {
         Some(f) => cfg
             .profile(f)
@@ -599,8 +615,11 @@ pub fn create_profile(cfg: &mut Config, name: &str, from: Option<&str>) -> Resul
             ..Profile::default()
         },
     };
-    p.name = name;
+    p.name = name.clone();
     cfg.profiles.push(p);
+    if first {
+        cfg.default_profile = name;
+    }
     Ok(())
 }
 
@@ -1221,6 +1240,32 @@ mod tests {
         s2.set_switch_delay(5);
         assert_eq!(s2.cfg.switch_delay_ms, 300);
         assert!(s2.dirty);
+    }
+
+    #[test]
+    fn empty_config_first_profile_creation_and_concurrent_hub_import() {
+        let mut st = EditState::new(Config::default());
+        assert!(st.cfg.profiles.is_empty());
+        st.create_profile("Günlük", None).unwrap();
+        assert_eq!(st.cfg.default_profile, "Günlük");
+        assert_eq!(st.selected, "Günlük");
+
+        let mut empty = EditState::new(Config::default());
+        empty.set_battery_notify(false);
+        let sent = empty.auto_save_config().unwrap();
+        empty.set_osd_duration(2500);
+        let mut returned = sent.clone();
+        returned.profiles.push(Profile {
+            name: "Varsayılan".into(),
+            dpi_stages: vec![0, 800, 1000, 0, 0, 0, 0, 0],
+            active_stage: 2,
+            ..Profile::default()
+        });
+        empty.apply_auto_saved(&sent, returned);
+        assert_eq!(empty.cfg.profiles.len(), 1);
+        assert_eq!(empty.selected, "Varsayılan");
+        assert_eq!(empty.cfg.osd.duration_ms, 2500);
+        assert!(empty.dirty);
     }
 
     #[test]

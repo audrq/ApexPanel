@@ -3,7 +3,7 @@
 import { Theme } from "../theme.slint";
 import { ShellState } from "../state.slint";
 import { Button, ErrorText, FocusRing, Icon, IconButton, SpinBox, TextField, Toggle } from "../widgets.slint";
-import { Card, Chip, ChipStyle, DialogOverlay, LoadingNote, PageBody, PageHeader, Pill, SettingRow } from "../kit.slint";
+import { Card, Chip, ChipStyle, DialogOverlay, EmptyProfilesNote, LoadingNote, PageBody, PageHeader, Pill, SettingRow } from "../kit.slint";
 
 export struct ProfileRow {
     name: string,
@@ -19,6 +19,7 @@ export struct GameRow {
 // "Profiller" sayfasının durumu. Rust (`ui/profiles_page.rs`) doldurur; düzenlemeler geri
 // çağrılarla Rust'a gider, durum değişir ve değerler geri yazılır.
 export global ProfilesState {
+    in property <bool> loaded: false;
     in property <bool> ready: false;
     in property <[ProfileRow]> profiles;
     // Seçili profil (Fare sayfasındaki "düzenlenen profil" ile aynıdır).
@@ -188,12 +189,13 @@ export component ProfilesPage inherits Rectangle {
                 text: "Yeni profil";
                 primary: true;
                 tier: body.tier;
-                enabled: ProfilesState.ready;
+                enabled: ProfilesState.loaded;
                 clicked => { ProfilesState.dialog-opened(1); }
             }
         }
 
-        if !ProfilesState.ready: LoadingNote { }
+        if !ProfilesState.loaded: LoadingNote { }
+        if ProfilesState.loaded && !ProfilesState.ready: EmptyProfilesNote { }
 
         // Profil çipleri + geniş kademede iki sütunlu kart alanı (solda profil kartı, sağda
         // "Ne zaman kullanılsın?" + "Gelişmiş"). Tek örnekler x/y/width ile taşınır; odak,
@@ -585,7 +587,7 @@ export component ProfilesPage inherits Rectangle {
                         vertical-stretch: body.wide ? 1 : 0;
                         label: "Geçiş gecikmesi";
                         help: "Oyun penceresi kısa süre kapanıp açılırsa gereksiz geçiş olmasın.";
-                        enabled: ProfilesState.ready;
+                        enabled: ProfilesState.loaded;
                         tier: body.tier;
 
                         VerticalLayout {
@@ -598,7 +600,7 @@ export component ProfilesPage inherits Rectangle {
                                 minimum: 300;
                                 maximum: 10000;
                                 step-size: 100;
-                                enabled: ProfilesState.ready;
+                                enabled: ProfilesState.loaded;
                                 value <=> ProfilesState.switch-delay;
                                 edited(v) => { ProfilesState.switch-delay-changed(v); }
                                 draft-changed(t) => { ProfilesState.switch-delay-draft(t); }
