@@ -538,7 +538,11 @@ fn restore_with(
     // Kabloluda tuş matrisi yazılmaz (80 doğrulanmadı): tuşlar atlanır, yazım listesi değişmez.
     if !l.keys_writable() {
         if !b.keys.is_empty() {
-            warnings.push(format!("{}; tuşlar geri yüklenmedi", mouse::WIRED_KEYS_MSG));
+            warnings.push(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("{}; buttons were not restored", mouse::wired_keys_msg()),
+                crate::i18n::Locale::ZhCn => format!("{}；未恢复按键映射", mouse::wired_keys_msg()),
+                crate::i18n::Locale::Tr => format!("{}; tuşlar geri yüklenmedi", mouse::WIRED_KEYS_MSG),
+            });
         }
         return Ok(warnings);
     }

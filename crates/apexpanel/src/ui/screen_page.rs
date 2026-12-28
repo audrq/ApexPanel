@@ -366,7 +366,14 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                 }
             }
             SubmitVerdict::NoStand => {
-                s.info("Stand bağlı değil; bağlanınca gönderebilirsiniz.", true);
+                s.info(
+                    crate::i18n::pick(
+                        "Dock disconnected; connect it to upload.",
+                        "底座未连接，连接后即可发送。",
+                        "Stand bağlı değil; bağlanınca gönderebilirsiniz.",
+                    ),
+                    true,
+                );
             }
             SubmitVerdict::Busy | SubmitVerdict::NotReady => {}
         }
@@ -419,8 +426,22 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_clock_now(move || {
         s.request(PipeRequest::ClockSync, |sh, res| {
             match Shell::ok_data(res) {
-                Ok(_) => sh.info("Standın saati eşitlendi.", false),
-                Err(e) => sh.info(format!("Saat eşitlenemedi: {e}"), true),
+                Ok(_) => sh.info(
+                    crate::i18n::pick(
+                        "Dock clock synchronized.",
+                        "已同步底座时间。",
+                        "Standın saati eşitlendi.",
+                    ),
+                    false,
+                ),
+                Err(e) => {
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not sync clock: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法同步时间：{e}"),
+                        crate::i18n::Locale::Tr => format!("Saat eşitlenemedi: {e}"),
+                    };
+                    sh.info(msg, true);
+                }
             }
         });
     });
@@ -1244,7 +1265,12 @@ fn choose_gif(sh: &Shell, path: String) {
     g.set_gif_preview(Image::default());
     sync_send(sh);
     if let Err(e) = spawn_gif_analysis(gen, path, Arc::clone(&sh.screen.gif_gen)) {
-        reject_gif_selection(sh, format!("GIF açılamadı: {e}"));
+        let msg = match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not open GIF: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法打开 GIF：{e}"),
+            crate::i18n::Locale::Tr => format!("GIF açılamadı: {e}"),
+        };
+        reject_gif_selection(sh, msg);
     }
 }
 
@@ -1374,7 +1400,12 @@ fn apply_gif_event(event: GifEvent) {
                     GifDoneAction::RejectLocked => {
                         reject_gif_selection(
                             &sh,
-                            "GIF değiştirilemedi: gönderim ya da silme sürüyor.".into(),
+                            crate::i18n::pick(
+                                "Could not change GIF: upload or erase is in progress.",
+                                "无法更换 GIF：当前正在上传或清空闪存。",
+                                "GIF değiştirilemedi: gönderim ya da silme sürüyor.",
+                            )
+                            .into(),
                         );
                     }
                     GifDoneAction::SwitchToStatic => {
@@ -1404,7 +1435,14 @@ fn apply_gif_event(event: GifEvent) {
                         sync_send(&sh);
                     }
                 },
-                Err(e) => reject_gif_selection(&sh, format!("GIF açılamadı: {e}")),
+                Err(e) => {
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not open GIF: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法打开 GIF：{e}"),
+                        crate::i18n::Locale::Tr => format!("GIF açılamadı: {e}"),
+                    };
+                    reject_gif_selection(&sh, msg);
+                }
             }
         }
     }
@@ -1547,7 +1585,14 @@ fn drop_file(sh: &Shell, path: &Path) {
         MediaDrop::Ignore => {}
         MediaDrop::Busy => sh.info(busy_media_message(g.get_erasing()), false),
         MediaDrop::Unsupported => {
-            sh.info("Yalnızca png, jpg ve gif dosyaları kullanılabilir.", true);
+            sh.info(
+                crate::i18n::pick(
+                    "Only PNG, JPG, and GIF files are supported.",
+                    "仅支持 PNG、JPG 与 GIF 格式文件。",
+                    "Yalnızca png, jpg ve gif dosyaları kullanılabilir.",
+                ),
+                true,
+            );
         }
         MediaDrop::Accept => choose_media(sh, path.to_string_lossy().into_owned()),
     }
@@ -1630,7 +1675,14 @@ pub fn on_status_unavailable(sh: &Shell) {
         w.global::<ScreenState>().set_erasing(false);
     }
     set_busy(sh, false, 0);
-    sh.info("Arka plan bağlantısı koptu; işlem yarıda kalmış olabilir.", true);
+    sh.info(
+        crate::i18n::pick(
+            "Background connection lost; the operation may have been interrupted.",
+            "后台服务连接已断开，操作可能未完成。",
+            "Arka plan bağlantısı koptu; işlem yarıda kalmış olabilir.",
+        ),
+        true,
+    );
 }
 
 /// Gönderim/silme sürerken ekran düzenlemeleri kilitlidir.
@@ -1789,7 +1841,14 @@ fn submit(sh: &Rc<Shell>, req: PipeRequest) {
     ) {
         SubmitVerdict::Allow => {}
         SubmitVerdict::NoStand => {
-            sh.info("Stand bağlı değil; işlem gönderilmedi.", true);
+            sh.info(
+                crate::i18n::pick(
+                    "Dock disconnected; action was not sent.",
+                    "底座未连接，操作未发送。",
+                    "Stand bağlı değil; işlem gönderilmedi.",
+                ),
+                true,
+            );
             return;
         }
         SubmitVerdict::Busy | SubmitVerdict::NotReady => return,
@@ -1822,7 +1881,15 @@ fn transmit(sh: &Rc<Shell>, req: PipeRequest) {
     if !sh.stand_connected() {
         sh.screen.sending.set(false);
         set_busy(sh, false, 0);
-        set_result(sh, "Gönderilemedi: stand bağlı değil.", true);
+        set_result(
+            sh,
+            crate::i18n::pick(
+                "Upload failed: dock disconnected.",
+                "发送失败：底座未连接。",
+                "Gönderilemedi: stand bağlı değil.",
+            ),
+            true,
+        );
         return;
     }
     sh.screen

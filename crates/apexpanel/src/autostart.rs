@@ -217,6 +217,7 @@ pub fn sync(enabled: bool, exe: &Path) -> io::Result<()> {
     sync_with(&mut Win32RunBackend, enabled, exe, |p| p.exists())
 }
 
+#[cfg(test)]
 pub fn is_set(exe: &Path) -> bool {
     is_set_with(&Win32RunBackend, exe)
 }

@@ -67,9 +67,25 @@ pub trait MouseLink {
 /// Kablolu bağlantıda yazma kapalıyken kullanıcıya gösterilen ileti.
 pub const WIRED_WRITE_MSG: &str = "Kablolu bağlantıda ayar yazma henüz doğrulanmadı";
 
+pub fn wired_write_msg() -> &'static str {
+    crate::i18n::pick(
+        "Writing settings over wired connection is pending verification",
+        "有线连接下的参数写入尚待核验",
+        WIRED_WRITE_MSG,
+    )
+}
+
 /// Kablolu bağlantıda tuş matrisi yazımı (80) atlandığında gösterilen ileti.
 pub const WIRED_KEYS_MSG: &str =
     "Kablolu bağlantıda tuş atamaları yazılmaz (doğrulanmadı); tuşlara dokunulmadı";
+
+pub fn wired_keys_msg() -> &'static str {
+    crate::i18n::pick(
+        "Button bindings are not written over wired connection (pending verification); buttons were left untouched",
+        "有线连接下不下发按键映射（待核验），已保留原按键设置",
+        WIRED_KEYS_MSG,
+    )
+}
 
 /// Alıcı (stand) üzerinden röle ile.
 pub struct DongleLink(pub Transport);
@@ -208,8 +224,16 @@ pub enum MouseError {
 impl std::fmt::Display for MouseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MouseError::Asleep => f.write_str("Fare uykuda ya da menzil dışında"),
-            MouseError::Driver => f.write_str("Orijinal AJAZZ sürücüsü açık"),
+            MouseError::Asleep => f.write_str(crate::i18n::pick(
+                "Mouse is asleep or out of range",
+                "鼠标处于休眠状态或超出信号范围",
+                "Fare uykuda ya da menzil dışında",
+            )),
+            MouseError::Driver => f.write_str(crate::i18n::pick(
+                "Official AJAZZ driver is open",
+                "黑爵官方驱动已打开",
+                "Orijinal AJAZZ sürücüsü açık",
+            )),
             MouseError::Dead(m) | MouseError::Failed(m) => f.write_str(m),
         }
     }

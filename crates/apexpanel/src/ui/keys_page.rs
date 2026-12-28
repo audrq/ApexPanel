@@ -410,18 +410,31 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                     .get("keys")
                     .and_then(|k| serde_json::from_value(k.clone()).ok())
                     .unwrap_or_default();
-                keys::parse_codes(&list).ok_or_else(|| "Beklenmeyen cevap".to_string())
+                keys::parse_codes(&list).ok_or_else(|| {
+                    crate::i18n::pick("Unexpected response", "意外的响应格式", "Beklenmeyen cevap")
+                        .to_string()
+                })
             });
             let codes = match parsed {
                 Ok(codes) => match keys::validate(&codes) {
                     Ok(()) => codes,
                     Err(e) => {
-                        sh.info(format!("Okunan tuş atamaları geçersiz: {e}"), true);
+                        let msg = match crate::i18n::locale() {
+                            crate::i18n::Locale::En => format!("Read button bindings are invalid: {e}"),
+                            crate::i18n::Locale::ZhCn => format!("读取到的按键映射无效：{e}"),
+                            crate::i18n::Locale::Tr => format!("Okunan tuş atamaları geçersiz: {e}"),
+                        };
+                        sh.info(msg, true);
                         return;
                     }
                 },
                 Err(e) => {
-                    sh.info(format!("Tuş atamaları okunamadı: {e}"), true);
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not read button bindings: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法读取按键映射：{e}"),
+                        crate::i18n::Locale::Tr => format!("Tuş atamaları okunamadı: {e}"),
+                    };
+                    sh.info(msg, true);
                     return;
                 }
             };
@@ -429,21 +442,35 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                 let st = sh.state.borrow();
                 st.cfg.profile(&target).map(|p| p.keys.clone())
             };
+            let missing_msg = || match crate::i18n::locale() {
+                crate::i18n::Locale::En => {
+                    format!("Read bindings discarded: profile \"{target}\" no longer exists.")
+                }
+                crate::i18n::Locale::ZhCn => {
+                    format!("未应用读取结果：配置“{target}”已不存在。")
+                }
+                crate::i18n::Locale::Tr => {
+                    format!("Okunan atamalar uygulanmadı: \"{target}\" profili artık yok.")
+                }
+            };
             match read_guard(original.as_deref(), current.as_deref()) {
                 ReadGuard::Missing => {
-                    sh.info(
-                        format!("Okunan atamalar uygulanmadı: \"{target}\" profili artık yok."),
-                        true,
-                    );
+                    sh.info(missing_msg(), true);
                     return;
                 }
                 ReadGuard::Changed => {
-                    sh.info(
-                        format!(
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!(
+                            "Read bindings discarded: buttons for profile \"{target}\" changed in the meantime."
+                        ),
+                        crate::i18n::Locale::ZhCn => format!(
+                            "未应用读取结果：配置“{target}”的按键设置在此期间已修改。"
+                        ),
+                        crate::i18n::Locale::Tr => format!(
                             "Okunan atamalar uygulanmadı: \"{target}\" profilinin tuşları bu sırada değişti."
                         ),
-                        true,
-                    );
+                    };
+                    sh.info(msg, true);
                     return;
                 }
                 ReadGuard::Apply => {}
@@ -453,18 +480,20 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                 clear_pending();
             }
             if !change_named(sh, &target, |p| p.keys = hex.clone()) {
-                sh.info(
-                    format!("Okunan atamalar uygulanmadı: \"{target}\" profili artık yok."),
-                    true,
-                );
+                sh.info(missing_msg(), true);
                 return;
             }
             LAST_READ.with(|l| *l.borrow_mut() = Some(hex));
             let warn = warning_for(&codes);
+            let ok = crate::i18n::pick(
+                "Button bindings read.",
+                "已读取按键映射。",
+                "Tuş atamaları okundu.",
+            );
             if warn.is_empty() {
-                sh.info("Tuş atamaları okundu.", false);
+                sh.info(ok, false);
             } else {
-                sh.info(format!("Tuş atamaları okundu. {warn}"), true);
+                sh.info(format!("{ok} {warn}"), true);
             }
         });
     });

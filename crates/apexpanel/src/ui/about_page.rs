@@ -31,19 +31,28 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                 win.global::<AboutState>().set_restoring(false);
             }
             match Shell::ok_data(res) {
-                Err(e) => sh.info(format!("Yedek geri yüklenemedi: {e}"), true),
+                Err(e) => {
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not restore backup: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法从备份恢复：{e}"),
+                        crate::i18n::Locale::Tr => format!("Yedek geri yüklenemedi: {e}"),
+                    };
+                    sh.info(msg, true);
+                }
                 Ok(d) => {
                     let warnings: Vec<String> = d
                         .get("warnings")
                         .and_then(|w| serde_json::from_value(w.clone()).ok())
                         .unwrap_or_default();
+                    let ok = crate::i18n::pick(
+                        "Backup restored",
+                        "已从备份恢复",
+                        "Yedek geri yüklendi",
+                    );
                     if warnings.is_empty() {
-                        sh.info("Yedek geri yüklendi", false);
+                        sh.info(ok, false);
                     } else {
-                        sh.info(
-                            format!("Yedek geri yüklendi. {}", warnings.join(" · ")),
-                            false,
-                        );
+                        sh.info(format!("{ok}. {}", warnings.join(" · ")), false);
                     }
                 }
             }
@@ -52,10 +61,29 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_start_background_clicked(move || {
-        match std::env::current_exe().map_err(|e| format!("Program yolu bulunamadı: {e}")) {
+        let exe_res = std::env::current_exe().map_err(|e| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Executable path not found: {e}"),
+            crate::i18n::Locale::ZhCn => format!("未找到程序路径：{e}"),
+            crate::i18n::Locale::Tr => format!("Program yolu bulunamadı: {e}"),
+        });
+        match exe_res {
             Ok(exe) => match std::process::Command::new(exe).spawn() {
-                Ok(_) => s.info("Arka plan başlatılıyor…", false),
-                Err(e) => s.info(format!("Arka plan başlatılamadı: {e}"), true),
+                Ok(_) => s.info(
+                    crate::i18n::pick(
+                        "Starting background service…",
+                        "正在启动后台服务…",
+                        "Arka plan başlatılıyor…",
+                    ),
+                    false,
+                ),
+                Err(e) => {
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not start background service: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法启动后台服务：{e}"),
+                        crate::i18n::Locale::Tr => format!("Arka plan başlatılamadı: {e}"),
+                    };
+                    s.info(msg, true);
+                }
             },
             Err(e) => s.info(e, true),
         }
@@ -80,13 +108,25 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
 
     let s = sh.clone();
     g.on_uninstall_clicked(move || {
-        match std::env::current_exe().map_err(|e| format!("Program yolu bulunamadı: {e}")) {
+        let exe_res = std::env::current_exe().map_err(|e| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Executable path not found: {e}"),
+            crate::i18n::Locale::ZhCn => format!("未找到程序路径：{e}"),
+            crate::i18n::Locale::Tr => format!("Program yolu bulunamadı: {e}"),
+        });
+        match exe_res {
             Ok(exe) => match std::process::Command::new(exe)
                 .args(uninstall_args())
                 .spawn()
             {
                 Ok(_) => {}
-                Err(e) => s.info(format!("Kaldırma sihirbazı başlatılamadı: {e}"), true),
+                Err(e) => {
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not launch uninstaller: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法启动卸载向导：{e}"),
+                        crate::i18n::Locale::Tr => format!("Kaldırma sihirbazı başlatılamadı: {e}"),
+                    };
+                    s.info(msg, true);
+                }
             },
             Err(e) => s.info(e, true),
         }

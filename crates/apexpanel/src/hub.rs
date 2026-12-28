@@ -429,7 +429,12 @@ impl Hub {
     /// Stand ekranına şu an yazılabilir mi (değilse nedeni).
     fn screen_ready(&self) -> Result<(), String> {
         if self.device_tx.is_none() {
-            return Err("Aygıt işçisi çalışmıyor".into());
+            return Err(crate::i18n::pick(
+                "Device worker is not running",
+                "设备后台线程未运行",
+                "Aygıt işçisi çalışmıyor",
+            )
+            .into());
         }
         if self.driver_conflict {
             return Err(UploadError::DriverRunning.to_string());
@@ -437,15 +442,27 @@ impl Hub {
         match &self.device {
             Some(d) if d.screen => Ok(()),
             Some(d) if d.connected => Err(UploadError::NotDongle.to_string()),
-            _ => Err("Stand bağlı değil".into()),
+            _ => Err(crate::i18n::pick(
+                "Dock is not connected",
+                "底座未连接",
+                "Stand bağlı değil",
+            )
+            .into()),
         }
     }
 
     fn send_job(&mut self, job: ScreenJob) {
         self.send_cmd(DeviceCmd::Screen(job));
         if self.device_tx.is_none() {
-            self.screen
-                .finish(Err("Aygıt işçisi çalışmıyor".into()), None);
+            self.screen.finish(
+                Err(crate::i18n::pick(
+                    "Device worker is not running",
+                    "设备后台线程未运行",
+                    "Aygıt işçisi çalışmıyor",
+                )
+                .into()),
+                None,
+            );
         }
     }
 
@@ -636,13 +653,27 @@ impl Hub {
             PipeRequest::SetConfig { config } => self.set_config(*config),
             PipeRequest::ApplyProfile { name } => {
                 if self.cfg.profile(&name).is_none() {
-                    PipeResponse::err(format!("Profil bulunamadı: {name}"))
+                    PipeResponse::err(match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Profile not found: {name}"),
+                        crate::i18n::Locale::ZhCn => format!("未找到配置：{name}"),
+                        crate::i18n::Locale::Tr => format!("Profil bulunamadı: {name}"),
+                    })
                 } else if self
                     .cfg
                     .profile(&name)
                     .is_some_and(|p| !p.has_usable_dpi())
                 {
-                    PipeResponse::err(format!("Profil '{name}' uygulanamaz: DPI listesi boş"))
+                    PipeResponse::err(match crate::i18n::locale() {
+                        crate::i18n::Locale::En => {
+                            format!("Cannot apply profile '{name}': DPI list is empty")
+                        }
+                        crate::i18n::Locale::ZhCn => {
+                            format!("无法应用配置“{name}”：无启用的 DPI 档位")
+                        }
+                        crate::i18n::Locale::Tr => {
+                            format!("Profil '{name}' uygulanamaz: DPI listesi boş")
+                        }
+                    })
                 } else {
                     self.apply_profile(name);
                     PipeResponse::ok_empty()
@@ -650,7 +681,11 @@ impl Hub {
             }
             PipeRequest::Pin { name } => match name {
                 Some(n) if self.cfg.profile(&n).is_none() => {
-                    PipeResponse::err(format!("Profil bulunamadı: {n}"))
+                    PipeResponse::err(match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Profile not found: {n}"),
+                        crate::i18n::Locale::ZhCn => format!("未找到配置：{n}"),
+                        crate::i18n::Locale::Tr => format!("Profil bulunamadı: {n}"),
+                    })
                 }
                 name => {
                     self.cfg.pinned_profile = name;
@@ -722,13 +757,35 @@ impl Hub {
                 self.dispatch(r)
             }
             PipeRequest::ClockSync => {
+                let worker_dead = || {
+                    crate::i18n::pick(
+                        "Device worker is not running",
+                        "设备后台线程未运行",
+                        "Aygıt işçisi çalışmıyor",
+                    )
+                };
                 let r = self.screen_ready().and_then(|()| {
                     if self.screen.busy() {
-                        return Err("Yükleme sürüyor".into());
+                        return Err(crate::i18n::pick(
+                            "Upload in progress",
+                            "正在上传中",
+                            "Yükleme sürüyor",
+                        )
+                        .into());
                     }
-                    self.clock
-                        .manual(std::time::Instant::now())
-                        .map_err(|s| format!("Saat az önce eşitlendi; {s} sn bekleyin"))
+                    self.clock.manual(std::time::Instant::now()).map_err(|s| {
+                        match crate::i18n::locale() {
+                            crate::i18n::Locale::En => {
+                                format!("Clock was just synced; wait {s} s")
+                            }
+                            crate::i18n::Locale::ZhCn => {
+                                format!("刚刚同步过时间，请等待 {s} 秒")
+                            }
+                            crate::i18n::Locale::Tr => {
+                                format!("Saat az önce eşitlendi; {s} sn bekleyin")
+                            }
+                        }
+                    })
                 });
                 match r {
                     Err(e) => PipeResponse::err(e),
@@ -737,7 +794,7 @@ impl Hub {
                         if self.device_tx.is_some() {
                             return;
                         }
-                        PipeResponse::err("Aygıt işçisi çalışmıyor")
+                        PipeResponse::err(worker_dead())
                     }
                 }
             }
@@ -751,7 +808,11 @@ impl Hub {
                     Some(tx) if tx.send(cmd).is_ok() => return,
                     _ => {
                         self.device_tx = None;
-                        PipeResponse::err("Aygıt işçisi çalışmıyor")
+                        PipeResponse::err(crate::i18n::pick(
+                            "Device worker is not running",
+                            "设备后台线程未运行",
+                            "Aygıt işçisi çalışmıyor",
+                        ))
                     }
                 }
             }
@@ -770,9 +831,17 @@ impl Hub {
                 .cfg_path
                 .with_file_name(format!("config.toml.bad-{}", stamp()));
             if let Err(e) = std::fs::copy(&self.cfg_path, &bad) {
-                return PipeResponse::err(format!("Bozuk ayar dosyası kopyalanamadı: {e}"));
+                return PipeResponse::err(match crate::i18n::locale() {
+                    crate::i18n::Locale::En => format!("Could not back up broken config file: {e}"),
+                    crate::i18n::Locale::ZhCn => format!("无法备份损坏的配置文件：{e}"),
+                    crate::i18n::Locale::Tr => format!("Bozuk ayar dosyası kopyalanamadı: {e}"),
+                });
             }
-            warnings.push(format!("Bozuk dosya {} olarak saklandı", bad.display()));
+            warnings.push(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("Broken file saved as {}", bad.display()),
+                crate::i18n::Locale::ZhCn => format!("已将损坏的文件备份为 {}", bad.display()),
+                crate::i18n::Locale::Tr => format!("Bozuk dosya {} olarak saklandı", bad.display()),
+            });
         }
         warnings.extend(screen_store::import_images(
             &self.cfg_path.with_file_name("screen"),
@@ -791,7 +860,11 @@ impl Hub {
             if new.autostart != self.cfg.autostart && !self.exe.as_os_str().is_empty() {
                 let _ = autostart::set(self.cfg.autostart, &self.exe);
             }
-            return PipeResponse::err(format!("Ayarlar kaydedilemedi: {e}"));
+            return PipeResponse::err(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("Could not save settings: {e}"),
+                crate::i18n::Locale::ZhCn => format!("无法保存设置：{e}"),
+                crate::i18n::Locale::Tr => format!("Ayarlar kaydedilemedi: {e}"),
+            });
         }
         foreground::set_delay(new.switch_delay_ms);
         self.alerter = BatteryAlerter::new(&new.battery.thresholds);
@@ -827,11 +900,14 @@ impl Hub {
         }
         match std::process::Command::new(&self.exe).arg("--ui").spawn() {
             Ok(c) => self.settings_child = Some(c),
-            Err(e) => tray::notify(
-                self.hwnd,
-                "ApexPanel",
-                &format!("Ayar penceresi açılamadı: {e}"),
-            ),
+            Err(e) => {
+                let msg = match crate::i18n::locale() {
+                    crate::i18n::Locale::En => format!("Could not open settings window: {e}"),
+                    crate::i18n::Locale::ZhCn => format!("无法打开设置窗口：{e}"),
+                    crate::i18n::Locale::Tr => format!("Ayar penceresi açılamadı: {e}"),
+                };
+                tray::notify(self.hwnd, "ApexPanel", &msg);
+            }
         }
     }
 

@@ -277,8 +277,22 @@ pub(super) fn apply_profile(sh: &Rc<Shell>, name: String) {
     sh.request(
         PipeRequest::ApplyProfile { name },
         move |sh, res| match Shell::ok_data(res) {
-            Ok(_) => sh.info(format!("\"{label}\" profili uygulandı."), false),
-            Err(e) => sh.info(format!("Profil uygulanamadı: {e}"), true),
+            Ok(_) => {
+                let msg = match crate::i18n::locale() {
+                    crate::i18n::Locale::En => format!("Applied profile \"{label}\"."),
+                    crate::i18n::Locale::ZhCn => format!("已应用配置“{label}”。"),
+                    crate::i18n::Locale::Tr => format!("\"{label}\" profili uygulandı."),
+                };
+                sh.info(msg, false);
+            }
+            Err(e) => {
+                let msg = match crate::i18n::locale() {
+                    crate::i18n::Locale::En => format!("Could not apply profile: {e}"),
+                    crate::i18n::Locale::ZhCn => format!("无法应用配置：{e}"),
+                    crate::i18n::Locale::Tr => format!("Profil uygulanamadı: {e}"),
+                };
+                sh.info(msg, true);
+            }
         },
     );
 }
@@ -298,13 +312,28 @@ pub(super) fn send_pin(sh: &Rc<Shell>, name: Option<String>) {
                 sh.state.borrow_mut().apply_pin(sent.clone());
                 sh.refresh_all();
                 match sent {
-                    Some(n) => sh.info(format!("\"{n}\" profili sabitlendi."), false),
-                    None => sh.info("Sabitleme kaldırıldı.", false),
+                    Some(n) => {
+                        let msg = match crate::i18n::locale() {
+                            crate::i18n::Locale::En => format!("Pinned profile \"{n}\"."),
+                            crate::i18n::Locale::ZhCn => format!("已固定配置“{n}”。"),
+                            crate::i18n::Locale::Tr => format!("\"{n}\" profili sabitlendi."),
+                        };
+                        sh.info(msg, false);
+                    }
+                    None => sh.info(
+                        crate::i18n::pick("Unpinned profile.", "已取消固定配置。", "Sabitleme kaldırıldı."),
+                        false,
+                    ),
                 }
             }
             Err(e) => {
                 sh.refresh_all();
-                sh.info(format!("Sabitlenemedi: {e}"), true);
+                let msg = match crate::i18n::locale() {
+                    crate::i18n::Locale::En => format!("Could not pin profile: {e}"),
+                    crate::i18n::Locale::ZhCn => format!("无法固定配置：{e}"),
+                    crate::i18n::Locale::Tr => format!("Sabitlenemedi: {e}"),
+                };
+                sh.info(msg, true);
             }
         },
     );

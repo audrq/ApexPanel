@@ -177,12 +177,26 @@ pub enum UploadError {
 impl fmt::Display for UploadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            UploadError::NotDongle => {
-                "Stand ekranına yalnızca alıcı (stand) üzerinden gönderilebilir"
-            }
-            UploadError::NotReady => "Stand ekranı hazır olmadı; biraz sonra yeniden deneyin",
-            UploadError::DriverRunning => "Orijinal AJAZZ sürücüsü açık",
-            UploadError::Aborted => "Yükleme durduruldu",
+            UploadError::NotDongle => crate::i18n::pick(
+                "Dock screen can only be updated via the wireless receiver (dock)",
+                "仅通过无线接收底座连接时才可更新底座屏幕",
+                "Stand ekranına yalnızca alıcı (stand) üzerinden gönderilebilir",
+            ),
+            UploadError::NotReady => crate::i18n::pick(
+                "Dock screen was not ready; please try again shortly",
+                "底座屏幕未就绪，请稍后再试",
+                "Stand ekranı hazır olmadı; biraz sonra yeniden deneyin",
+            ),
+            UploadError::DriverRunning => crate::i18n::pick(
+                "Official AJAZZ driver is open",
+                "黑爵官方驱动已打开",
+                "Orijinal AJAZZ sürücüsü açık",
+            ),
+            UploadError::Aborted => crate::i18n::pick(
+                "Upload aborted",
+                "上传已中止",
+                "Yükleme durduruldu",
+            ),
             UploadError::Device(m) | UploadError::Invalid(m) => m,
         })
     }

@@ -559,7 +559,12 @@ impl Shell {
                             }
                             Err(e) => {
                                 sh.set_apply(view::Apply::Failed);
-                                sh.info_retry(format!("Uygulanamadı: {e}"));
+                                let msg = match crate::i18n::locale() {
+                                    crate::i18n::Locale::En => format!("Could not apply: {e}"),
+                                    crate::i18n::Locale::ZhCn => format!("无法应用：{e}"),
+                                    crate::i18n::Locale::Tr => format!("Uygulanamadı: {e}"),
+                                };
+                                sh.info_retry(msg);
                             }
                         }
                     });
@@ -700,8 +705,13 @@ impl Shell {
             sh.loading.set(false);
             let missing = matches!(res, Err(ClientError::NoServer));
             match Shell::ok_data(res).and_then(|d| {
-                serde_json::from_value::<crate::config::Config>(d)
-                    .map_err(|e| format!("Ayarlar çözülemedi: {e}"))
+                serde_json::from_value::<crate::config::Config>(d).map_err(|e| {
+                    match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not parse settings: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法解析设置：{e}"),
+                        crate::i18n::Locale::Tr => format!("Ayarlar çözülemedi: {e}"),
+                    }
+                })
             }) {
                 Ok(cfg) => {
                     if sh.saving.get() || sh.save_gen.get() != gen {
@@ -724,7 +734,14 @@ impl Shell {
                     }
                 }
                 Err(_) if missing => {}
-                Err(e) => sh.info(format!("Ayarlar yüklenemedi: {e}"), true),
+                Err(e) => {
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not load settings: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法加载设置：{e}"),
+                        crate::i18n::Locale::Tr => format!("Ayarlar yüklenemedi: {e}"),
+                    };
+                    sh.info(msg, true);
+                }
             }
         });
     }
@@ -760,9 +777,17 @@ impl Shell {
     /// sonucu `then`e bildirir.
     fn save_screen_then(self: &Rc<Self>, then: impl FnOnce(&Rc<Shell>, bool) + 'static) {
         let refuse = if self.saving.get() {
-            Some("Kayıt sürüyor; bitince yeniden deneyin.")
+            Some(crate::i18n::pick(
+                "Save in progress; please try again in a moment.",
+                "正在保存设置，请稍后再试。",
+                "Kayıt sürüyor; bitince yeniden deneyin.",
+            ))
         } else if !self.loaded.get() {
-            Some("Ayarlar henüz yüklenmedi; birkaç saniye içinde yeniden deneyin.")
+            Some(crate::i18n::pick(
+                "Settings are not loaded yet; try again in a few seconds.",
+                "设置尚未加载完成，请几秒后再试。",
+                "Ayarlar henüz yüklenmedi; birkaç saniye içinde yeniden deneyin.",
+            ))
         } else {
             None
         };
@@ -801,7 +826,11 @@ impl Shell {
                 let mut ok = false;
                 match Shell::ok_data(res) {
                     Err(e) => {
-                        let text = format!("Kaydedilemedi: {e}");
+                        let text = match crate::i18n::locale() {
+                            crate::i18n::Locale::En => format!("Could not save: {e}"),
+                            crate::i18n::Locale::ZhCn => format!("保存失败：{e}"),
+                            crate::i18n::Locale::Tr => format!("Kaydedilemedi: {e}"),
+                        };
                         sh.set_apply(view::Apply::Failed);
                         sh.info_retry(text);
                         // Arada yeni düzenleme yapıldıysa o da gönderilir; aynısı yinelenmez.
@@ -840,7 +869,14 @@ impl Shell {
                             }
                             None => {
                                 sh.set_apply(view::Apply::Failed);
-                                sh.info_retry("Kaydedildi ama cevap çözülemedi.".into());
+                                sh.info_retry(
+                                    crate::i18n::pick(
+                                        "Saved, but response could not be parsed.",
+                                        "已保存，但返回结果无法解析。",
+                                        "Kaydedildi ama cevap çözülemedi.",
+                                    )
+                                    .into(),
+                                );
                             }
                         }
                     }

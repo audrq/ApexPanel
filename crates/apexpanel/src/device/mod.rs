@@ -659,7 +659,12 @@ impl Worker {
             }
             Err(MouseError::Failed(m)) => {
                 self.gate.awake = false;
-                self.report(format!("Fare durumu okunamadı: {m}"));
+                let msg = match crate::i18n::locale() {
+                    crate::i18n::Locale::En => format!("Could not read mouse status: {m}"),
+                    crate::i18n::Locale::ZhCn => format!("无法读取鼠标状态：{m}"),
+                    crate::i18n::Locale::Tr => format!("Fare durumu okunamadı: {m}"),
+                };
+                self.report(msg);
                 false
             }
         }
@@ -717,7 +722,14 @@ impl Worker {
                 self.sink.send(AppEvent::FirstProfile(p));
             }
             Ok(None) => {}
-            Err(e) => self.on_error(e, "Fare ayarları ilk kez okunamadı"),
+            Err(e) => self.on_error(
+                e,
+                crate::i18n::pick(
+                    "Could not read initial mouse settings",
+                    "首次读取鼠标参数失败",
+                    "Fare ayarları ilk kez okunamadı",
+                ),
+            ),
         }
     }
 
@@ -781,11 +793,23 @@ impl Worker {
             Step::Asleep => self.emit_status(),
             Step::Dead(_) => self.lost(),
             Step::Conflict => self.check_driver(),
-            Step::ReadOnly => self.report(mouse::WIRED_WRITE_MSG.to_string()),
+            Step::ReadOnly => self.report(mouse::wired_write_msg().to_string()),
             Step::BackupFailed(m) => {
-                self.report(format!("Yedek alınamadı, profil yazılmadı: {m}"));
+                let msg = match crate::i18n::locale() {
+                    crate::i18n::Locale::En => format!("Backup failed; profile was not written: {m}"),
+                    crate::i18n::Locale::ZhCn => format!("备份失败，未向鼠标写入配置：{m}"),
+                    crate::i18n::Locale::Tr => format!("Yedek alınamadı, profil yazılmadı: {m}"),
+                };
+                self.report(msg);
             }
-            Step::Failed(m) => self.report(format!("Profil uygulanamadı: {m}")),
+            Step::Failed(m) => {
+                let msg = match crate::i18n::locale() {
+                    crate::i18n::Locale::En => format!("Could not apply profile: {m}"),
+                    crate::i18n::Locale::ZhCn => format!("无法应用配置：{m}"),
+                    crate::i18n::Locale::Tr => format!("Profil uygulanamadı: {m}"),
+                };
+                self.report(msg);
+            }
         }
     }
 
@@ -919,7 +943,9 @@ impl Worker {
         } else if self.gate.conflict {
             UploadError::DriverRunning
         } else {
-            UploadError::Invalid("Stand bağlı değil".into())
+            UploadError::Invalid(
+                crate::i18n::pick("Dock is not connected", "底座未连接", "Stand bağlı değil").into(),
+            )
         }
     }
 
@@ -927,11 +953,16 @@ impl Worker {
 
     fn usable(&self) -> Result<&dyn MouseLink, String> {
         if self.gate.conflict {
-            return Err("Orijinal AJAZZ sürücüsü açık; aygıt bırakıldı".into());
+            return Err(crate::i18n::pick(
+                "Official AJAZZ driver is open; device released",
+                "黑爵官方驱动已打开，已释放设备控制权",
+                "Orijinal AJAZZ sürücüsü açık; aygıt bırakıldı",
+            )
+            .into());
         }
-        self.link
-            .as_deref()
-            .ok_or_else(|| "Stand bağlı değil".to_string())
+        self.link.as_deref().ok_or_else(|| {
+            crate::i18n::pick("Dock is not connected", "底座未连接", "Stand bağlı değil").to_string()
+        })
     }
 
     fn read_settings(&mut self) -> Result<Profile, String> {
@@ -940,7 +971,14 @@ impl Worker {
             Ok((p, _, _)) => Ok(p),
             Err(e) => {
                 let text = e.to_string();
-                self.on_error(e, "Ayarlar okunamadı");
+                self.on_error(
+                    e,
+                    crate::i18n::pick(
+                        "Could not read settings",
+                        "无法读取参数",
+                        "Ayarlar okunamadı",
+                    ),
+                );
                 Err(text)
             }
         }
@@ -952,7 +990,14 @@ impl Worker {
             Ok(k) => Ok(keys::keys_json(&k)),
             Err(e) => {
                 let text = e.to_string();
-                self.on_error(e, "Tuş atamaları okunamadı");
+                self.on_error(
+                    e,
+                    crate::i18n::pick(
+                        "Could not read button bindings",
+                        "无法读取按键映射",
+                        "Tuş atamaları okunamadı",
+                    ),
+                );
                 Err(text)
             }
         }
@@ -961,22 +1006,29 @@ impl Worker {
     /// Başarıda geri yüklenemeyen parçaların uyarıları (ör. eski yedekte tuş matrisi yok).
     fn restore_backup(&mut self) -> Result<Vec<String>, String> {
         if !self.write_allowed() {
-            return Err(self
-                .usable()
-                .err()
-                .unwrap_or_else(|| "Stand bağlı değil".into()));
+            return Err(self.usable().err().unwrap_or_else(|| {
+                crate::i18n::pick("Dock is not connected", "底座未连接", "Stand bağlı değil").into()
+            }));
         }
         let path = self
             .backup_path
             .clone()
             .map(PathBuf::from)
             .filter(|p| p.is_file())
-            .ok_or_else(|| "Geri yüklenecek yedek yok".to_string())?;
+            .ok_or_else(|| {
+                crate::i18n::pick(
+                    "No backup available to restore",
+                    "没有可恢复的备份文件",
+                    "Geri yüklenecek yedek yok",
+                )
+                .to_string()
+            })?;
         // Yazma kapısı: yedek var (yukarıda doğrulandı); yazmadan önce tek hızlı varlık sorgusu.
         let link = self.usable()?;
         if !link.writable() {
-            self.report(mouse::WIRED_WRITE_MSG.to_string());
-            return Err(mouse::WIRED_WRITE_MSG.to_string());
+            let msg = mouse::wired_write_msg().to_string();
+            self.report(msg.clone());
+            return Err(msg);
         }
         let r = mouse::read_211(link).and_then(|_| backup::restore_from(link, &path));
         match r {
@@ -990,7 +1042,14 @@ impl Worker {
             }
             Err(e) => {
                 let text = e.to_string();
-                self.on_error(e, "Yedek geri yüklenemedi");
+                self.on_error(
+                    e,
+                    crate::i18n::pick(
+                        "Could not restore backup",
+                        "无法恢复备份",
+                        "Yedek geri yüklenemedi",
+                    ),
+                );
                 Err(text)
             }
         }
@@ -1320,6 +1379,52 @@ mod tests {
             mouse::read_profile(&m2),
             Err(MouseError::Failed(_))
         ));
+
+        // Etkin donanım yuvası 0 dışında (ör. yuva 1) iken elle `read_profile` hiçbir SET
+        // göndermeden o yuvanın seyrek 212 ayarlarını okur; boş profilli ve fare uykudayken
+        // stand ekranı işi (`ScreenCtl` + `job_frames`) fareye hiç dokunmadan çalışır.
+        let m3 = FakeMouse::new();
+        m3.0.borrow_mut().active = 1;
+        let mut s1 = reply_212(&[0, 800, 1000, 0, 0, 0, 0, 0], 2);
+        s1[1] = 1;
+        apex_proto::apply_checksum(&mut apex_proto::Packet(s1), apex_proto::ChecksumPos::Bit7, apex_proto::ChecksumAlgo::InvertedSum);
+        m3.0.borrow_mut().o1[1] = s1;
+        let (p_slot1, _, _) = mouse::read_profile(&m3).unwrap();
+        assert_eq!(p_slot1.dpi_stages, vec![0, 800, 1000, 0, 0, 0, 0, 0]);
+        assert_eq!(p_slot1.active_stage, 2);
+        assert!(m3.sets().is_empty(), "okuma sırasında yuva değiştirilmemeli");
+
+        m3.set_asleep(true);
+        let calls_before = m3.calls();
+        let t_scr = Tmp::new("screen-only-sparse");
+        let mut sctl = crate::screen_store::ScreenCtl::new(
+            t_scr.0.clone(),
+            crate::screen_store::Now::read(),
+        );
+        let mut scfg = crate::config::ScreenCfg::default();
+        scfg.designs.push(apex_screen::Design {
+            name: "Resim".into(),
+            ..apex_screen::Design::default()
+        });
+        let out = sctl
+            .send_design(&scfg, "Resim", 0, true, true, "", crate::screen_store::Now::read())
+            .unwrap();
+        let crate::screen_store::Outcome::Upload(job, _) = out else {
+            panic!("expected upload job");
+        };
+        let (layer, frames) = job_frames(job).unwrap();
+        assert_eq!((layer, frames.len()), (0, 1));
+        assert_eq!(m3.calls(), calls_before, "ekran akışı uyuyan fareye dokunmamalı");
+        assert!(m3.sets().is_empty());
+
+        crate::i18n::with_locale(crate::i18n::Locale::ZhCn, || {
+            assert_eq!(MouseError::Asleep.to_string(), "鼠标处于休眠状态或超出信号范围");
+            assert_eq!(screen::UploadError::NotDongle.to_string(), "仅通过无线接收底座连接时才可更新底座屏幕");
+        });
+        crate::i18n::with_locale(crate::i18n::Locale::En, || {
+            assert_eq!(MouseError::Driver.to_string(), "Official AJAZZ driver is open");
+            assert_eq!(mouse::wired_write_msg(), "Writing settings over wired connection is pending verification");
+        });
     }
 
     #[test]
