@@ -2,8 +2,6 @@ import { Theme } from "../theme.slint";
 import { Button, Segmented, SpinBox, Toggle } from "../widgets.slint";
 import { Card, Chip, ChipStyle, LoadingNote, PageBody, PageHeader, SettingRow } from "../kit.slint";
 
-// "Bildirimler" sayfasının durumu. Rust (`ui/battery_page.rs`) doldurur; değişiklikler geri
-// çağrılarla Rust'a gider, `EditState` değişir ve değerler geri yazılır.
 export global BatteryState {
     in property <bool> ready: false;
     in-out property <bool> notify: true;
@@ -25,7 +23,6 @@ export global BatteryState {
 }
 
 export component BatteryPage inherits Rectangle {
-    // Geniş kademede kartlar kalan yüksekliği satır başına `row-cap` üst sınırıyla paylaşır.
     property <length> load-h: !BatteryState.ready ? 22px + body.gap : 0px;
     property <length> avail-h: max(
         0px,
@@ -42,15 +39,13 @@ export component BatteryPage inherits Rectangle {
 
     body := PageBody {
         header := PageHeader {
-            title: "Bildirimler";
-            subtitle: "Pil uyarıları ve DPI değişince ekranda çıkan gösterge.";
+            title: @tr("Notifications");
+            subtitle: @tr("Low-battery alerts and the on-screen DPI indicator.");
             tier: body.tier;
         }
 
         if !BatteryState.ready: LoadingNote { }
 
-        // Geniş kademede iki sütun; satırlar `row-cap` sınırına kadar eşit dağılır, artan yer
-        // kartın altında kalır. Tek örnekler x/y/width ile taşınır; odak ve sayı kutusu korunur.
         Rectangle {
             property <length> left-w: Math.floor((self.width - body.gap) / 2 / 1px) * 1px;
             property <length> right-w: self.width - body.gap - self.left-w;
@@ -61,7 +56,6 @@ export component BatteryPage inherits Rectangle {
                 ? max(self.pil-h, self.osd-h)
                 : self.pil-h + body.gap + self.osd-h;
 
-            // Pil uyarısı: anahtar satırı ve açıkken tek blokta seviyeler.
             pil-card := Card {
                 x: 0px;
                 y: 0px;
@@ -69,17 +63,17 @@ export component BatteryPage inherits Rectangle {
                 height: parent.pil-h;
                 tier: body.tier;
                 fill: body.wide;
-                title: "Pil uyarısı";
+                title: @tr("Battery alert");
 
                 SettingRow {
                     vertical-stretch: body.wide ? 1 : 0;
-                    label: "Pil azalınca bildir";
-                    help: "Şarj aşağıdaki seviyelere düşünce Windows bildirimi gelir.";
+                    label: @tr("Notify when battery is low");
+                    help: @tr("Shows a Windows notification when battery drops to the levels below.");
                     tier: body.tier;
                     VerticalLayout {
                         alignment: center;
                         Toggle {
-                            label: "Pil azalınca bildir";
+                            label: @tr("Notify when battery is low");
                             checked <=> BatteryState.notify;
                             enabled: BatteryState.ready;
                             tier: body.tier;
@@ -104,19 +98,18 @@ export component BatteryPage inherits Rectangle {
                         VerticalLayout {
                             spacing: body.wide ? 2px : 0px;
                             Text {
-                                text: "Uyarı seviyeleri";
+                                text: @tr("Alert levels");
                                 color: Theme.fg;
                                 font-size: Theme.text-for(body.tier);
                                 wrap: word-wrap;
                             }
                             Text {
-                                text: "Şarj bu seviyelere düşünce uyarılır. En fazla 4 seviye.";
+                                text: @tr("Alerts trigger when battery reaches these levels. Up to 4 levels.");
                                 color: Theme.muted;
                                 font-size: Theme.hint-for(body.tier);
                                 wrap: word-wrap;
                             }
                         }
-                        // Çipler + ekle grubu sığmazsa (ör. 4 seviye, 1280 px sütun) ikinci satıra sarar.
                         FlexboxLayout {
                             flex-direction: row;
                             flex-wrap: wrap;
@@ -130,7 +123,7 @@ export component BatteryPage inherits Rectangle {
                                 spacing-horizontal: 8px;
                                 spacing-vertical: 8px;
                                 for t in BatteryState.thresholds: Chip {
-                                    text: "%" + t;
+                                    text: @tr("{}%", t);
                                     style: ChipStyle.removable;
                                     removable: true;
                                     enabled: BatteryState.ready;
@@ -149,7 +142,7 @@ export component BatteryPage inherits Rectangle {
                                         width: body.wider ? 88px : body.wide ? 78px : 64px;
                                         horizontal-stretch: 0;
                                         tier: body.tier;
-                                        label: "Yeni eşik (%)";
+                                        label: @tr("New threshold (%)");
                                         minimum: 1;
                                         maximum: 100;
                                         step-size: 1;
@@ -164,7 +157,7 @@ export component BatteryPage inherits Rectangle {
                                         vertical-alignment: center;
                                     }
                                     Button {
-                                        text: "Ekle";
+                                        text: @tr("Add");
                                         tier: body.tier;
                                         enabled: BatteryState.ready && BatteryState.can-add-threshold;
                                         clicked => {
@@ -179,7 +172,6 @@ export component BatteryPage inherits Rectangle {
                 }
             }
 
-            // DPI göstergesi: açıkken süre ve konum satırları.
             osd-card := Card {
                 x: body.wide ? parent.left-w + body.gap : 0px;
                 y: body.wide ? 0px : parent.pil-h + body.gap;
@@ -187,17 +179,17 @@ export component BatteryPage inherits Rectangle {
                 height: parent.osd-h;
                 tier: body.tier;
                 fill: body.wide;
-                title: "DPI göstergesi";
+                title: @tr("DPI overlay");
 
                 SettingRow {
                     vertical-stretch: body.wide ? 1 : 0;
-                    label: "DPI değişince ekranda göster";
-                    help: "Hassasiyet düzeyi değişince ekranda kısa süre DPI değeri görünür.";
+                    label: @tr("Show on screen when DPI changes");
+                    help: @tr("Briefly displays the active DPI value when sensitivity changes.");
                     tier: body.tier;
                     VerticalLayout {
                         alignment: center;
                         Toggle {
-                            label: "DPI değişince ekranda göster";
+                            label: @tr("Show on screen when DPI changes");
                             checked <=> BatteryState.osd-enabled;
                             enabled: BatteryState.ready;
                             tier: body.tier;
@@ -211,7 +203,7 @@ export component BatteryPage inherits Rectangle {
                     spacing: 0px;
                     SettingRow {
                         vertical-stretch: body.wide ? 1 : 0;
-                        label: "Ne kadar kalsın?";
+                        label: @tr("Display duration");
                         tier: body.tier;
                         VerticalLayout {
                             alignment: center;
@@ -219,7 +211,7 @@ export component BatteryPage inherits Rectangle {
                                 width: body.wider ? 108px : body.wide ? 96px : 84px;
                                 horizontal-stretch: 0;
                                 tier: body.tier;
-                                label: "Gösterge süresi (ms)";
+                                label: @tr("Overlay duration (ms)");
                                 minimum: 500;
                                 maximum: 5000;
                                 step-size: 100;
@@ -238,13 +230,13 @@ export component BatteryPage inherits Rectangle {
                     }
                     SettingRow {
                         vertical-stretch: body.wide ? 1 : 0;
-                        label: "Nerede görünsün?";
+                        label: @tr("Screen position");
                         tier: body.tier;
                         VerticalLayout {
                             alignment: center;
                             Segmented {
-                                label: "Gösterge konumu";
-                                model: ["Alt orta", "Üst orta", "Orta"];
+                                label: @tr("Overlay position");
+                                model: [@tr("Bottom center"), @tr("Top center"), @tr("Center")];
                                 current-index <=> BatteryState.osd-position;
                                 enabled: BatteryState.ready;
                                 tier: body.tier;

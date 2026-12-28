@@ -68,6 +68,11 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
 
     let s = sh.clone();
+    g.on_language_selected(move |idx| {
+        s.select_language(crate::i18n::LanguagePref::from_index(idx));
+    });
+
+    let s = sh.clone();
     g.on_uninstall_clicked(move || {
         match std::env::current_exe().map_err(|e| format!("Program yolu bulunamadı: {e}")) {
             Ok(exe) => match std::process::Command::new(exe)
@@ -82,14 +87,24 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
 }
 
-/// Yedek etiketini ve açılışta başlatma durumunu arayüze yazar.
+/// Yedek etiketini, dili ve açılışta başlatma durumunu arayüze yazar.
 pub fn refresh(win: &AppWindow, st: &model::EditState) {
     let g = win.global::<AboutState>();
-    let label = model::backup_label(st.cfg.backup_path.as_deref());
+    let raw_label = model::backup_label(st.cfg.backup_path.as_deref());
+    let label = if st.cfg.backup_path.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+        match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Last backup: {raw_label}"),
+            crate::i18n::Locale::ZhCn => format!("最近备份：{raw_label}"),
+            crate::i18n::Locale::Tr => format!("Son yedek: {raw_label}"),
+        }
+    } else {
+        raw_label
+    };
     if g.get_backup_label().as_str() != label.as_str() {
         g.set_backup_label(label.into());
     }
     g.set_autostart(st.cfg.autostart);
+    g.set_language_index(st.cfg.language.index());
 }
 
 #[cfg(test)]

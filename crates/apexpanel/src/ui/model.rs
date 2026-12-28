@@ -294,6 +294,14 @@ impl EditState {
             self.dirty = true;
         }
     }
+
+    /// Arayüz dilini değiştirir; değişiklik varsa `dirty` işaretler.
+    pub fn set_language(&mut self, language: crate::i18n::LanguagePref) {
+        if self.cfg.language != language {
+            self.cfg.language = language;
+            self.dirty = true;
+        }
+    }
 }
 
 /// "Resim" ya da "Resim N".
@@ -737,20 +745,18 @@ pub fn set_osd_duration(cfg: &mut Config, ms: u32) {
 /// Yedek etiketi: `backup-YYYYMMDD-HHMMSS.json` adlı dosyada "14 Ara 2026, 21:07" gibi tarih,
 /// diğer adlarda (veya geçersiz ayda) yalnızca dosya adı; yedek yoksa "Henüz yedek alınmadı".
 pub fn backup_label(path: Option<&str>) -> String {
-    const MONTHS: [&str; 12] = [
-        "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara",
-    ];
     let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
-        return "Henüz yedek alınmadı".into();
+        return crate::i18n::pick("No backup yet", "尚未创建备份", "Henüz yedek alınmadı").into();
     };
     let name = file_name(path);
     match backup_stamp(name).and_then(|(year, month, day, hour, minute)| {
-        let month_name = month
-            .checked_sub(1)
-            .and_then(|i| MONTHS.get(i as usize).copied())?;
-        Some(format!(
-            "{day:02} {month_name} {year:04}, {hour:02}:{minute:02}"
-        ))
+        crate::i18n::format_backup_timestamp(
+            year as u16,
+            month as u8,
+            day as u8,
+            hour as u8,
+            minute as u8,
+        )
     }) {
         Some(formatted) => formatted,
         None => name.to_string(),

@@ -6,6 +6,7 @@ mod device;
 mod events;
 mod foreground;
 mod hub;
+mod i18n;
 mod icon;
 mod install;
 mod ipc;
@@ -87,6 +88,7 @@ fn main() {
 
     let path = config::app_dir().join("config.toml");
     let (cfg, outcome) = config::Config::load(&path);
+    i18n::set_global_locale(cfg.language.resolve());
     let exe = std::env::current_exe().unwrap_or_default();
     // Bozuk ayar dosyasında varsayılan değerler kayıt defterine yansıtılmaz.
     if !exe.as_os_str().is_empty() && !matches!(outcome, config::LoadOutcome::Broken(_)) {

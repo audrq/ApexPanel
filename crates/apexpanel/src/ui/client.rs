@@ -18,11 +18,24 @@ pub enum ClientError {
 
 impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use crate::i18n::{locale, pick, Locale};
         match self {
-            ClientError::NoServer => write!(f, "Arka plan çalışmıyor"),
-            ClientError::Busy => write!(f, "Boru meşgul"),
-            ClientError::Io(e) => write!(f, "Bağlantı hatası: {e}"),
-            ClientError::Protocol(e) => write!(f, "Beklenmeyen cevap: {e}"),
+            ClientError::NoServer => write!(
+                f,
+                "{}",
+                pick("Background service is not running", "后台服务未运行", "Arka plan çalışmıyor")
+            ),
+            ClientError::Busy => write!(f, "{}", pick("IPC pipe is busy", "通信管道繁忙", "Boru meşgul")),
+            ClientError::Io(e) => match locale() {
+                Locale::En => write!(f, "Connection error: {e}"),
+                Locale::ZhCn => write!(f, "连接错误：{e}"),
+                Locale::Tr => write!(f, "Bağlantı hatası: {e}"),
+            },
+            ClientError::Protocol(e) => match locale() {
+                Locale::En => write!(f, "Unexpected response: {e}"),
+                Locale::ZhCn => write!(f, "响应格式异常：{e}"),
+                Locale::Tr => write!(f, "Beklenmeyen cevap: {e}"),
+            },
         }
     }
 }

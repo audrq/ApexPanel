@@ -28,11 +28,17 @@ pub fn close_dialog(win: &AppWindow) {
 const SAVE_FIRST: &str =
     "Kaydedilmemiş değişiklik var: uygulanmasını bekleyin (ekran ayarları için \"Kaydet\").";
 
-/// Kaydedilmemiş değişiklik varsa uyarı verip `true` döner.
 fn unsaved_blocks(sh: &Shell) -> bool {
     let dirty = sh.state.borrow().dirty;
     if dirty {
-        sh.info(SAVE_FIRST, true);
+        sh.info(
+            crate::i18n::pick(
+                "You have unsaved changes: wait for auto-save (or click \"Save\" for screen edits).",
+                "存在未保存的修改：请等待自动保存完成（屏幕修改请点击“保存”）。",
+                SAVE_FIRST,
+            ),
+            true,
+        );
     }
     dirty
 }
@@ -56,12 +62,18 @@ fn truncate_name(s: String) -> String {
 }
 
 fn open_dialog(sh: &Rc<Shell>, mode: i32) {
+    use crate::i18n::{locale, pick, Locale};
     let Some(win) = sh.win.upgrade() else { return };
     let sel = selected_name(sh);
     DIALOG_TARGET.with(|t| *t.borrow_mut() = sel.clone());
     let Some(sel) = sel else {
         if mode == DIALOG_NEW {
-            set_dialog(&win, mode, "Yeni profilin adı:", "");
+            set_dialog(
+                &win,
+                mode,
+                pick("New profile name:", "新配置名称：", "Yeni profilin adı:"),
+                "",
+            );
         }
         return;
     };
@@ -69,16 +81,38 @@ fn open_dialog(sh: &Rc<Shell>, mode: i32) {
         DIALOG_NEW => set_dialog(
             &win,
             mode,
-            "Yeni profilin adı (varsayılan ayarlarla açılır):",
+            pick(
+                "New profile name (starts with default settings):",
+                "新配置名称（以默认参数创建）：",
+                "Yeni profilin adı (varsayılan ayarlarla açılır):",
+            ),
             "",
         ),
-        DIALOG_COPY => set_dialog(
-            &win,
-            mode,
-            &format!("\"{sel}\" profilinin kopyası için ad:"),
-            &truncate_name(format!("{sel} kopya")),
-        ),
-        DIALOG_RENAME => set_dialog(&win, mode, &format!("\"{sel}\" profilinin yeni adı:"), &sel),
+        DIALOG_COPY => {
+            let (title, suggested) = match locale() {
+                Locale::En => (
+                    format!("Name for copy of \"{sel}\":"),
+                    truncate_name(format!("{sel} copy")),
+                ),
+                Locale::ZhCn => (
+                    format!("“{sel}”副本的名称："),
+                    truncate_name(format!("{sel} 副本")),
+                ),
+                Locale::Tr => (
+                    format!("\"{sel}\" profilinin kopyası için ad:"),
+                    truncate_name(format!("{sel} kopya")),
+                ),
+            };
+            set_dialog(&win, mode, &title, &suggested);
+        }
+        DIALOG_RENAME => {
+            let title = match locale() {
+                Locale::En => format!("New name for \"{sel}\":"),
+                Locale::ZhCn => format!("“{sel}”的新名称："),
+                Locale::Tr => format!("\"{sel}\" profilinin yeni adı:"),
+            };
+            set_dialog(&win, mode, &title, &sel);
+        }
         DIALOG_DELETE => {
             let n = sh
                 .state
@@ -88,10 +122,20 @@ fn open_dialog(sh: &Rc<Shell>, mode: i32) {
                 .iter()
                 .filter(|g| g.profile == sel)
                 .count();
-            let mut t = format!("\"{sel}\" profili silinsin mi?");
-            if n > 0 {
-                t.push_str(&format!(" Ona bağlı {n} oyun bağı da silinir."));
-            }
+            let t = match locale() {
+                Locale::En if n > 0 => {
+                    format!("Delete profile \"{sel}\"? {n} bound game(s) will also be removed.")
+                }
+                Locale::En => format!("Delete profile \"{sel}\"?"),
+                Locale::ZhCn if n > 0 => {
+                    format!("确定删除配置“{sel}”？关联的 {n} 个程序绑定也将一并移除。")
+                }
+                Locale::ZhCn => format!("确定删除配置“{sel}”？"),
+                Locale::Tr if n > 0 => {
+                    format!("\"{sel}\" profili silinsin mi? Ona bağlı {n} oyun bağı da silinir.")
+                }
+                Locale::Tr => format!("\"{sel}\" profili silinsin mi?"),
+            };
             set_dialog(&win, mode, &t, "");
         }
         _ => {}
@@ -266,21 +310,25 @@ pub(super) fn send_pin(sh: &Rc<Shell>, name: Option<String>) {
     );
 }
 
-/// Profilin muted alt satırı: "Varsayılan", "Sabit", "N oyun"; hiçbiri yoksa oyun uyarısı.
 fn subline(cfg: &crate::config::Config, name: &str) -> String {
+    use crate::i18n::{locale, pick, Locale};
     let mut parts: Vec<String> = Vec::new();
     if cfg.default_profile == name {
-        parts.push("Varsayılan".into());
+        parts.push(pick("Default", "默认", "Varsayılan").into());
     }
     if cfg.pinned_profile.as_deref() == Some(name) {
-        parts.push("Sabit".into());
+        parts.push(pick("Pinned", "已固定", "Sabit").into());
     }
     let n = cfg.games.iter().filter(|g| g.profile == name).count();
     if n > 0 {
-        parts.push(format!("{n} oyun"));
+        parts.push(match locale() {
+            Locale::En => format!("{n} app(s)"),
+            Locale::ZhCn => format!("{n} 个程序"),
+            Locale::Tr => format!("{n} oyun"),
+        });
     }
     if parts.is_empty() {
-        parts.push("Oyun eklenmemiş".into());
+        parts.push(pick("No bound apps", "未绑定程序", "Oyun eklenmemiş").into());
     }
     parts.join(" · ")
 }

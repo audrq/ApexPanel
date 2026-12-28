@@ -191,10 +191,15 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             }) {
                 Ok(m) => {
                     sh.reset_spin_inputs();
+                    let ok_msg = crate::i18n::pick(
+                        "Mouse settings read.",
+                        "已读取鼠标设置。",
+                        "Fare ayarları okundu.",
+                    );
                     if target.is_empty() && sh.state.borrow().cfg.profiles.is_empty() {
                         sh.state.borrow_mut().import_first_profile(m);
                         sh.refresh_all();
-                        sh.info("Fare ayarları okundu.", false);
+                        sh.info(ok_msg, false);
                     } else {
                         let dest = if target.is_empty() {
                             sh.state.borrow().selected.clone()
@@ -202,18 +207,31 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                             target.clone()
                         };
                         if change_named(sh, &dest, |p| fill_from_mouse(p, m)) {
-                            sh.info("Fare ayarları okundu.", false);
+                            sh.info(ok_msg, false);
                         } else {
-                            sh.info(
-                                format!(
-                                    "Okunan ayarlar uygulanmadı: \"{target}\" profili artık yok."
-                                ),
-                                true,
-                            );
+                            let gone = match crate::i18n::locale() {
+                                crate::i18n::Locale::En => {
+                                    format!("Read settings discarded: profile \"{target}\" no longer exists.")
+                                }
+                                crate::i18n::Locale::ZhCn => {
+                                    format!("未应用读取结果：配置“{target}”已不存在。")
+                                }
+                                crate::i18n::Locale::Tr => {
+                                    format!("Okunan ayarlar uygulanmadı: \"{target}\" profili artık yok.")
+                                }
+                            };
+                            sh.info(gone, true);
                         }
                     }
                 }
-                Err(e) => sh.info(format!("Fareden okunamadı: {e}"), true),
+                Err(e) => {
+                    let err_msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not read from mouse: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法从鼠标读取：{e}"),
+                        crate::i18n::Locale::Tr => format!("Fareden okunamadı: {e}"),
+                    };
+                    sh.info(err_msg, true);
+                }
             }
         });
     });

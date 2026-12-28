@@ -318,7 +318,7 @@ export component Chip inherits Rectangle {
     forward-focus: fs;
     accessible-role: button;
     accessible-enabled: root.enabled;
-    accessible-label: root.remove-only ? root.text + " kaldır" : root.text;
+    accessible-label: root.remove-only ? @tr("Remove {}", root.text) : root.text;
     accessible-action-default => {
         if (!root.enabled) {
             return;
@@ -384,7 +384,7 @@ export component Chip inherits Rectangle {
                 height: 100%;
                 accessible-role: button;
                 accessible-enabled: root.enabled;
-                accessible-label: root.text + " kaldır";
+                accessible-label: @tr("Remove {}", root.text);
                 accessible-action-default => {
                     if (root.enabled) {
                         root.removed();
@@ -695,7 +695,7 @@ export component DialogOverlay inherits Rectangle {
 
 // Yüklenmemiş sayfanın başındaki tek yardımcı metin.
 export component LoadingNote inherits Text {
-    text: "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir.";
+    text: @tr("Settings have not loaded yet. If the background service is running, they will load in a few seconds.");
     color: Theme.muted;
     font-size: 12px;
     wrap: word-wrap;
@@ -703,7 +703,7 @@ export component LoadingNote inherits Text {
 
 // Ayarlar yüklendi ama henüz hiçbir fare profili oluşturulmamış/içe aktarılmamış.
 export component EmptyProfilesNote inherits Text {
-    text: "Henüz kayıtlı fare profili yok. Fareden mevcut ayarları okuyun ya da Profiller sayfasından yeni profil oluşturun.";
+    text: @tr("No mouse profiles saved yet. Read current settings from the mouse or create a new profile on the Profiles page.");
     color: Theme.muted;
     font-size: 12px;
     wrap: word-wrap;
@@ -720,7 +720,7 @@ export component ProfilePicker inherits HorizontalLayout {
     spacing: 8px;
     alignment: end;
     Text {
-        text: "Düzenlenen profil";
+        text: @tr("Editing profile");
         color: Theme.muted;
         font-size: Theme.hint-for(root.tier);
         vertical-alignment: center;
@@ -729,7 +729,7 @@ export component ProfilePicker inherits HorizontalLayout {
         width: root.tier >= 2 ? 240px : root.tier == 1 ? 210px : 180px;
         horizontal-stretch: 0;
         tier: root.tier;
-        label: "Düzenlenen profil";
+        label: @tr("Editing profile");
         model: root.model;
         current-index <=> root.current-index;
         enabled: root.enabled;
@@ -823,7 +823,7 @@ export component ProfileStrip inherits Rectangle {
             horizontal-stretch: 1;
         }
         Button {
-            text: "Etkinleştir";
+            text: @tr("Activate");
             flat: true;
             tier: root.tier;
             enabled: ShellState.connected;

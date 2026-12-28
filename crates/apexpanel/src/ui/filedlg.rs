@@ -40,15 +40,27 @@ pub fn active_window() -> Option<HWND> {
 /// Kullanıcıya bir `.exe` seçtirir; tam yolu döndürür, vazgeçilirse `None`. Çağıran iş
 /// parçacığını iletişim kutusu kapanana dek bloklar (modal).
 pub fn pick_exe(owner: Option<HWND>) -> Option<String> {
-    pick(owner, "Programlar (*.exe)\0*.exe\0\0", "Program seç\0")
+    let filter = crate::i18n::pick(
+        "Programs (*.exe)\0*.exe\0\0",
+        "应用程序 (*.exe)\0*.exe\0\0",
+        "Programlar (*.exe)\0*.exe\0\0",
+    );
+    let title = crate::i18n::pick("Select program\0", "选择程序\0", "Program seç\0");
+    pick(owner, filter, title)
 }
 
 pub fn pick_media(owner: Option<HWND>) -> Option<String> {
-    pick(
-        owner,
+    let filter = crate::i18n::pick(
+        "Images and GIFs (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0\0",
+        "图片与 GIF (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0\0",
         "Resim ve GIF (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0\0",
+    );
+    let title = crate::i18n::pick(
+        "Select image or GIF\0",
+        "选择图片或 GIF\0",
         "Resim ya da GIF seç\0",
-    )
+    );
+    pick(owner, filter, title)
 }
 
 /// `filter` ve `title` sıfır sonlandırmalı (filtre çift sıfırlı) olmalı.

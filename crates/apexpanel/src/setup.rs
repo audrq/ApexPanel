@@ -39,7 +39,9 @@ pub(crate) fn run(mode: SetupMode, source: &Path) -> Result<(), String> {
     }
 
     let win = SetupWindow::new().map_err(|e| format!("Kurulum penceresi açılamadı: {e}"))?;
-    crate::ui::apply_fonts(&win.global::<Theme>());
+    let loc = crate::i18n::locale();
+    let _ = slint::select_bundled_translation(loc.slint_code());
+    crate::ui::apply_fonts_for(&win.global::<Theme>(), loc);
     crate::ui::pencere_simgesi(&win);
     disable_resize(&win);
 

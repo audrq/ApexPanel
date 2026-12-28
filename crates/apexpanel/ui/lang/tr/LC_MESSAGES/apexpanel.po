@@ -1,0 +1,853 @@
+msgid ""
+msgstr ""
+"Language: tr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Cut"
+msgstr "Kes"
+
+msgid "Copy"
+msgstr "Kopyala"
+
+msgid "Paste"
+msgstr "Yapıştır"
+
+msgid "Select All"
+msgstr "Tümünü seç"
+
+msgid "Remove {}"
+msgstr "{} kaldır"
+
+msgid "Settings have not loaded yet. If the background service is running, they will load in a few seconds."
+msgstr "Ayarlar henüz yüklenmedi. Arka plan çalışıyorsa birkaç saniye içinde yüklenir."
+
+msgid "No mouse profiles saved yet. Read current settings from the mouse or create a new profile on the Profiles page."
+msgstr "Henüz kayıtlı fare profili yok. Fareden mevcut ayarları okuyun ya da Profiller sayfasından yeni profil oluşturun."
+
+msgid "Editing profile"
+msgstr "Düzenlenen profil"
+
+msgid "Activate"
+msgstr "Etkinleştir"
+
+msgid "Overview"
+msgstr "Genel bakış"
+
+msgid "Mouse"
+msgstr "Fare"
+
+msgid "Buttons"
+msgstr "Tuşlar"
+
+msgid "Profiles"
+msgstr "Profiller"
+
+msgid "Screen"
+msgstr "Ekran"
+
+msgid "Notifications"
+msgstr "Bildirimler"
+
+msgid "Application"
+msgstr "Uygulama"
+
+msgid "Version {}"
+msgstr "Sürüm {}"
+
+msgid "The official Ajazz background process (iot_driver) is still running, hiding the mouse."
+msgstr "Orijinal Ajazz programının arka plan süreci (iot_driver) açık kalmış; fare bu yüzden görünmüyor."
+
+msgid "The official Ajazz app is running — writes are paused. Close it first to continue."
+msgstr "Orijinal Ajazz programı çalışıyor — yazma durduruldu. Devam etmek için önce onu kapatın."
+
+msgid "Close process"
+msgstr "Süreci kapat"
+
+msgid "Retry"
+msgstr "Yeniden dene"
+
+msgid "Dismiss"
+msgstr "Kapat"
+
+msgid "Save"
+msgstr "Kaydet"
+
+msgid "Revert"
+msgstr "Geri al"
+
+msgid "Stage {}, {} DPI"
+msgstr "Düzey {}, {} DPI"
+
+msgid "Stage {}, Disabled"
+msgstr "Düzey {}, Kapalı"
+
+msgid "Stage {}"
+msgstr "Düzey {}"
+
+msgid "On mouse"
+msgstr "Şu an farede"
+
+msgid "Default"
+msgstr "Varsayılan"
+
+msgid "Battery"
+msgstr "Pil"
+
+msgid "Alerts at 20% and 10%."
+msgstr "%20 ve %10'da uyarı verilir."
+
+msgid "Change"
+msgstr "Değiştir"
+
+msgid "Sensitivity"
+msgstr "Hassasiyet"
+
+msgid "Profile"
+msgstr "Profil"
+
+msgid "All profiles ({}) →"
+msgstr "Tüm profiller ({}) →"
+
+msgid "Pin to this profile"
+msgstr "Bu profile sabitle"
+
+msgid "Ignores game bindings while enabled."
+msgstr "Açıkken oyunlara bakılmaz."
+
+msgid "Connection"
+msgstr "Bağlantı"
+
+msgid "Dock screen"
+msgstr "Stand ekranı"
+
+msgid "Edit screen →"
+msgstr "Ekranı değiştir →"
+
+msgid "Background"
+msgstr "Arka plan"
+
+msgid "Official Ajazz app"
+msgstr "Orijinal Ajazz programı"
+
+msgid "Running"
+msgstr "Çalışıyor"
+
+msgid "Closed"
+msgstr "Kapalı"
+
+msgid "Stage {} DPI"
+msgstr "Düzey {} DPI"
+
+msgid "Disabled"
+msgstr "Kapalı"
+
+msgid "Stage {}: remove"
+msgstr "Düzey {}: sil"
+
+msgid "Stage {}: enable"
+msgstr "Düzey {}: etkinleştir"
+
+msgid "Add stage"
+msgstr "Düzey ekle"
+
+msgid "Sensitivity and response settings. Changes are applied automatically."
+msgstr "Hassasiyet ve tepki ayarları. Değişiklikler kendiliğinden uygulanır."
+
+msgid "Sensitivity (DPI)"
+msgstr "Hassasiyet (DPI)"
+
+msgid "Up to 8 stages · checked stage is active"
+msgstr "En fazla 8 düzey · işaretli olan şu an kullanılır"
+
+msgid "Response"
+msgstr "Tepki"
+
+msgid "Polling rate (Hz)"
+msgstr "Güncelleme hızı (Hz)"
+
+msgid "How often cursor position is reported per second. Higher = smoother, drains battery faster."
+msgstr "Farenin konumu saniyede kaç kez bildirilir. Yüksek = daha akıcı, pil daha çabuk biter."
+
+msgid "Click debounce"
+msgstr "Tıklama gecikmesi"
+
+msgid "Increase if double-clicking occurs. Lower = faster response."
+msgstr "Çift tıklama sorunu olursa artırın. Düşük = daha hızlı tepki."
+
+msgid "Click debounce (ms)"
+msgstr "Tıklama gecikmesi (ms)"
+
+msgid "Lift-off distance"
+msgstr "Kaldırma yüksekliği"
+
+msgid "Height at which tracking stops when lifting the mouse. Low is recommended."
+msgstr "Fare havaya kalkınca imlecin kaç mm'de durduğu. Düşük önerilir."
+
+msgid "Low"
+msgstr "Düşük"
+
+msgid "Medium"
+msgstr "Orta"
+
+msgid "High"
+msgstr "Yüksek"
+
+msgid "Angle snapping"
+msgstr "Düz çizgi desteği"
+
+msgid "Straightens slightly curved strokes. Keep off for gaming."
+msgstr "Hafif eğri hareketleri düzeltir. Oyunlarda kapalı tutun."
+
+msgid "Idle sleep timeout (2.4G)"
+msgstr "Boşta uyku süresi (2.4G)"
+
+msgid "Mouse sleeps after this idle duration."
+msgstr "Fare bu süre sonra uyur."
+
+msgid "Uses the mouse's own value."
+msgstr "Fare kendi değerini kullanır."
+
+msgid "Idle sleep timeout (seconds)"
+msgstr "Boşta uyku süresi (saniye)"
+
+msgid "sec · 0 = never sleep"
+msgstr "sn · 0 = hiç uyuma"
+
+msgid "Reading…"
+msgstr "Okunuyor…"
+
+msgid "Re-read settings from mouse"
+msgstr "Ayarları fareden yeniden oku"
+
+msgid "Read settings from mouse"
+msgstr "Ayarları fareden oku"
+
+msgid "Create new profile →"
+msgstr "Yeni profil oluştur →"
+
+msgid "Press a key… (Esc cancels)"
+msgstr "Tuşa basın… (Esc iptal)"
+
+msgid "{}: modifier"
+msgstr "{}: değiştirici"
+
+msgid "Select key"
+msgstr "Tuş seç"
+
+msgid "{}: key"
+msgstr "{}: tuş"
+
+msgid "+ second key"
+msgstr "+ ikinci tuş"
+
+msgid "{}: second key"
+msgstr "{}: ikinci tuş"
+
+msgid "{}: clear second key"
+msgstr "{}: ikinci tuşu temizle"
+
+msgid "Configure actions for the mouse's 6 programmable buttons."
+msgstr "Farenin 6 tuşuna ne yapacağını söyleyin."
+
+msgid "Customize buttons in this profile"
+msgstr "Bu profilde tuşları değiştir"
+
+msgid "When off, the mouse's own button bindings stay untouched."
+msgstr "Kapalıyken farenin kendi tuş ayarlarına dokunulmaz."
+
+msgid "Buttons use the mouse's own bindings. Turn on the switch above to customize them."
+msgstr "Tuşlar farenin kendi ayarında. Değiştirmek için yukarıdaki anahtarı açın."
+
+msgid "Button bindings"
+msgstr "Tuş atamaları"
+
+msgid "At least one button must stay Left Click"
+msgstr "En az bir tuş Sol tık olarak kalmalı"
+
+msgid "Button"
+msgstr "Tuş"
+
+msgid "Function"
+msgstr "İşlev"
+
+msgid "Action"
+msgstr "Seçenek"
+
+msgid "{}: function"
+msgstr "{}: işlev"
+
+msgid "{}: action"
+msgstr "{}: seçenek"
+
+msgid "Re-read buttons from mouse"
+msgstr "Tuşları fareden yeniden oku"
+
+msgid "New profile"
+msgstr "Yeni profil"
+
+msgid "Duplicate profile"
+msgstr "Profili kopyala"
+
+msgid "Rename profile"
+msgstr "Adını değiştir"
+
+msgid "Profile name (up to 32 characters)"
+msgstr "Profil adı (en fazla 32 karakter)"
+
+msgid "Cancel"
+msgstr "Vazgeç"
+
+msgid "OK"
+msgstr "Tamam"
+
+msgid "Delete profile"
+msgstr "Profili sil"
+
+msgid "Delete"
+msgstr "Sil"
+
+msgid "Use separate mouse settings per game; switches automatically when a bound app opens."
+msgstr "Her oyun için ayrı fare ayarı kullanın; oyun açılınca kendiliğinden geçilir."
+
+msgid "Currently active on mouse"
+msgstr "Şu an farede kullanılıyor"
+
+msgid "Active on mouse"
+msgstr "Farede etkin"
+
+msgid "Apply to mouse"
+msgstr "Fareye uygula"
+
+msgid "Rename"
+msgstr "Adını değiştir"
+
+msgid "Duplicate"
+msgstr "Kopyala"
+
+msgid "Edit DPI on "
+msgstr "DPI için "
+
+msgid " and bindings on "
+msgstr ", tuşlar için "
+
+msgid "."
+msgstr " sayfasını kullanın."
+
+msgid "When should it activate?"
+msgstr "Ne zaman kullanılsın?"
+
+msgid "Switch to this profile when one of these programs is in focus:"
+msgstr "Bu programlardan biri açılınca bu profile geçilir:"
+
+msgid "Add program…"
+msgstr "Program ekle…"
+
+msgid "Use as default when no bound program is open"
+msgstr "Hiçbir bağlı program açık değilken varsayılan olsun"
+
+msgid "Always use this profile"
+msgstr "Her zaman bu profili kullan"
+
+msgid "Ignores game bindings and applies immediately."
+msgstr "Açıkken oyunlara bakılmaz, hemen uygulanır."
+
+msgid "Advanced — Profile switch delay"
+msgstr "Gelişmiş — Profil geçiş gecikmesi"
+
+msgid "Advanced"
+msgstr "Gelişmiş"
+
+msgid "Profile switch delay"
+msgstr "Profil geçiş gecikmesi"
+
+msgid "Switch delay"
+msgstr "Geçiş gecikmesi"
+
+msgid "Prevents rapid profile flips when a game window briefly loses focus."
+msgstr "Oyun penceresi kısa süre kapanıp açılırsa gereksiz geçiş olmasın."
+
+msgid "Switch delay (ms)"
+msgstr "Geçiş gecikmesi (ms)"
+
+msgid "Low-battery alerts and the on-screen DPI indicator."
+msgstr "Pil uyarıları ve DPI değişince ekranda çıkan gösterge."
+
+msgid "Battery alert"
+msgstr "Pil uyarısı"
+
+msgid "Notify when battery is low"
+msgstr "Pil azalınca bildir"
+
+msgid "Shows a Windows notification when battery drops to the levels below."
+msgstr "Şarj aşağıdaki seviyelere düşünce Windows bildirimi gelir."
+
+msgid "Alert levels"
+msgstr "Uyarı seviyeleri"
+
+msgid "Alerts trigger when battery reaches these levels. Up to 4 levels."
+msgstr "Şarj bu seviyelere düşünce uyarılır. En fazla 4 seviye."
+
+msgid "{}%"
+msgstr "%{}"
+
+msgid "New threshold (%)"
+msgstr "Yeni eşik (%)"
+
+msgid "Add"
+msgstr "Ekle"
+
+msgid "DPI overlay"
+msgstr "DPI göstergesi"
+
+msgid "Show on screen when DPI changes"
+msgstr "DPI değişince ekranda göster"
+
+msgid "Briefly displays the active DPI value when sensitivity changes."
+msgstr "Hassasiyet düzeyi değişince ekranda kısa süre DPI değeri görünür."
+
+msgid "Display duration"
+msgstr "Ne kadar kalsın?"
+
+msgid "Overlay duration (ms)"
+msgstr "Gösterge süresi (ms)"
+
+msgid "Screen position"
+msgstr "Nerede görünsün?"
+
+msgid "Overlay position"
+msgstr "Gösterge konumu"
+
+msgid "Bottom center"
+msgstr "Alt orta"
+
+msgid "Top center"
+msgstr "Üst orta"
+
+msgid "Center"
+msgstr "Ortala"
+
+msgid "Restore from backup?"
+msgstr "Yedekten geri yüklensin mi?"
+
+msgid "Mouse settings and button bindings will be restored from the backup. This may take up to a minute."
+msgstr "Farenin ayarları ve tuşları yedekteki hâline döner. Bu işlem bir dakika kadar sürebilir."
+
+msgid "Restore"
+msgstr "Geri yükle"
+
+msgid "Language, startup, backup, and program details."
+msgstr "Dil, başlatma, yedek ve program bilgileri."
+
+msgid "Startup"
+msgstr "Başlatma"
+
+msgid "Start with Windows"
+msgstr "Windows açılınca başlat"
+
+msgid "Runs the background service automatically for battery alerts and profile switching."
+msgstr "Arka plan hizmeti kendiliğinden çalışır; pil uyarısı ve profil geçişi için gereklidir."
+
+msgid "Background service"
+msgstr "Arka plan hizmeti"
+
+msgid "Applies settings to the mouse and drives battery alerts and the DPI overlay."
+msgstr "Ayarları fareye uygular; pil ve DPI göstergesi de onunla çalışır."
+
+msgid "Stopped"
+msgstr "Çalışmıyor"
+
+msgid "Start"
+msgstr "Başlat"
+
+msgid "Backup"
+msgstr "Yedek"
+
+msgid "Mouse settings saved before the first hardware write."
+msgstr "İlk yazmadan önce alınan fare ayarları."
+
+msgid "Restoring…"
+msgstr "Geri yükleniyor…"
+
+msgid "Restore backup…"
+msgstr "Yedekten geri yükle…"
+
+msgid "General & About"
+msgstr "Dil ve Hakkında"
+
+msgid "Language"
+msgstr "Dil"
+
+msgid "Interface, tray menu, and notification language."
+msgstr "Ayar penceresi, tepsi menüsü ve bildirimlerin dili."
+
+msgid "Windows (Automatic)"
+msgstr "Windows (Otomatik)"
+
+msgid "Lightweight unofficial configuration utility for AJ159 APEX. Not affiliated with Ajazz."
+msgstr "AJ159 APEX için hafif, resmî olmayan ayar programı. Ajazz ile bağlantılı değildir."
+
+msgid "Uninstall ApexPanel"
+msgstr "ApexPanel'i kaldır"
+
+msgid "Your settings and hardware backup are kept."
+msgstr "Ayarlarınız ve yedek silinmez."
+
+msgid "Uninstall…"
+msgstr "Kaldır…"
+
+msgid "White"
+msgstr "Beyaz"
+
+msgid "Black"
+msgstr "Siyah"
+
+msgid "Red"
+msgstr "Kırmızı"
+
+msgid "Orange"
+msgstr "Turuncu"
+
+msgid "Yellow"
+msgstr "Sarı"
+
+msgid "Green"
+msgstr "Yeşil"
+
+msgid "Blue"
+msgstr "Mavi"
+
+msgid "Top left"
+msgstr "Sol üst"
+
+msgid "Top right"
+msgstr "Sağ üst"
+
+msgid "Bottom left"
+msgstr "Sol alt"
+
+msgid "Bottom right"
+msgstr "Sağ alt"
+
+msgid "Slot {}, filled"
+msgstr "Yuva {}, dolu"
+
+msgid "Slot {}, empty"
+msgstr "Yuva {}, boş"
+
+msgid "empty"
+msgstr "boş"
+
+msgid "GIF, filled"
+msgstr "GIF, dolu"
+
+msgid "GIF, empty"
+msgstr "GIF, boş"
+
+msgid "Most users do not need these options."
+msgstr "Çoğu kullanıcının buna ihtiyacı olmaz."
+
+msgid "Sync dock clock with computer"
+msgstr "Standın saatini bilgisayarla eşitle"
+
+msgid "The dock uses this clock on its built-in time screen."
+msgstr "Stand kendi saat ekranını bu saatle gösterir."
+
+msgid "Sync now"
+msgstr "Şimdi eşitle"
+
+msgid "Auto-update screen image"
+msgstr "Resmi kendiliğinden güncelle"
+
+msgid "Re-uploads the image when battery/DPI overlays change (at most once every 30 minutes; wears flash memory)."
+msgstr "Pil/DPI gibi öğeler değiştikçe resim yeniden gönderilir. En sık 30 dakikada bir; belleği yıpratır, gerekmedikçe açmayın."
+
+msgid "Erase all dock screen memory"
+msgstr "Standdaki her şeyi sil"
+
+msgid "Takes ~55 seconds and cannot be undone."
+msgstr "Yaklaşık 55 sn sürer, geri alınamaz."
+
+msgid "Erase…"
+msgstr "Sil…"
+
+msgid "Erase all dock screen memory?"
+msgstr "Standdaki her şey silinsin mi?"
+
+msgid "ALL images and GIFs on the dock will be erased. This takes ~55 seconds and cannot be undone."
+msgstr "Standdaki TÜM resimler ve GIF'ler silinecek. İşlem yaklaşık 55 saniye sürer ve geri alınamaz."
+
+msgid "Erase"
+msgstr "Sil"
+
+msgid "Battery %"
+msgstr "Pil %"
+
+msgid "Battery bar"
+msgstr "Pil çubuğu"
+
+msgid "DPI"
+msgstr "DPI"
+
+msgid "Date"
+msgstr "Tarih"
+
+msgid "Text"
+msgstr "Yazı"
+
+msgid "Image"
+msgstr "Resim"
+
+msgid "Upload static images or GIFs to the dock's 128×128 display."
+msgstr "Şarj standının 128×128 ekranına resim ya da GIF gönderin."
+
+msgid "Dock connected"
+msgstr "Stand bağlı"
+
+msgid "Dock disconnected"
+msgstr "Stand bağlı değil"
+
+msgid "Advanced…"
+msgstr "Gelişmiş…"
+
+msgid "No image selected yet"
+msgstr "Henüz resim seçilmedi"
+
+msgid "Fit mode"
+msgstr "Sığdırma"
+
+msgid "Fill"
+msgstr "Doldur"
+
+msgid "Fit all"
+msgstr "Tamamı"
+
+msgid "Zoom"
+msgstr "Yakınlaştır"
+
+msgid "Preview of the dock screen."
+msgstr "Standda böyle görünecek."
+
+msgid "Drag to pan, scroll wheel to zoom."
+msgstr "Resmi sürükleyerek kaydırın, tekerlekle yakınlaştırın."
+
+msgid "Choose image or GIF"
+msgstr "Resim ya da GIF seç"
+
+msgid "Select image/GIF from computer"
+msgstr "Bilgisayardan resim/GIF seç"
+
+msgid "or drag and drop a file onto this window · PNG, JPG, GIF"
+msgstr "ya da dosyayı bu pencereye sürükleyip bırakın · PNG, JPG, GIF"
+
+msgid "Saved image"
+msgstr "Kayıtlı resim"
+
+msgid "Smoothness"
+msgstr "Akıcılık"
+
+msgid "Fast"
+msgstr "Hızlı"
+
+msgid "Balanced"
+msgstr "Dengeli"
+
+msgid "All frames"
+msgstr "Tüm kareler"
+
+msgid "Fewer frames upload faster with less smooth motion."
+msgstr "Az kare daha çabuk gönderilir, hareket daha az akıcı olur."
+
+msgid "Add overlay info"
+msgstr "Üstüne bilgi ekle"
+
+msgid "Optional"
+msgstr "İsteğe bağlı"
+
+msgid "Overlays cannot be added to GIFs."
+msgstr "GIF'e bilgi eklenmez."
+
+msgid "Drag on the preview to reposition. Each item can be added once."
+msgstr "Önizlemede sürükleyerek taşıyın. Her öğe bir kez eklenir."
+
+msgid "Remove"
+msgstr "Kaldır"
+
+msgid "Size"
+msgstr "Boyut"
+
+msgid "Color"
+msgstr "Renk"
+
+msgid "Position"
+msgstr "Konum"
+
+msgid "Drag on the preview or nudge 1 px with arrow keys."
+msgstr "Önizlemede sürükleyin ya da ok tuşlarıyla 1 px oynatın."
+
+msgid "Overlay text"
+msgstr "Yazılacak metin"
+
+msgid "Send anyway"
+msgstr "Yine de gönder"
+
+msgid "On dock"
+msgstr "Standda"
+
+msgid "Sending…"
+msgstr "Gönderiliyor…"
+
+msgid "Send to dock"
+msgstr "Standa gönder"
+
+msgid "ApexPanel Setup"
+msgstr "ApexPanel Kurulumu"
+
+msgid "ApexPanel Uninstall"
+msgstr "ApexPanel Kaldırma"
+
+msgid "Welcome"
+msgstr "Hoş geldiniz"
+
+msgid "Options"
+msgstr "Seçenekler"
+
+msgid "Install"
+msgstr "Kurulum"
+
+msgid "Finish"
+msgstr "Bitti"
+
+msgid "Confirm"
+msgstr "Onay"
+
+msgid "Uninstall"
+msgstr "Kaldır"
+
+msgid "Update ApexPanel"
+msgstr "ApexPanel'i güncelle"
+
+msgid "Welcome to ApexPanel"
+msgstr "ApexPanel'e hoş geldiniz"
+
+msgid "Lightweight unofficial configuration app for the Ajazz AJ159 APEX mouse and receiver screen. Replaces the official Ajazz app while using ~1.5 MB of background memory."
+msgstr "Ajazz AJ159 APEX fare ve ekranlı şarj standı için hafif, resmî olmayan bir ayar programı. Orijinal Ajazz programının yerini alır ve arka planda yaklaşık 1,5 MB bellek kullanır."
+
+msgid "Sensitivity (DPI), buttons, and profiles"
+msgstr "Hassasiyet (DPI), tuşlar ve profiller"
+
+msgid "Automatic profile switching when games launch"
+msgstr "Oyun açılınca profilin kendiliğinden değişmesi"
+
+msgid "Static image and GIF uploads to the dock screen"
+msgstr "Stand ekranına resim ve GIF gönderme"
+
+msgid "Low-battery alerts and on-screen DPI overlay"
+msgstr "Pil uyarısı ve DPI göstergesi"
+
+msgid "The official Ajazz app (iot_driver) is currently running. Closing it before setup is recommended."
+msgstr "Orijinal Ajazz programı (iot_driver) şu an çalışıyor. Kurulumdan önce kapatmanız önerilir."
+
+msgid "Close app"
+msgstr "Programı kapat"
+
+msgid "ApexPanel pauses writes while the official Ajazz app is open; do not run both at the same time."
+msgstr "Orijinal Ajazz programı açıkken ApexPanel fareye yazmaz; ikisini aynı anda kullanmayın."
+
+msgid "Installation options"
+msgstr "Kurulum seçenekleri"
+
+msgid "No administrator rights required; installs for the current Windows user only."
+msgstr "Yönetici izni gerekmez; yalnızca bu Windows kullanıcısı için kurulur."
+
+msgid "Install folder"
+msgstr "Kurulum klasörü"
+
+msgid "Recommended for battery alerts and automatic profile switching."
+msgstr "Pil uyarısı ve profil geçişi için önerilir."
+
+msgid "Add Start menu shortcut"
+msgstr "Başlat menüsüne kısayol ekle"
+
+msgid "Add Desktop shortcut"
+msgstr "Masaüstüne kısayol ekle"
+
+msgid "Required space: ~11 MB. Any running ApexPanel instance will be closed during setup."
+msgstr "Gereken alan: yaklaşık 11 MB. Çalışan bir ApexPanel varsa kurulum onu kapatır."
+
+msgid "Installing…"
+msgstr "Kuruluyor…"
+
+msgid "Please wait, this only takes a few seconds."
+msgstr "Lütfen bekleyin, birkaç saniye sürer."
+
+msgid "Installation complete"
+msgstr "Kurulum tamamlandı"
+
+msgid "ApexPanel is running in the system tray near the clock. Click the tray icon to open settings."
+msgstr "ApexPanel saatin yanındaki tepsi simgesinde çalışıyor. Ayarları açmak için simgeye tıklayın."
+
+msgid "If the icon is hidden, check the ^ overflow menu on the taskbar."
+msgstr "Simge görünmüyorsa görev çubuğundaki ^ okunun altına bakın."
+
+msgid "Open ApexPanel settings now"
+msgstr "ApexPanel ayarlarını şimdi aç"
+
+msgid "Installation failed"
+msgstr "Kurulum tamamlanamadı"
+
+msgid "Exit ApexPanel from the tray and try again. None of your settings were changed."
+msgstr "ApexPanel'i tepsiden kapatıp yeniden deneyin. Hiçbir ayarınız değişmedi."
+
+msgid "Uninstall ApexPanel?"
+msgstr "ApexPanel kaldırılsın mı?"
+
+msgid "Removes the program, shortcuts, and Windows startup entry. Any running ApexPanel instance will be closed."
+msgstr "Program, kısayollar ve Windows açılışında başlatma kaydı silinir. Çalışan ApexPanel varsa kapatılır."
+
+msgid "Because uninstall was launched from Settings, the Settings window will close during removal."
+msgstr "Ayar penceresinden başlattığınız için kaldırma sırasında ayar penceresi kapanır."
+
+msgid "Your settings and hardware backup will also be deleted. This cannot be undone."
+msgstr "Ayarlarınız ve fare yedeği de silinecek. Bu işlem geri alınamaz."
+
+msgid "Your settings and hardware backup are kept and will be restored if you reinstall."
+msgstr "Ayarlarınız ve fare yedeği silinmez; yeniden kurarsanız olduğu gibi geri gelir."
+
+msgid "Also delete my settings and backup"
+msgstr "Ayarlarımı ve yedeği de sil"
+
+msgid "Removes %APPDATA%\\ApexPanel. Cannot be undone."
+msgstr "%APPDATA%\\ApexPanel klasörü kaldırılır. Geri alınamaz."
+
+msgid "Uninstalling…"
+msgstr "Kaldırılıyor…"
+
+msgid "ApexPanel uninstalled"
+msgstr "ApexPanel kaldırıldı"
+
+msgid "Your settings and hardware backup were also deleted."
+msgstr "Ayarlarınız ve fare yedeği de silindi."
+
+msgid "Your settings folder was kept: %APPDATA%\\ApexPanel"
+msgstr "Ayar klasörünüz silinmedi: %APPDATA%\\ApexPanel"
+
+msgid "The mouse can continue to be used with the official Ajazz software."
+msgstr "Fare, orijinal Ajazz programıyla yine kullanılabilir."
+
+msgid "Uninstall failed"
+msgstr "Kaldırma tamamlanamadı"
+
+msgid "Exit ApexPanel from the tray and try again."
+msgstr "ApexPanel'i tepsiden kapatıp yeniden deneyin."
+
+msgid "Close"
+msgstr "Kapat"
+
+msgid "Next"
+msgstr "İleri"
+
+msgid "Back"
+msgstr "Geri"

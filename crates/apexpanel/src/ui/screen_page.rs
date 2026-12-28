@@ -200,7 +200,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             return;
         };
         let text = if kind == WidgetKind::Text {
-            "Metin".into()
+            crate::i18n::pick("Text", "文字", "Metin").into()
         } else {
             String::new()
         };
@@ -395,8 +395,11 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         edit(&s, |st| st.set_auto(on, slot));
         if on && !was_on {
             s.info(
-                "Uyarı: kendiliğinden güncelleme ekranın kalıcı belleğine yazar ve ömrünü \
-                 kısaltır (günde en çok 24 kez). \"Kaydet\" ile etkinleşir.",
+                crate::i18n::pick(
+                    "Warning: auto-update writes to the dock's flash memory and wears it over time (up to 24 times/day). Click \"Save\" to enable.",
+                    "提示：自动刷新会写入底座闪存并消耗写入寿命（每天最多 24 次），点击“保存”后生效。",
+                    "Uyarı: kendiliğinden güncelleme ekranın kalıcı belleğine yazar ve ömrünü kısaltır (günde en çok 24 kez). \"Kaydet\" ile etkinleşir.",
+                ),
                 true,
             );
         }
@@ -1137,13 +1140,14 @@ fn choice_of(fit: Fit) -> i32 {
     i32::from(fit == Fit::Contain)
 }
 
-/// Seçilen resmin gösterilecek adı; kopyalanmış dosyanın özet adı gösterilmez.
 fn picture_label(chosen: Option<&str>, path: &str) -> String {
     match chosen {
         Some(name) => name.to_string(),
         None => Some(file_name(path))
             .filter(|n| !n.starts_with("img-"))
-            .unwrap_or_else(|| "Kayıtlı resim".into()),
+            .unwrap_or_else(|| {
+                crate::i18n::pick("Saved image", "已保存图片", "Kayıtlı resim").into()
+            }),
     }
 }
 
@@ -1454,9 +1458,17 @@ fn is_screen_busy(busy: bool, sending: bool) -> bool {
 
 fn busy_media_message(erasing: bool) -> &'static str {
     if erasing {
-        "Silme işlemi sürerken resim değiştirilemez."
+        crate::i18n::pick(
+            "Cannot change image while erasing dock memory.",
+            "正在清空底座闪存，暂不可更换图片。",
+            "Silme işlemi sürerken resim değiştirilemez.",
+        )
     } else {
-        "Gönderim sürerken resim değiştirilemez."
+        crate::i18n::pick(
+            "Cannot change image while upload is in progress.",
+            "正在上传到底座，暂不可更换图片。",
+            "Gönderim sürerken resim değiştirilemez.",
+        )
     }
 }
 
@@ -1725,17 +1737,26 @@ pub(super) fn sync_send(sh: &Shell) {
         match gif.as_ref() {
             Some(s) if g.get_gif_chosen() => {
                 if s.loading {
-                    (
-                        format!("{} · hesaplanıyor…", s.name),
-                        "hesaplanıyor…".into(),
-                    )
+                    let calc = crate::i18n::pick("analyzing…", "正在解析…", "hesaplanıyor…");
+                    (format!("{} · {calc}", s.name), calc.into())
                 } else if let Some(counts) = s.counts {
                     let count = counts[idx];
                     let ms = gif_estimate_for(s, counts)[idx];
-                    (
-                        format!("{} · {} kare", s.name, count),
-                        format!("{count} kare · {} sürer", view::duration_text(ms)),
-                    )
+                    let dur = view::duration_text(ms);
+                    match crate::i18n::locale() {
+                        crate::i18n::Locale::En => (
+                            format!("{} · {count} frames", s.name),
+                            format!("{count} frames · takes {dur}"),
+                        ),
+                        crate::i18n::Locale::ZhCn => (
+                            format!("{} · {count} 帧", s.name),
+                            format!("{count} 帧 · 耗时{dur}"),
+                        ),
+                        crate::i18n::Locale::Tr => (
+                            format!("{} · {count} kare", s.name),
+                            format!("{count} kare · {dur} sürer"),
+                        ),
+                    }
                 } else {
                     (String::new(), String::new())
                 }
@@ -1819,21 +1840,45 @@ fn transmit(sh: &Rc<Shell>, req: PipeRequest) {
             Err(e) => match e.strip_prefix("onay_gerekli:") {
                 Some(n) => ask(
                     wear_ok(req),
-                    format!("Bugün {n} kez yazıldı; bellek yıpranıyor. Yine de gönderilsin mi?"),
+                    match crate::i18n::locale() {
+                        crate::i18n::Locale::En => {
+                            format!("Written {n} times today; flash memory wears over time. Send anyway?")
+                        }
+                        crate::i18n::Locale::ZhCn => {
+                            format!("今日已写入 {n} 次，频繁写入会损耗闪存寿命。确定继续发送？")
+                        }
+                        crate::i18n::Locale::Tr => {
+                            format!("Bugün {n} kez yazıldı; bellek yıpranıyor. Yine de gönderilsin mi?")
+                        }
+                    },
                 ),
                 None => {
                     set_busy(sh, false, 0);
-                    set_result(sh, &format!("Gönderilemedi: {e}"), true);
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Upload failed: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("发送失败：{e}"),
+                        crate::i18n::Locale::Tr => format!("Gönderilemedi: {e}"),
+                    };
+                    set_result(sh, &msg, true);
                 }
             },
-            Ok(d) if d["unchanged"] == true => ask(
-                force_same(req),
-                format!(
-                    "Bu içerik zaten gönderilmişti, yazılmadı (bugün {} yazma). Yine de \
-                     gönderilsin mi?",
-                    sh.screen.writes_today.get()
-                ),
-            ),
+            Ok(d) if d["unchanged"] == true => {
+                let today = sh.screen.writes_today.get();
+                ask(
+                    force_same(req),
+                    match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!(
+                            "This content was already uploaded and was skipped ({today} writes today). Send anyway?"
+                        ),
+                        crate::i18n::Locale::ZhCn => format!(
+                            "底座上已是相同内容，本次已跳过写入（今日已写 {today} 次）。确定重新发送？"
+                        ),
+                        crate::i18n::Locale::Tr => format!(
+                            "Bu içerik zaten gönderilmişti, yazılmadı (bugün {today} yazma). Yine de gönderilsin mi?"
+                        ),
+                    },
+                )
+            }
             Ok(d) => {
                 let warnings: Vec<String> =
                     serde_json::from_value(d["warnings"].clone()).unwrap_or_default();
@@ -1896,9 +1941,13 @@ fn apply_status(sh: &Shell, st: ScreenStatus) {
     finish_status_sync(sh, &win);
     if finished && st.error.is_none() {
         let done = if erased {
-            "Ekran temizlendi."
+            crate::i18n::pick("Screen cleared.", "底座屏幕已清空。", "Ekran temizlendi.")
         } else {
-            "✓ Gönderildi. Standın tuşuyla resim ekranına geçin."
+            crate::i18n::pick(
+                "✓ Sent. Press the dock button to switch to the image screen.",
+                "✓ 已发送。按底座底部按键可切换到自定义画面。",
+                "✓ Gönderildi. Standın tuşuyla resim ekranına geçin.",
+            )
         };
         set_result(sh, done, false);
     }
@@ -1907,10 +1956,17 @@ fn apply_status(sh: &Shell, st: ScreenStatus) {
 }
 
 fn write_info(st: &ScreenStatus) -> String {
-    format!(
-        "Bugün {} yazma · toplam {}.",
-        st.writes_today, st.writes_total
-    )
+    match crate::i18n::locale() {
+        crate::i18n::Locale::En => {
+            format!("{} writes today · {} total.", st.writes_today, st.writes_total)
+        }
+        crate::i18n::Locale::ZhCn => {
+            format!("今日已写 {} 次 · 累计 {} 次。", st.writes_today, st.writes_total)
+        }
+        crate::i18n::Locale::Tr => {
+            format!("Bugün {} yazma · toplam {}.", st.writes_today, st.writes_total)
+        }
+    }
 }
 
 /// Küçük resimleri yalnızca dosyalar değiştiyse yeniden okur.
@@ -2132,29 +2188,7 @@ mod tests {
         assert_eq!(gif_done_action(1, true), GifDoneAction::RejectLocked);
     }
 
-    thread_local! {
-        static TEST_WIN: RefCell<Option<Rc<slint::platform::software_renderer::MinimalSoftwareWindow>>> =
-            const { RefCell::new(None) };
-    }
-
-    struct TestPlatform;
-
-    impl slint::platform::Platform for TestPlatform {
-        fn create_window_adapter(
-            &self,
-        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
-            let win = slint::platform::software_renderer::MinimalSoftwareWindow::new(
-                slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
-            );
-            win.set_size(slint::PhysicalSize::new(960, 640));
-            TEST_WIN.with(|w| *w.borrow_mut() = Some(win.clone()));
-            Ok(win)
-        }
-    }
-
-    fn init_test_platform() {
-        let _ = slint::platform::set_platform(Box::new(TestPlatform));
-    }
+    use super::super::test_platform::init as init_test_platform;
 
     fn test_shell_with_pipe(win: &AppWindow, pipe_name: String) -> Rc<Shell> {
         use super::super::bridge::Bridge;

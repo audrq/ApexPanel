@@ -875,19 +875,19 @@ export component TextField {
             enabled: root.enabled;
             Menu {
                 MenuItem {
-                    title: "Kes";
+                    title: @tr("Cut");
                     activated => { input.cut(); }
                 }
                 MenuItem {
-                    title: "Kopyala";
+                    title: @tr("Copy");
                     activated => { input.copy(); }
                 }
                 MenuItem {
-                    title: "Yapıştır";
+                    title: @tr("Paste");
                     activated => { input.paste(); }
                 }
                 MenuItem {
-                    title: "Tümünü seç";
+                    title: @tr("Select All");
                     activated => { input.select-all(); }
                 }
             }

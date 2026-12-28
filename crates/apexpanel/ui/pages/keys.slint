@@ -86,7 +86,7 @@ component KbdButton inherits Rectangle {
         padding-right: root.tier >= 2 ? 14px : root.tier == 1 ? 12px : 10px;
         alignment: center;
         Text {
-            text: root.capturing ? "Tuşa basın… (Esc iptal)" : root.text;
+            text: root.capturing ? @tr("Press a key… (Esc cancels)") : root.text;
             color: !root.enabled ? Theme.muted.with-alpha(0.6)
                 : root.capturing ? Theme.accent
                 : root.placeholder ? Theme.muted : Theme.fg;
@@ -151,7 +151,7 @@ component KeyboardCell {
                 width: root.tier >= 2 ? 128px : root.tier == 1 ? 104px : 76px;
                 horizontal-stretch: 0;
                 tier: root.tier;
-                label: "\{root.row-title}: değiştirici";
+                label: @tr("{}: modifier", root.row-title);
                 model: KeysState.modifier-items;
                 current-index <=> root.modifier;
                 enabled: root.enabled;
@@ -168,8 +168,8 @@ component KeyboardCell {
                 horizontal-stretch: 0;
                 alignment: center;
                 KbdButton {
-                    text: root.key1 == "" ? "Tuş seç" : root.key1;
-                    label: "\{root.row-title}: tuş";
+                    text: root.key1 == "" ? @tr("Select key") : root.key1;
+                    label: @tr("{}: key", root.row-title);
                     capturing: root.cap0;
                     placeholder: root.key1 == "";
                     enabled: root.enabled;
@@ -181,7 +181,7 @@ component KeyboardCell {
                 horizontal-stretch: 0;
                 alignment: center;
                 Button {
-                    text: "+ ikinci tuş";
+                    text: @tr("+ second key");
                     flat: true;
                     tier: root.tier;
                     enabled: root.enabled;
@@ -200,7 +200,7 @@ component KeyboardCell {
                 alignment: center;
                 KbdButton {
                     text: root.key2;
-                    label: "\{root.row-title}: ikinci tuş";
+                    label: @tr("{}: second key", root.row-title);
                     capturing: root.cap1;
                     enabled: root.enabled;
                     tier: root.tier;
@@ -211,7 +211,7 @@ component KeyboardCell {
                 horizontal-stretch: 0;
                 alignment: center;
                 CloseButton {
-                    label: "\{root.row-title}: ikinci tuşu temizle";
+                    label: @tr("{}: clear second key", root.row-title);
                     enabled: root.enabled;
                     tier: root.tier;
                     clicked => { root.second-cleared(); }
@@ -223,8 +223,8 @@ component KeyboardCell {
             spacing: 8px;
             alignment: start;
             KbdButton {
-                text: root.key1 == "" ? "Tuş seç" : root.key1;
-                label: "\{root.row-title}: tuş";
+                text: root.key1 == "" ? @tr("Select key") : root.key1;
+                label: @tr("{}: key", root.row-title);
                 capturing: root.cap0;
                 placeholder: root.key1 == "";
                 enabled: root.enabled;
@@ -237,7 +237,7 @@ component KeyboardCell {
             spacing: 8px;
             alignment: start;
             if root.key2 == "" && !root.cap1: Button {
-                text: "+ ikinci tuş";
+                text: @tr("+ second key");
                 flat: true;
                 tier: root.tier;
                 enabled: root.enabled;
@@ -255,7 +255,7 @@ component KeyboardCell {
                 alignment: center;
                 KbdButton {
                     text: root.key2;
-                    label: "\{root.row-title}: ikinci tuş";
+                    label: @tr("{}: second key", root.row-title);
                     capturing: root.cap1;
                     enabled: root.enabled;
                     tier: root.tier;
@@ -266,7 +266,7 @@ component KeyboardCell {
                 horizontal-stretch: 0;
                 alignment: center;
                 CloseButton {
-                    label: "\{root.row-title}: ikinci tuşu temizle";
+                    label: @tr("{}: clear second key", root.row-title);
                     enabled: root.enabled;
                     tier: root.tier;
                     clicked => { root.second-cleared(); }
@@ -316,8 +316,8 @@ export component KeysPage inherits Rectangle {
 
     body := PageBody {
         header := PageHeader {
-            title: "Tuşlar";
-            subtitle: "Farenin 6 tuşuna ne yapacağını söyleyin.";
+            title: @tr("Buttons");
+            subtitle: @tr("Configure actions for the mouse's 6 programmable buttons.");
             tier: body.tier;
 
             ProfilePicker {
@@ -384,8 +384,8 @@ export component KeysPage inherits Rectangle {
                 tier: body.tier;
 
                 SettingRow {
-                    label: "Bu profilde tuşları değiştir";
-                    help: "Kapalıyken farenin kendi tuş ayarlarına dokunulmaz.";
+                    label: @tr("Customize buttons in this profile");
+                    help: @tr("When off, the mouse's own button bindings stay untouched.");
                     enabled: KeysState.ready;
                     top-line: false;
                     tier: body.tier;
@@ -393,7 +393,7 @@ export component KeysPage inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         Toggle {
-                            label: "Bu profilde tuşları değiştir";
+                            label: @tr("Customize buttons in this profile");
                             checked <=> KeysState.use-keys;
                             enabled: KeysState.ready;
                             tier: body.tier;
@@ -456,7 +456,7 @@ export component KeysPage inherits Rectangle {
                         }
 
                         Text {
-                            text: "Tuşlar farenin kendi ayarında. Değiştirmek için yukarıdaki anahtarı açın.";
+                            text: @tr("Buttons use the mouse's own bindings. Turn on the switch above to customize them.");
                             color: Theme.fg;
                             font-family: Theme.font-display;
                             font-size: body.wider ? 20px : 17px;
@@ -466,7 +466,7 @@ export component KeysPage inherits Rectangle {
                         }
 
                         Text {
-                            text: "Kapalıyken farenin kendi tuş ayarlarına dokunulmaz.";
+                            text: @tr("When off, the mouse's own button bindings stay untouched.");
                             color: Theme.muted;
                             font-size: Theme.text-for(body.tier);
                             horizontal-alignment: center;
@@ -495,7 +495,7 @@ export component KeysPage inherits Rectangle {
                         vertical-stretch: 0;
                         spacing: 8px;
                         Text {
-                            text: "Tuş atamaları";
+                            text: @tr("Button bindings");
                             color: Theme.fg;
                             font-family: Theme.font-display;
                             font-size: Theme.card-title-for(body.tier);
@@ -515,7 +515,7 @@ export component KeysPage inherits Rectangle {
                                 accessible-role: none;
                             }
                             Text {
-                                text: "En az bir tuş Sol tık olarak kalmalı";
+                                text: @tr("At least one button must stay Left Click");
                                 color: Theme.muted;
                                 font-size: Theme.hint-for(body.tier);
                                 vertical-alignment: center;
@@ -532,7 +532,7 @@ export component KeysPage inherits Rectangle {
                         Text {
                             width: root.col1-w;
                             horizontal-stretch: 0;
-                            text: "Tuş";
+                            text: @tr("Button");
                             color: Theme.muted;
                             font-size: Theme.hint-for(body.tier);
                             vertical-alignment: center;
@@ -540,14 +540,14 @@ export component KeysPage inherits Rectangle {
                         Text {
                             width: root.col2-w;
                             horizontal-stretch: 0;
-                            text: "İşlev";
+                            text: @tr("Function");
                             color: Theme.muted;
                             font-size: Theme.hint-for(body.tier);
                             vertical-alignment: center;
                         }
                         Text {
                             horizontal-stretch: 1;
-                            text: "Seçenek";
+                            text: @tr("Action");
                             color: Theme.muted;
                             font-size: Theme.hint-for(body.tier);
                             vertical-alignment: center;
@@ -604,7 +604,7 @@ export component KeysPage inherits Rectangle {
                                     width: root.col2-w;
                                     horizontal-stretch: 0;
                                     tier: body.tier;
-                                    label: "\{row.title}: işlev";
+                                    label: @tr("{}: function", row.title);
                                     model: row.other ? KeysState.kind-items-other : KeysState.kind-items;
                                     current-index <=> row.kind;
                                     enabled: KeysState.ready;
@@ -621,7 +621,7 @@ export component KeysPage inherits Rectangle {
                                     min-width: 0px;
                                     horizontal-stretch: 1;
                                     tier: body.tier;
-                                    label: "\{row.title}: seçenek";
+                                    label: @tr("{}: action", row.title);
                                     model: KeysState.mouse-items;
                                     current-index <=> row.sub;
                                     enabled: KeysState.ready;
@@ -631,7 +631,7 @@ export component KeysPage inherits Rectangle {
                                     min-width: 0px;
                                     horizontal-stretch: 1;
                                     tier: body.tier;
-                                    label: "\{row.title}: seçenek";
+                                    label: @tr("{}: action", row.title);
                                     model: KeysState.wheel-items;
                                     current-index <=> row.sub;
                                     enabled: KeysState.ready;
@@ -641,7 +641,7 @@ export component KeysPage inherits Rectangle {
                                     min-width: 0px;
                                     horizontal-stretch: 1;
                                     tier: body.tier;
-                                    label: "\{row.title}: seçenek";
+                                    label: @tr("{}: action", row.title);
                                     model: KeysState.dpi-items;
                                     current-index <=> row.sub;
                                     enabled: KeysState.ready;
@@ -651,7 +651,7 @@ export component KeysPage inherits Rectangle {
                                     min-width: 0px;
                                     horizontal-stretch: 1;
                                     tier: body.tier;
-                                    label: "\{row.title}: seçenek";
+                                    label: @tr("{}: action", row.title);
                                     model: KeysState.media-items;
                                     current-index <=> row.sub;
                                     enabled: KeysState.ready;
@@ -696,7 +696,7 @@ export component KeysPage inherits Rectangle {
                 width: self.preferred-width;
                 height: self.preferred-height;
                 icon: "\u{E72C}";
-                text: KeysState.reading ? "Okunuyor…" : "Tuşları fareden yeniden oku";
+                text: KeysState.reading ? @tr("Reading…") : @tr("Re-read buttons from mouse");
                 flat: true;
                 tier: body.tier;
                 enabled: KeysState.ready && ShellState.connected && !KeysState.reading;

@@ -142,10 +142,12 @@ fn should_reevaluate_mouse(old: &Config, new: &Config, active: Option<&str>) -> 
 /// Boru isteği süre içinde cevaplanmadığında dönen ileti.
 fn timeout_message(req: &PipeRequest) -> &'static str {
     match req {
-        PipeRequest::RestoreBackup => {
-            "zaman aşımı: geri yükleme cihazda sürüyor olabilir, bitmesini bekleyin"
-        }
-        _ => "zaman aşımı",
+        PipeRequest::RestoreBackup => crate::i18n::pick(
+            "timeout: restore may still be running on the device, please wait",
+            "超时：设备端恢复操作可能仍在进行中，请稍候",
+            "zaman aşımı: geri yükleme cihazda sürüyor olabilir, bitmesini bekleyin",
+        ),
+        _ => crate::i18n::pick("timeout", "请求超时", "zaman aşımı"),
     }
 }
 
@@ -214,10 +216,16 @@ fn track_error(cur: &mut Option<String>, ev: &AppEvent) {
 /// Orijinal sürücü arka plan sürecini kapatma hatasının kullanıcı metni (hub ve sihirbaz ortak).
 pub(crate) fn kill_error_text(err: KillError) -> &'static str {
     match err {
-        KillError::UiRunning => "Orijinal Ajazz programı çalışıyor; önce onu kapatın.",
-        KillError::Failed => {
-            "Süreç kapatılamadı. Görev Yöneticisi'nden iot_driver sürecini sonlandırın."
-        }
+        KillError::UiRunning => crate::i18n::pick(
+            "The official Ajazz app is running; close it first.",
+            "黑爵官方驱动界面正在运行，请先将其关闭。",
+            "Orijinal Ajazz programı çalışıyor; önce onu kapatın.",
+        ),
+        KillError::Failed => crate::i18n::pick(
+            "Could not close process. End iot_driver in Task Manager.",
+            "无法结束进程，请在任务管理器中手动结束 iot_driver。",
+            "Süreç kapatılamadı. Görev Yöneticisi'nden iot_driver sürecini sonlandırın.",
+        ),
     }
 }
 
@@ -350,7 +358,11 @@ impl Hub {
             return;
         }
         if let Err(e) = self.cfg.save(&self.cfg_path) {
-            tray::notify(self.hwnd, "Ayarlar kaydedilemedi", &e.to_string());
+            tray::notify(
+                self.hwnd,
+                crate::i18n::pick("Could not save settings", "无法保存设置", "Ayarlar kaydedilemedi"),
+                &e.to_string(),
+            );
         }
     }
 
@@ -483,11 +495,21 @@ impl Hub {
                 self.screen.note_battery(pct);
                 if let (Some(p), true) = (pct, self.cfg.battery.notify) {
                     if self.alerter.update(p).is_some() {
-                        tray::notify(
-                            self.hwnd,
-                            "Fare pili azaldı",
-                            &format!("Pil %{p}. Fareyi şarja takın."),
-                        );
+                        let (title, body) = match crate::i18n::locale() {
+                            crate::i18n::Locale::En => (
+                                "Mouse battery low",
+                                format!("Battery is at {p}%. Please charge the mouse."),
+                            ),
+                            crate::i18n::Locale::ZhCn => (
+                                "鼠标电量不足",
+                                format!("当前电量 {p}%，请及时为鼠标充电。"),
+                            ),
+                            crate::i18n::Locale::Tr => (
+                                "Fare pili azaldı",
+                                format!("Pil %{p}. Fareyi şarja takın."),
+                            ),
+                        };
+                        tray::notify(self.hwnd, title, &body);
                     }
                 }
                 self.refresh_tray();
@@ -534,8 +556,11 @@ impl Hub {
                     tray::notify(
                         self.hwnd,
                         "ApexPanel",
-                        "Orijinal yazılımın arka plan süreci (iot_driver) açık kalmış; \
-                         Ayarlar penceresinden kapatabilirsiniz.",
+                        crate::i18n::pick(
+                            "The official driver's background process (iot_driver) is still running; you can close it from Settings.",
+                            "黑爵官方后台进程（iot_driver）仍在运行，可在设置窗口中一键结束。",
+                            "Orijinal yazılımın arka plan süreci (iot_driver) açık kalmış; Ayarlar penceresinden kapatabilirsiniz.",
+                        ),
                     );
                 }
             }
@@ -740,6 +765,9 @@ impl Hub {
         }
         foreground::set_delay(new.switch_delay_ms);
         self.alerter = BatteryAlerter::new(&new.battery.thresholds);
+        if new.language != self.cfg.language {
+            crate::i18n::set_global_locale(new.language.resolve());
+        }
         let (reset_active, eval_mouse) =
             should_reevaluate_mouse(&self.cfg, &new, self.active_profile.as_deref());
         self.cfg = new;
@@ -1076,23 +1104,46 @@ pub fn run(
         return;
     }
 
+    crate::i18n::set_global_locale(cfg.language.resolve());
     let (tx, rx) = mpsc::channel();
     let (config_broken, mut pending_notice) = match &outcome {
         LoadOutcome::Missing => (false, None),
         LoadOutcome::Broken(_) => (
             true,
             Some((
-                "Ayar dosyası bozuk".to_string(),
-                "Varsayılan ayarlar kullanılıyor; dosya değiştirilmedi.".to_string(),
+                crate::i18n::pick("Settings file corrupted", "配置文件已损坏", "Ayar dosyası bozuk")
+                    .to_string(),
+                crate::i18n::pick(
+                    "Using default settings; your file was not overwritten.",
+                    "已使用默认设置运行，原文件未被覆盖。",
+                    "Varsayılan ayarlar kullanılıyor; dosya değiştirilmedi.",
+                )
+                .to_string(),
             )),
         ),
         LoadOutcome::Loaded(w) if w.is_empty() => (false, None),
         LoadOutcome::Loaded(w) => {
             let mut text = w[0].clone();
             if w.len() > 1 {
-                text.push_str(&format!(" (+{} düzeltme daha)", w.len() - 1));
+                let more = w.len() - 1;
+                match crate::i18n::locale() {
+                    crate::i18n::Locale::En => text.push_str(&format!(" (+{more} more fixes)")),
+                    crate::i18n::Locale::ZhCn => text.push_str(&format!("（另有 {more} 项自动修正）")),
+                    crate::i18n::Locale::Tr => text.push_str(&format!(" (+{more} düzeltme daha)")),
+                }
             }
-            (false, Some(("Ayar dosyası düzeltildi".to_string(), text)))
+            (
+                false,
+                Some((
+                    crate::i18n::pick(
+                        "Settings file sanitized",
+                        "配置文件已自动修正",
+                        "Ayar dosyası düzeltildi",
+                    )
+                    .to_string(),
+                    text,
+                )),
+            )
         }
     };
 

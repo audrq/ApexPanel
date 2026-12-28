@@ -121,7 +121,11 @@ fn ensure_window() -> HWND {
 }
 
 fn font(pt: i32, bold: bool, dpi: u32) -> HFONT {
-    let face = wide("Segoe UI");
+    let family = match crate::i18n::locale() {
+        crate::i18n::Locale::ZhCn => "Microsoft YaHei UI",
+        crate::i18n::Locale::En | crate::i18n::Locale::Tr => "Segoe UI",
+    };
+    let face = wide(family);
     // SAFETY: face sıfır sonlandırmalı ve çağrı süresince yaşar.
     unsafe {
         CreateFontW(

@@ -1,0 +1,853 @@
+msgid ""
+msgstr ""
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Cut"
+msgstr "剪切"
+
+msgid "Copy"
+msgstr "复制"
+
+msgid "Paste"
+msgstr "粘贴"
+
+msgid "Select All"
+msgstr "全选"
+
+msgid "Remove {}"
+msgstr "移除 {}"
+
+msgid "Settings have not loaded yet. If the background service is running, they will load in a few seconds."
+msgstr "设置尚未加载完成。若后台服务正在运行，将在数秒内加载。"
+
+msgid "No mouse profiles saved yet. Read current settings from the mouse or create a new profile on the Profiles page."
+msgstr "当前尚无已保存的鼠标配置。可从已连接的鼠标读取当前设置，或前往“配置”页面新建配置。"
+
+msgid "Editing profile"
+msgstr "正在编辑配置"
+
+msgid "Activate"
+msgstr "立即启用"
+
+msgid "Overview"
+msgstr "概览"
+
+msgid "Mouse"
+msgstr "鼠标"
+
+msgid "Buttons"
+msgstr "按键"
+
+msgid "Profiles"
+msgstr "配置"
+
+msgid "Screen"
+msgstr "底座屏幕"
+
+msgid "Notifications"
+msgstr "通知提示"
+
+msgid "Application"
+msgstr "应用设置"
+
+msgid "Version {}"
+msgstr "版本 {}"
+
+msgid "The official Ajazz background process (iot_driver) is still running, hiding the mouse."
+msgstr "黑爵官方后台进程（iot_driver）仍在运行，鼠标因此被占用。"
+
+msgid "The official Ajazz app is running — writes are paused. Close it first to continue."
+msgstr "黑爵官方驱动正在运行 — 已暂停写入，请先关闭官方程序再继续。"
+
+msgid "Close process"
+msgstr "结束进程"
+
+msgid "Retry"
+msgstr "重试"
+
+msgid "Dismiss"
+msgstr "关闭"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Revert"
+msgstr "撤销"
+
+msgid "Stage {}, {} DPI"
+msgstr "档位 {}，{} DPI"
+
+msgid "Stage {}, Disabled"
+msgstr "档位 {}，已关闭"
+
+msgid "Stage {}"
+msgstr "档位 {}"
+
+msgid "On mouse"
+msgstr "鼠标当前生效"
+
+msgid "Default"
+msgstr "默认"
+
+msgid "Battery"
+msgstr "电量"
+
+msgid "Alerts at 20% and 10%."
+msgstr "电量降至 20% 与 10% 时提醒。"
+
+msgid "Change"
+msgstr "修改"
+
+msgid "Sensitivity"
+msgstr "灵敏度"
+
+msgid "Profile"
+msgstr "配置方案"
+
+msgid "All profiles ({}) →"
+msgstr "全部配置（{}）→"
+
+msgid "Pin to this profile"
+msgstr "固定使用此配置"
+
+msgid "Ignores game bindings while enabled."
+msgstr "开启后忽略游戏自动切换规则。"
+
+msgid "Connection"
+msgstr "连接状态"
+
+msgid "Dock screen"
+msgstr "充电底座屏幕"
+
+msgid "Edit screen →"
+msgstr "编辑屏幕 →"
+
+msgid "Background"
+msgstr "后台服务"
+
+msgid "Official Ajazz app"
+msgstr "黑爵官方驱动"
+
+msgid "Running"
+msgstr "运行中"
+
+msgid "Closed"
+msgstr "未运行"
+
+msgid "Stage {} DPI"
+msgstr "档位 {} DPI"
+
+msgid "Disabled"
+msgstr "已关闭"
+
+msgid "Stage {}: remove"
+msgstr "档位 {}：移除"
+
+msgid "Stage {}: enable"
+msgstr "档位 {}：启用"
+
+msgid "Add stage"
+msgstr "添加档位"
+
+msgid "Sensitivity and response settings. Changes are applied automatically."
+msgstr "灵敏度与响应参数设置，修改后将自动保存并应用。"
+
+msgid "Sensitivity (DPI)"
+msgstr "灵敏度（DPI）"
+
+msgid "Up to 8 stages · checked stage is active"
+msgstr "最多 8 个物理档位 · 选中项为当前档位"
+
+msgid "Response"
+msgstr "响应参数"
+
+msgid "Polling rate (Hz)"
+msgstr "回报率（Hz）"
+
+msgid "How often cursor position is reported per second. Higher = smoother, drains battery faster."
+msgstr "每秒上报鼠标位置的次数。越高越顺滑，但耗电更快。"
+
+msgid "Click debounce"
+msgstr "按键消抖延迟"
+
+msgid "Increase if double-clicking occurs. Lower = faster response."
+msgstr "出现意外双击时可调高；越低触发响应越快。"
+
+msgid "Click debounce (ms)"
+msgstr "按键消抖延迟（ms）"
+
+msgid "Lift-off distance"
+msgstr "静默高度（LOD）"
+
+msgid "Height at which tracking stops when lifting the mouse. Low is recommended."
+msgstr "抬起鼠标停止追踪的高度，建议保持“低”。"
+
+msgid "Low"
+msgstr "低"
+
+msgid "Medium"
+msgstr "中"
+
+msgid "High"
+msgstr "高"
+
+msgid "Angle snapping"
+msgstr "直线修正"
+
+msgid "Straightens slightly curved strokes. Keep off for gaming."
+msgstr "平滑微小的曲线移动；游戏时建议关闭。"
+
+msgid "Idle sleep timeout (2.4G)"
+msgstr "空闲休眠时间（2.4G）"
+
+msgid "Mouse sleeps after this idle duration."
+msgstr "鼠标静置达到该时长后进入休眠。"
+
+msgid "Uses the mouse's own value."
+msgstr "保持鼠标当前内置休眠时长不变。"
+
+msgid "Idle sleep timeout (seconds)"
+msgstr "空闲休眠时间（秒）"
+
+msgid "sec · 0 = never sleep"
+msgstr "秒 · 0 = 永不休眠"
+
+msgid "Reading…"
+msgstr "正在读取…"
+
+msgid "Re-read settings from mouse"
+msgstr "从鼠标重新读取设置"
+
+msgid "Read settings from mouse"
+msgstr "从鼠标读取设置"
+
+msgid "Create new profile →"
+msgstr "新建配置 →"
+
+msgid "Press a key… (Esc cancels)"
+msgstr "请按下按键…（Esc 取消）"
+
+msgid "{}: modifier"
+msgstr "{}：修饰键"
+
+msgid "Select key"
+msgstr "选择按键"
+
+msgid "{}: key"
+msgstr "{}：按键"
+
+msgid "+ second key"
+msgstr "+ 第二按键"
+
+msgid "{}: second key"
+msgstr "{}：第二按键"
+
+msgid "{}: clear second key"
+msgstr "{}：清除第二按键"
+
+msgid "Configure actions for the mouse's 6 programmable buttons."
+msgstr "自定义鼠标 6 个可编程按键的功能。"
+
+msgid "Customize buttons in this profile"
+msgstr "在此配置中自定义按键"
+
+msgid "When off, the mouse's own button bindings stay untouched."
+msgstr "关闭时保留鼠标原有的按键映射不变。"
+
+msgid "Buttons use the mouse's own bindings. Turn on the switch above to customize them."
+msgstr "当前使用鼠标内置按键设置，开启上方开关即可自定义。"
+
+msgid "Button bindings"
+msgstr "按键映射"
+
+msgid "At least one button must stay Left Click"
+msgstr "至少需保留一个按键为“左键点击”"
+
+msgid "Button"
+msgstr "鼠标按键"
+
+msgid "Function"
+msgstr "功能类型"
+
+msgid "Action"
+msgstr "具体操作"
+
+msgid "{}: function"
+msgstr "{}：功能类型"
+
+msgid "{}: action"
+msgstr "{}：具体操作"
+
+msgid "Re-read buttons from mouse"
+msgstr "从鼠标重新读取按键"
+
+msgid "New profile"
+msgstr "新建配置"
+
+msgid "Duplicate profile"
+msgstr "复制配置"
+
+msgid "Rename profile"
+msgstr "重命名配置"
+
+msgid "Profile name (up to 32 characters)"
+msgstr "配置名称（最多 32 个字符）"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "OK"
+msgstr "确定"
+
+msgid "Delete profile"
+msgstr "删除配置"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Use separate mouse settings per game; switches automatically when a bound app opens."
+msgstr "为不同游戏设置独立参数，打开绑定程序时自动切换。"
+
+msgid "Currently active on mouse"
+msgstr "当前正在鼠标上生效"
+
+msgid "Active on mouse"
+msgstr "当前生效"
+
+msgid "Apply to mouse"
+msgstr "应用到鼠标"
+
+msgid "Rename"
+msgstr "重命名"
+
+msgid "Duplicate"
+msgstr "复制"
+
+msgid "Edit DPI on "
+msgstr "调整 DPI 请前往 "
+
+msgid " and bindings on "
+msgstr "，修改按键请前往 "
+
+msgid "."
+msgstr " 页面。"
+
+msgid "When should it activate?"
+msgstr "何时自动启用？"
+
+msgid "Switch to this profile when one of these programs is in focus:"
+msgstr "当下列任一程序处于前台窗口时自动切换到此配置："
+
+msgid "Add program…"
+msgstr "添加程序…"
+
+msgid "Use as default when no bound program is open"
+msgstr "无绑定程序运行时作为默认配置"
+
+msgid "Always use this profile"
+msgstr "始终锁定使用此配置"
+
+msgid "Ignores game bindings and applies immediately."
+msgstr "开启后忽略游戏切换规则并立即生效。"
+
+msgid "Advanced — Profile switch delay"
+msgstr "高级 — 配置切换防抖延迟"
+
+msgid "Advanced"
+msgstr "高级"
+
+msgid "Profile switch delay"
+msgstr "配置切换防抖延迟"
+
+msgid "Switch delay"
+msgstr "切换延迟"
+
+msgid "Prevents rapid profile flips when a game window briefly loses focus."
+msgstr "避免游戏窗口短暂切出时频繁来回切换配置。"
+
+msgid "Switch delay (ms)"
+msgstr "切换延迟（ms）"
+
+msgid "Low-battery alerts and the on-screen DPI indicator."
+msgstr "低电量系统通知与切换 DPI 时的屏幕浮窗提示。"
+
+msgid "Battery alert"
+msgstr "低电量提醒"
+
+msgid "Notify when battery is low"
+msgstr "低电量时发送通知"
+
+msgid "Shows a Windows notification when battery drops to the levels below."
+msgstr "当电量下降至下方设定阈值时弹出 Windows 通知。"
+
+msgid "Alert levels"
+msgstr "提醒阈值"
+
+msgid "Alerts trigger when battery reaches these levels. Up to 4 levels."
+msgstr "电量达到这些百分比时提醒，最多可设 4 档。"
+
+msgid "{}%"
+msgstr "{}%"
+
+msgid "New threshold (%)"
+msgstr "新增阈值（%）"
+
+msgid "Add"
+msgstr "添加"
+
+msgid "DPI overlay"
+msgstr "DPI 屏幕浮窗"
+
+msgid "Show on screen when DPI changes"
+msgstr "切换 DPI 时在屏幕显示提示"
+
+msgid "Briefly displays the active DPI value when sensitivity changes."
+msgstr "切换灵敏度档位时短暂显示当前 DPI 数值。"
+
+msgid "Display duration"
+msgstr "显示时长"
+
+msgid "Overlay duration (ms)"
+msgstr "浮窗显示时长（ms）"
+
+msgid "Screen position"
+msgstr "显示位置"
+
+msgid "Overlay position"
+msgstr "浮窗位置"
+
+msgid "Bottom center"
+msgstr "底部居中"
+
+msgid "Top center"
+msgstr "顶部居中"
+
+msgid "Center"
+msgstr "居中"
+
+msgid "Restore from backup?"
+msgstr "从备份恢复？"
+
+msgid "Mouse settings and button bindings will be restored from the backup. This may take up to a minute."
+msgstr "鼠标参数与按键映射将恢复为首次写入前的备份状态，大约需要一分钟。"
+
+msgid "Restore"
+msgstr "立即恢复"
+
+msgid "Language, startup, backup, and program details."
+msgstr "界面语言、开机启动、硬件备份与软件信息。"
+
+msgid "Startup"
+msgstr "启动与服务"
+
+msgid "Start with Windows"
+msgstr "随 Windows 开机启动"
+
+msgid "Runs the background service automatically for battery alerts and profile switching."
+msgstr "自动运行后台服务，以支持低电量提醒与按游戏自动切换配置。"
+
+msgid "Background service"
+msgstr "后台服务"
+
+msgid "Applies settings to the mouse and drives battery alerts and the DPI overlay."
+msgstr "负责向鼠标写入设置，并提供电量监测与 DPI 屏幕浮窗。"
+
+msgid "Stopped"
+msgstr "已停止"
+
+msgid "Start"
+msgstr "启动"
+
+msgid "Backup"
+msgstr "硬件备份"
+
+msgid "Mouse settings saved before the first hardware write."
+msgstr "首次向鼠标写入配置前自动保存的原始参数。"
+
+msgid "Restoring…"
+msgstr "正在恢复…"
+
+msgid "Restore backup…"
+msgstr "从备份恢复…"
+
+msgid "General & About"
+msgstr "语言与关于"
+
+msgid "Language"
+msgstr "界面语言"
+
+msgid "Interface, tray menu, and notification language."
+msgstr "设置窗口、系统托盘菜单与通知所使用的语言。"
+
+msgid "Windows (Automatic)"
+msgstr "跟随系统（Windows）"
+
+msgid "Lightweight unofficial configuration utility for AJ159 APEX. Not affiliated with Ajazz."
+msgstr "专为 AJ159 APEX 打造的轻量级非官方配置工具，与黑爵官方无关。"
+
+msgid "Uninstall ApexPanel"
+msgstr "卸载 ApexPanel"
+
+msgid "Your settings and hardware backup are kept."
+msgstr "保留您的配置文件与硬件备份。"
+
+msgid "Uninstall…"
+msgstr "卸载…"
+
+msgid "White"
+msgstr "白色"
+
+msgid "Black"
+msgstr "黑色"
+
+msgid "Red"
+msgstr "红色"
+
+msgid "Orange"
+msgstr "橙色"
+
+msgid "Yellow"
+msgstr "黄色"
+
+msgid "Green"
+msgstr "绿色"
+
+msgid "Blue"
+msgstr "蓝色"
+
+msgid "Top left"
+msgstr "左上"
+
+msgid "Top right"
+msgstr "右上"
+
+msgid "Bottom left"
+msgstr "左下"
+
+msgid "Bottom right"
+msgstr "右下"
+
+msgid "Slot {}, filled"
+msgstr "槽位 {}，已写入"
+
+msgid "Slot {}, empty"
+msgstr "槽位 {}，空"
+
+msgid "empty"
+msgstr "空"
+
+msgid "GIF, filled"
+msgstr "GIF，已写入"
+
+msgid "GIF, empty"
+msgstr "GIF，空"
+
+msgid "Most users do not need these options."
+msgstr "大多数用户无需更改这些高级选项。"
+
+msgid "Sync dock clock with computer"
+msgstr "将底座时钟与电脑同步"
+
+msgid "The dock uses this clock on its built-in time screen."
+msgstr "底座自带的时间界面将显示同步后的时间。"
+
+msgid "Sync now"
+msgstr "立即同步"
+
+msgid "Auto-update screen image"
+msgstr "自动刷新底座画面"
+
+msgid "Re-uploads the image when battery/DPI overlays change (at most once every 30 minutes; wears flash memory)."
+msgstr "当电量/DPI 变化时重传画面（最频繁每 30 分钟一次；会损耗闪存寿命，非必要请勿开启）。"
+
+msgid "Erase all dock screen memory"
+msgstr "清空底座屏幕闪存"
+
+msgid "Takes ~55 seconds and cannot be undone."
+msgstr "耗时约 55 秒，清空后无法恢复。"
+
+msgid "Erase…"
+msgstr "清空…"
+
+msgid "Erase all dock screen memory?"
+msgstr "确定清空底座屏幕闪存？"
+
+msgid "ALL images and GIFs on the dock will be erased. This takes ~55 seconds and cannot be undone."
+msgstr "底座上的所有静态图片与 GIF 动画都将被清除。耗时约 55 秒且无法撤销。"
+
+msgid "Erase"
+msgstr "确认清空"
+
+msgid "Battery %"
+msgstr "电量 %"
+
+msgid "Battery bar"
+msgstr "电量条"
+
+msgid "DPI"
+msgstr "DPI"
+
+msgid "Date"
+msgstr "日期"
+
+msgid "Text"
+msgstr "文字"
+
+msgid "Image"
+msgstr "图片"
+
+msgid "Upload static images or GIFs to the dock's 128×128 display."
+msgstr "向充电底座的 128×128 屏幕上传静态图片或 GIF 动画。"
+
+msgid "Dock connected"
+msgstr "底座已连接"
+
+msgid "Dock disconnected"
+msgstr "底座未连接"
+
+msgid "Advanced…"
+msgstr "高级…"
+
+msgid "No image selected yet"
+msgstr "尚未选择图片"
+
+msgid "Fit mode"
+msgstr "裁剪缩放"
+
+msgid "Fill"
+msgstr "铺满"
+
+msgid "Fit all"
+msgstr "完整显示"
+
+msgid "Zoom"
+msgstr "缩放"
+
+msgid "Preview of the dock screen."
+msgstr "底座屏幕实时预览。"
+
+msgid "Drag to pan, scroll wheel to zoom."
+msgstr "拖动可平移画面，滚轮可缩放。"
+
+msgid "Choose image or GIF"
+msgstr "选择图片或 GIF"
+
+msgid "Select image/GIF from computer"
+msgstr "从电脑选择图片 / GIF"
+
+msgid "or drag and drop a file onto this window · PNG, JPG, GIF"
+msgstr "或直接将文件拖入此窗口 · 支持 PNG、JPG、GIF"
+
+msgid "Saved image"
+msgstr "已保存图片"
+
+msgid "Smoothness"
+msgstr "动画流畅度"
+
+msgid "Fast"
+msgstr "快速"
+
+msgid "Balanced"
+msgstr "均衡"
+
+msgid "All frames"
+msgstr "全部帧"
+
+msgid "Fewer frames upload faster with less smooth motion."
+msgstr "帧数越少上传越快，但动画流畅度会降低。"
+
+msgid "Add overlay info"
+msgstr "叠加状态信息"
+
+msgid "Optional"
+msgstr "可选"
+
+msgid "Overlays cannot be added to GIFs."
+msgstr "GIF 动画不支持叠加状态文字。"
+
+msgid "Drag on the preview to reposition. Each item can be added once."
+msgstr "可在左侧预览区拖动位置，每种组件最多添加一次。"
+
+msgid "Remove"
+msgstr "移除"
+
+msgid "Size"
+msgstr "字号"
+
+msgid "Color"
+msgstr "颜色"
+
+msgid "Position"
+msgstr "对齐"
+
+msgid "Drag on the preview or nudge 1 px with arrow keys."
+msgstr "在预览区拖动，或按方向键微调 1 像素。"
+
+msgid "Overlay text"
+msgstr "输入要显示的文字"
+
+msgid "Send anyway"
+msgstr "仍然发送"
+
+msgid "On dock"
+msgstr "底座槽位"
+
+msgid "Sending…"
+msgstr "正在发送…"
+
+msgid "Send to dock"
+msgstr "发送到底座"
+
+msgid "ApexPanel Setup"
+msgstr "ApexPanel 安装"
+
+msgid "ApexPanel Uninstall"
+msgstr "ApexPanel 卸载"
+
+msgid "Welcome"
+msgstr "欢迎"
+
+msgid "Options"
+msgstr "安装选项"
+
+msgid "Install"
+msgstr "安装"
+
+msgid "Finish"
+msgstr "完成"
+
+msgid "Confirm"
+msgstr "确认"
+
+msgid "Uninstall"
+msgstr "卸载"
+
+msgid "Update ApexPanel"
+msgstr "更新 ApexPanel"
+
+msgid "Welcome to ApexPanel"
+msgstr "欢迎使用 ApexPanel"
+
+msgid "Lightweight unofficial configuration app for the Ajazz AJ159 APEX mouse and receiver screen. Replaces the official Ajazz app while using ~1.5 MB of background memory."
+msgstr "专为黑爵 AJ159 APEX 鼠标与彩屏底座打造的轻量级非官方配置工具，后台常驻内存仅约 1.5 MB。"
+
+msgid "Sensitivity (DPI), buttons, and profiles"
+msgstr "灵敏度（DPI）、按键映射与多配置方案"
+
+msgid "Automatic profile switching when games launch"
+msgstr "启动游戏时自动切换专属鼠标配置"
+
+msgid "Static image and GIF uploads to the dock screen"
+msgstr "向底座屏幕上传静态图片与 GIF 动画"
+
+msgid "Low-battery alerts and on-screen DPI overlay"
+msgstr "低电量通知提醒与屏幕 DPI 切换浮窗"
+
+msgid "The official Ajazz app (iot_driver) is currently running. Closing it before setup is recommended."
+msgstr "黑爵官方驱动（iot_driver）正在运行，建议在安装前先将其关闭。"
+
+msgid "Close app"
+msgstr "关闭官方程序"
+
+msgid "ApexPanel pauses writes while the official Ajazz app is open; do not run both at the same time."
+msgstr "官方驱动运行时 ApexPanel 会自动暂停写入，请勿同时运行两者。"
+
+msgid "Installation options"
+msgstr "安装选项"
+
+msgid "No administrator rights required; installs for the current Windows user only."
+msgstr "无需管理员权限，仅为当前 Windows 用户安装。"
+
+msgid "Install folder"
+msgstr "安装目录"
+
+msgid "Recommended for battery alerts and automatic profile switching."
+msgstr "建议开启，以支持电量提醒与按游戏自动切换配置。"
+
+msgid "Add Start menu shortcut"
+msgstr "添加开始菜单快捷方式"
+
+msgid "Add Desktop shortcut"
+msgstr "添加桌面快捷方式"
+
+msgid "Required space: ~11 MB. Any running ApexPanel instance will be closed during setup."
+msgstr "所需空间：约 11 MB。安装过程中会自动关闭正在运行的 ApexPanel。"
+
+msgid "Installing…"
+msgstr "正在安装…"
+
+msgid "Please wait, this only takes a few seconds."
+msgstr "请稍候，仅需几秒钟。"
+
+msgid "Installation complete"
+msgstr "安装完成"
+
+msgid "ApexPanel is running in the system tray near the clock. Click the tray icon to open settings."
+msgstr "ApexPanel 已在任务栏时钟旁的系统托盘中运行，点击托盘图标即可打开设置窗口。"
+
+msgid "If the icon is hidden, check the ^ overflow menu on the taskbar."
+msgstr "若未看到图标，请点击任务栏右侧的 ^ 展开隐藏图标。"
+
+msgid "Open ApexPanel settings now"
+msgstr "立即打开 ApexPanel 设置"
+
+msgid "Installation failed"
+msgstr "安装未能完成"
+
+msgid "Exit ApexPanel from the tray and try again. None of your settings were changed."
+msgstr "请从系统托盘退出 ApexPanel 后重试，您现有的设置未被修改。"
+
+msgid "Uninstall ApexPanel?"
+msgstr "确定卸载 ApexPanel？"
+
+msgid "Removes the program, shortcuts, and Windows startup entry. Any running ApexPanel instance will be closed."
+msgstr "将移除程序文件、快捷方式及开机启动项，并关闭正在运行的 ApexPanel。"
+
+msgid "Because uninstall was launched from Settings, the Settings window will close during removal."
+msgstr "由于您从设置窗口发起卸载，卸载过程中设置窗口将自动关闭。"
+
+msgid "Your settings and hardware backup will also be deleted. This cannot be undone."
+msgstr "您的配置文件与硬件原始备份也将一并删除，此操作不可恢复。"
+
+msgid "Your settings and hardware backup are kept and will be restored if you reinstall."
+msgstr "您的配置文件与硬件原始备份将保留，重装后可直接恢复使用。"
+
+msgid "Also delete my settings and backup"
+msgstr "同时删除我的配置与硬件备份"
+
+msgid "Removes %APPDATA%\\ApexPanel. Cannot be undone."
+msgstr "删除 %APPDATA%\\ApexPanel 文件夹，不可恢复。"
+
+msgid "Uninstalling…"
+msgstr "正在卸载…"
+
+msgid "ApexPanel uninstalled"
+msgstr "ApexPanel 已卸载"
+
+msgid "Your settings and hardware backup were also deleted."
+msgstr "您的配置文件与硬件原始备份已一并删除。"
+
+msgid "Your settings folder was kept: %APPDATA%\\ApexPanel"
+msgstr "您的配置文件夹已保留：%APPDATA%\\ApexPanel"
+
+msgid "The mouse can continue to be used with the official Ajazz software."
+msgstr "鼠标仍可继续配合黑爵官方驱动正常使用。"
+
+msgid "Uninstall failed"
+msgstr "卸载未能完成"
+
+msgid "Exit ApexPanel from the tray and try again."
+msgstr "请从系统托盘退出 ApexPanel 后重试。"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Next"
+msgstr "下一步"
+
+msgid "Back"
+msgstr "上一步"

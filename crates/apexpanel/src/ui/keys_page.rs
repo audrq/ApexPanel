@@ -2,7 +2,7 @@
 //! listeleri ve kod çevirileri `keys.rs`'tedir. Düzenlemeler yerel config'i değiştirir ve `dirty`
 //! yapar; kaydetme ortak alt çubuktan. Profilin `keys` alanı boşsa tuş atamalarına dokunulmaz.
 
-use super::keys::{self, Kind, DEFAULT_MATRIX, MODIFIERS, ROW_HINTS, ROW_TITLES};
+use super::keys::{self, Kind, DEFAULT_MATRIX, MODIFIERS};
 use super::mouse_page::{change, change_named};
 use super::{AppWindow, KeyRow, KeysState, Shell};
 use crate::config::Profile;
@@ -13,7 +13,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
 
-const LEFT_CLICK_MSG: &str = "En az bir tuş sol tık olarak kalmalı";
+fn left_click_msg() -> &'static str {
+    crate::i18n::pick(
+        "At least one button must stay Left Click",
+        "至少需保留一个按键为“左键点击”",
+        "En az bir tuş sol tık olarak kalmalı",
+    )
+}
 
 thread_local! {
     /// "Klavye" türü seçilmiş ama henüz tuş yakalanmamış satırlar (kod `[0;4]` iken tür
@@ -125,7 +131,7 @@ fn hold_row(sh: &Shell, row: usize) {
                 set_pending(row, true);
                 set_pending_modifier(row, 0);
             } else {
-                sh.info(LEFT_CLICK_MSG, true);
+                sh.info(left_click_msg(), true);
             }
         }
     }
@@ -162,7 +168,7 @@ fn apply_row(sh: &Shell, row: usize, new: [u8; 4]) -> bool {
     }
     *slot = new;
     if !keys::has_left_click(&codes) {
-        sh.info(LEFT_CLICK_MSG, true);
+        sh.info(left_click_msg(), true);
         sh.refresh_all();
         return false;
     }
@@ -191,13 +197,18 @@ fn strings(items: impl IntoIterator<Item = impl AsRef<str>>) -> ModelRc<SharedSt
 fn warning_for(codes: &[[u8; 4]; USER_KEYS]) -> String {
     let mut parts = Vec::new();
     if codes.iter().any(|c| !is_supported(*c)) {
-        parts.push(
-            "Bu profilde desteklenmeyen bir atama var (ör. makro). Profil bu hâliyle kaydedilirse \
-             tuş atamaları uygulanmaz; o girişi değiştirin ya da atamaları kapatın.",
-        );
+        parts.push(crate::i18n::pick(
+            "This profile contains an unsupported binding (e.g. macro). Button bindings will not be applied until you change it or turn off custom bindings.",
+            "此配置包含不支持的按键动作（如宏）。按当前状态保存时不会下发按键映射，请更换该项或关闭自定义按键。",
+            "Bu profilde desteklenmeyen bir atama var (ör. makro). Profil bu hâliyle kaydedilirse tuş atamaları uygulanmaz; o girişi değiştirin ya da atamaları kapatın.",
+        ));
     }
     if !keys::has_left_click(codes) {
-        parts.push("Hiçbir tuş sol tık değil; bu hâliyle kaydedilirse tuş atamaları uygulanmaz.");
+        parts.push(crate::i18n::pick(
+            "No button is assigned to Left Click; button bindings will not be applied.",
+            "当前没有任何按键设为“左键点击”，按当前状态保存时不会下发按键映射。",
+            "Hiçbir tuş sol tık değil; bu hâliyle kaydedilirse tuş atamaları uygulanmaz.",
+        ));
     }
     parts.join(" ")
 }
@@ -218,18 +229,25 @@ fn read_guard(original: Option<&[String]>, current: Option<&[String]>) -> ReadGu
     }
 }
 
-pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
+/// Dil değiştiğinde ya da başlangıçta açılır liste seçeneklerini günceller.
+pub fn refresh_static_lists(win: &AppWindow) {
     let g = win.global::<KeysState>();
-    g.set_rows(ModelRc::new(VecModel::<KeyRow>::default()));
-    g.set_kind_items(strings(keys::KIND_LABELS));
+    let kinds = keys::kind_labels();
+    g.set_kind_items(strings(kinds));
     g.set_kind_items_other(strings(
-        keys::KIND_LABELS.iter().copied().chain([keys::OTHER_LABEL]),
+        kinds.iter().copied().chain([keys::other_label()]),
     ));
     g.set_mouse_items(strings(keys::sub_labels(Kind::Mouse)));
     g.set_wheel_items(strings(keys::sub_labels(Kind::Wheel)));
     g.set_dpi_items(strings(keys::sub_labels(Kind::Dpi)));
     g.set_media_items(strings(keys::sub_labels(Kind::Media)));
     g.set_modifier_items(strings(keys::modifier_labels()));
+}
+
+pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
+    let g = win.global::<KeysState>();
+    g.set_rows(ModelRc::new(VecModel::<KeyRow>::default()));
+    refresh_static_lists(win);
 
     let s = sh.clone();
     g.on_profile_selected(move |i| s.select_profile(i));
@@ -482,8 +500,8 @@ pub fn refresh(win: &AppWindow, loaded: bool, names: &[String], selected: &str, 
             let kind = keys::display_kind(code, is_pending);
             let (m, k1, k2) = keys::key_fields(code);
             KeyRow {
-                title: ROW_TITLES[i].into(),
-                hint: ROW_HINTS[i].into(),
+                title: keys::row_title(i).into(),
+                hint: keys::row_hint(i).into(),
                 kind: kind.index(),
                 sub: keys::sub_index(code),
                 modifier: keys::modifier_index(m),
@@ -491,7 +509,12 @@ pub fn refresh(win: &AppWindow, loaded: bool, names: &[String], selected: &str, 
                 key1: keys::hid_name(k1).into(),
                 key2: keys::hid_name(k2).into(),
                 describe: if kind == Kind::Keyboard && is_pending && k1 == 0 && k2 == 0 {
-                    "Tuş seçilmedi (önceki atama korunuyor)".into()
+                    crate::i18n::pick(
+                        "No key selected (previous binding kept)",
+                        "尚未选择按键（保留原设置）",
+                        "Tuş seçilmedi (önceki atama korunuyor)",
+                    )
+                    .into()
                 } else {
                     keys::describe(code).into()
                 },

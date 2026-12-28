@@ -87,11 +87,24 @@ pub(crate) enum Phase {
 
 impl Phase {
     pub fn text(self) -> &'static str {
+        use crate::i18n::pick;
         match self {
-            Phase::Closing => "Çalışan ApexPanel kapatılıyor…",
-            Phase::Copying => "Dosyalar kopyalanıyor…",
-            Phase::Shortcuts => "Kısayollar oluşturuluyor…",
-            Phase::Registering => "Windows Uygulamalar listesine kaydediliyor…",
+            Phase::Closing => pick(
+                "Closing running ApexPanel…",
+                "正在关闭运行中的 ApexPanel…",
+                "Çalışan ApexPanel kapatılıyor…",
+            ),
+            Phase::Copying => pick("Copying files…", "正在复制程序文件…", "Dosyalar kopyalanıyor…"),
+            Phase::Shortcuts => pick(
+                "Creating shortcuts…",
+                "正在创建快捷方式…",
+                "Kısayollar oluşturuluyor…",
+            ),
+            Phase::Registering => pick(
+                "Registering in Windows Apps…",
+                "正在注册到 Windows 应用列表…",
+                "Windows Uygulamalar listesine kaydediliyor…",
+            ),
         }
     }
 
@@ -119,10 +132,23 @@ pub(crate) enum UPhase {
 
 impl UPhase {
     pub fn text(self) -> &'static str {
+        use crate::i18n::pick;
         match self {
-            UPhase::Closing => "Çalışan ApexPanel kapatılıyor…",
-            UPhase::Shortcuts => "Kısayollar ve başlatma kaydı siliniyor…",
-            UPhase::Files => "Program dosyaları kaldırılıyor…",
+            UPhase::Closing => pick(
+                "Closing running ApexPanel…",
+                "正在关闭运行中的 ApexPanel…",
+                "Çalışan ApexPanel kapatılıyor…",
+            ),
+            UPhase::Shortcuts => pick(
+                "Removing shortcuts and startup entry…",
+                "正在移除快捷方式与开机启动项…",
+                "Kısayollar ve başlatma kaydı siliniyor…",
+            ),
+            UPhase::Files => pick(
+                "Removing program files…",
+                "正在移除程序文件…",
+                "Program dosyaları kaldırılıyor…",
+            ),
         }
     }
 
@@ -181,9 +207,16 @@ fn setup_mutex_needed(mode: SetupMode) -> bool {
 
 /// Açık olan kurulum/kaldırma penceresini öne getirir; bulunamazsa kısa bilgi gösterilir.
 fn bring_setup_to_front() -> bool {
-    [SETUP_TITLE_INSTALL, SETUP_TITLE_UNINSTALL]
-        .iter()
-        .any(|title| winfront::bring_to_front(title, None))
+    [
+        SETUP_TITLE_INSTALL,
+        SETUP_TITLE_UNINSTALL,
+        "ApexPanel Setup",
+        "ApexPanel Uninstall",
+        "ApexPanel 安装",
+        "ApexPanel 卸载",
+    ]
+    .iter()
+    .any(|title| winfront::bring_to_front(title, None))
 }
 
 /// Kurulum/kaldırma kipindeyse işi yapar ve `true` döner (program sonra çıkmalı).
@@ -193,6 +226,8 @@ pub fn handle() -> bool {
     let Some(mode) = mode_from_args(&args, is_installer(&exe)) else {
         return false;
     };
+    let (cfg, _) = config::Config::load(&config::app_dir().join("config.toml"));
+    crate::i18n::set_global_locale(cfg.language.resolve());
     // Deneme kipleri kilidi atlar; ikinci gerçek örnek açık pencereyi öne getirir ya da bilgi verir.
     let setup_mutex = if setup_mutex_needed(mode) {
         let name = wide(SETUP_MUTEX);
@@ -206,7 +241,11 @@ pub fn handle() -> bool {
             if !bring_setup_to_front() {
                 message(
                     "ApexPanel",
-                    "ApexPanel kurulum ya da kaldırma penceresi zaten açık.",
+                    crate::i18n::pick(
+                        "ApexPanel setup or uninstall window is already open.",
+                        "ApexPanel 安装或卸载窗口已在打开状态。",
+                        "ApexPanel kurulum ya da kaldırma penceresi zaten açık.",
+                    ),
                     MB_OK | MB_ICONINFORMATION,
                 );
             }
@@ -218,8 +257,12 @@ pub fn handle() -> bool {
         None
     };
     let title = match mode {
-        SetupMode::Install { .. } => SETUP_TITLE_INSTALL,
-        SetupMode::Uninstall { .. } => SETUP_TITLE_UNINSTALL,
+        SetupMode::Install { .. } => {
+            crate::i18n::pick("ApexPanel Setup", "ApexPanel 安装", SETUP_TITLE_INSTALL)
+        }
+        SetupMode::Uninstall { .. } => {
+            crate::i18n::pick("ApexPanel Uninstall", "ApexPanel 卸载", SETUP_TITLE_UNINSTALL)
+        }
     };
     if let Err(win_err) = crate::setup::run(mode, &exe) {
         // Pencere açılamadı: gerçek kipte MessageBox akışına düşülür; deneme kipinde asla değil.
@@ -644,51 +687,7 @@ fn classify(display_version: Option<String>, exe_exists: bool) -> Existing {
 }
 
 pub(crate) fn update_text(from: Option<&str>, to: &str) -> String {
-    match from {
-        None => format!("Kurulu ApexPanel {to} sürümüne güncellenecek. Ayarlarınız korunur."),
-        Some(v) if v == to => format!("Sürüm {to} yeniden kurulacak. Ayarlarınız korunur."),
-        Some(v) => {
-            let (ablative, _) = turkish_case(v);
-            let (_, dative) = turkish_case(to);
-            format!("Sürüm {v}'{ablative} {to}'{dative} güncellenecek. Ayarlarınız korunur.")
-        }
-    }
-}
-
-/// Sürümün son sayı bileşenine göre `(ayrılma, yönelme)` eklerini verir (ör. `5` → `("ten", "e")`).
-fn turkish_case(version: &str) -> (&'static str, &'static str) {
-    let Some(n) = version.rsplit('.').next().and_then(|s| s.parse::<u32>().ok()) else {
-        return ("den", "e");
-    };
-    let ones = n % 10;
-    let tens = (n / 10) % 10;
-    let key = if ones == 0 && tens != 0 {
-        tens * 10
-    } else {
-        ones
-    };
-    match key {
-        0 => ("dan", "a"),
-        1 => ("den", "e"),
-        2 => ("den", "ye"),
-        3 => ("ten", "e"),
-        4 => ("ten", "e"),
-        5 => ("ten", "e"),
-        6 => ("dan", "ya"),
-        7 => ("den", "ye"),
-        8 => ("den", "e"),
-        9 => ("dan", "a"),
-        10 => ("dan", "a"),
-        20 => ("den", "ye"),
-        30 => ("dan", "a"),
-        40 => ("tan", "a"),
-        50 => ("den", "ye"),
-        60 => ("tan", "a"),
-        70 => ("ten", "e"),
-        80 => ("den", "e"),
-        90 => ("dan", "a"),
-        _ => ("den", "e"),
-    }
+    crate::i18n::installer_update_text(from, to)
 }
 
 pub(crate) fn detect() -> Result<Detected, String> {

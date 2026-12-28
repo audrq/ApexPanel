@@ -30,7 +30,7 @@ export global ProfilesState {
     in-out property <bool> selected-is-pinned: false;
     in property <bool> selected-on-mouse: false;
     in property <string> default-name;
-    in property <string> default-hint: "Şu an varsayılan profil: —";
+    in property <string> default-hint: "";
     // Yalnızca seçili profile bağlı programlar.
     in property <[GameRow]> games;
     in-out property <int> switch-delay: 1000;
@@ -106,9 +106,9 @@ export component ProfilesInputDialog inherits Rectangle {
     forward-focus: name-edit;
 
     DialogOverlay {
-        title: ProfilesState.dialog-mode == 1 ? "Yeni profil"
-            : ProfilesState.dialog-mode == 2 ? "Profili kopyala"
-            : "Adını değiştir";
+        title: ProfilesState.dialog-mode == 1 ? @tr("New profile")
+            : ProfilesState.dialog-mode == 2 ? @tr("Duplicate profile")
+            : @tr("Rename profile");
         dismissed => { ProfilesState.dialog-mode = 0; }
 
         Text {
@@ -119,7 +119,7 @@ export component ProfilesInputDialog inherits Rectangle {
         }
         name-edit := TextField {
             text <=> ProfilesState.dialog-text;
-            placeholder-text: "Profil adı (en fazla 32 karakter)";
+            placeholder-text: @tr("Profile name (up to 32 characters)");
             accepted(t) => { ProfilesState.dialog-confirmed(t); }
         }
         if ProfilesState.dialog-error != "": ErrorText {
@@ -130,11 +130,11 @@ export component ProfilesInputDialog inherits Rectangle {
             spacing: 8px;
             alignment: end;
             Button {
-                text: "Vazgeç";
+                text: @tr("Cancel");
                 clicked => { ProfilesState.dialog-mode = 0; }
             }
             Button {
-                text: "Tamam";
+                text: @tr("OK");
                 primary: true;
                 clicked => { ProfilesState.dialog-confirmed(ProfilesState.dialog-text); }
             }
@@ -144,7 +144,7 @@ export component ProfilesInputDialog inherits Rectangle {
 
 // Pencere kökünde (`app.slint`) gösterilen profil silme onay penceresi.
 export component ProfilesDeleteDialog inherits DialogOverlay {
-    title: "Profili sil";
+    title: @tr("Delete profile");
     dismissed => { ProfilesState.dialog-mode = 0; }
 
     Text {
@@ -161,11 +161,11 @@ export component ProfilesDeleteDialog inherits DialogOverlay {
         spacing: 8px;
         alignment: end;
         Button {
-            text: "Vazgeç";
+            text: @tr("Cancel");
             clicked => { ProfilesState.dialog-mode = 0; }
         }
         Button {
-            text: "Sil";
+            text: @tr("Delete");
             primary: true;
             danger: true;
             clicked => { ProfilesState.dialog-confirmed(ProfilesState.dialog-text); }
@@ -180,13 +180,13 @@ export component ProfilesPage inherits Rectangle {
 
     body := PageBody {
         header := PageHeader {
-            title: "Profiller";
-            subtitle: "Her oyun için ayrı fare ayarı kullanın; oyun açılınca kendiliğinden geçilir.";
+            title: @tr("Profiles");
+            subtitle: @tr("Use separate mouse settings per game; switches automatically when a bound app opens.");
             tier: body.tier;
 
             Button {
                 icon: "\u{E710}";
-                text: "Yeni profil";
+                text: @tr("New profile");
                 primary: true;
                 tier: body.tier;
                 enabled: ProfilesState.loaded;
@@ -290,7 +290,7 @@ export component ProfilesPage inherits Rectangle {
                                 overflow: elide;
                             }
                             if ProfilesState.selected-on-mouse: Text {
-                                text: "Şu an farede kullanılıyor";
+                                text: @tr("Currently active on mouse");
                                 color: Theme.muted;
                                 font-size: Theme.hint-for(body.tier);
                                 overflow: elide;
@@ -302,12 +302,12 @@ export component ProfilesPage inherits Rectangle {
                             alignment: center;
                             if ProfilesState.selected-on-mouse: Pill {
                                 tone: 1;
-                                text: "Farede etkin";
+                                text: @tr("Active on mouse");
                                 dot: true;
                                 tier: body.tier;
                             }
                             if !ProfilesState.selected-on-mouse: Button {
-                                text: "Fareye uygula";
+                                text: @tr("Apply to mouse");
                                 tier: body.tier;
                                 enabled: ShellState.connected && ProfilesState.ready && ProfilesState.selected-index >= 0;
                                 clicked => { ProfilesState.apply-clicked(); }
@@ -323,19 +323,19 @@ export component ProfilesPage inherits Rectangle {
                         alignment: start;
 
                         Button {
-                            text: "Adını değiştir";
+                            text: @tr("Rename");
                             tier: body.tier;
                             enabled: ProfilesState.ready && ProfilesState.selected-index >= 0;
                             clicked => { ProfilesState.dialog-opened(3); }
                         }
                         Button {
-                            text: "Kopyala";
+                            text: @tr("Duplicate");
                             tier: body.tier;
                             enabled: ProfilesState.ready && ProfilesState.selected-index >= 0;
                             clicked => { ProfilesState.dialog-opened(2); }
                         }
                         Button {
-                            text: "Sil";
+                            text: @tr("Delete");
                             danger: true;
                             tier: body.tier;
                             enabled: ProfilesState.ready && ProfilesState.selected-index >= 0 && !ProfilesState.selected-is-default;
@@ -350,29 +350,29 @@ export component ProfilesPage inherits Rectangle {
                         alignment: start;
                         spacing: 0px;
                         Text {
-                            text: "DPI için ";
+                            text: @tr("Edit DPI on ");
                             color: Theme.muted;
                             font-size: Theme.hint-for(body.tier);
                             vertical-alignment: center;
                         }
                         InlineLink {
-                            text: "Fare";
+                            text: @tr("Mouse");
                             tier: body.tier;
                             clicked => { ShellState.select-page(1); }
                         }
                         Text {
-                            text: ", tuşlar için ";
+                            text: @tr(" and bindings on ");
                             color: Theme.muted;
                             font-size: Theme.hint-for(body.tier);
                             vertical-alignment: center;
                         }
                         InlineLink {
-                            text: "Tuşlar";
+                            text: @tr("Buttons");
                             tier: body.tier;
                             clicked => { ShellState.select-page(2); }
                         }
                         Text {
-                            text: " sayfasını kullanın.";
+                            text: @tr(".");
                             color: Theme.muted;
                             font-size: Theme.hint-for(body.tier);
                             vertical-alignment: center;
@@ -391,7 +391,7 @@ export component ProfilesPage inherits Rectangle {
 
                 // Ne zaman kullanılsın? kartı: program bağları, varsayılan ve sabitleme.
                 Card {
-                    title: "Ne zaman kullanılsın?";
+                    title: @tr("When should it activate?");
                     tier: body.tier;
                     fill: body.wide;
                     min-height: cols.when-target-h;
@@ -410,7 +410,7 @@ export component ProfilesPage inherits Rectangle {
                             padding-top: body.wide ? 12px : 10px;
                             padding-bottom: 4px;
                             Text {
-                                text: "Bu programlardan biri açılınca bu profile geçilir:";
+                                text: @tr("Switch to this profile when one of these programs is in focus:");
                                 color: Theme.muted;
                                 font-size: Theme.hint-for(body.tier);
                                 wrap: word-wrap;
@@ -446,7 +446,7 @@ export component ProfilesPage inherits Rectangle {
                                     alignment: center;
                                     IconButton {
                                         icon: "\u{E711}";
-                                        label: game.exe + " kaldır";
+                                        label: @tr("Remove {}", game.exe);
                                         tier: body.tier;
                                         enabled: ProfilesState.ready;
                                         clicked => { ProfilesState.game-removed(game.exe); }
@@ -461,7 +461,7 @@ export component ProfilesPage inherits Rectangle {
                             alignment: start;
                             Button {
                                 icon: "\u{E710}";
-                                text: "Program ekle…";
+                                text: @tr("Add program…");
                                 flat: true;
                                 tier: body.tier;
                                 enabled: ProfilesState.ready && ProfilesState.selected-index >= 0;
@@ -472,7 +472,7 @@ export component ProfilesPage inherits Rectangle {
 
                     SettingRow {
                         vertical-stretch: body.wide ? 1 : 0;
-                        label: "Hiçbir bağlı program açık değilken varsayılan olsun";
+                        label: @tr("Use as default when no bound program is open");
                         help: ProfilesState.default-hint;
                         enabled: ProfilesState.ready && ProfilesState.selected-index >= 0;
                         tier: body.tier;
@@ -480,7 +480,7 @@ export component ProfilesPage inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             Toggle {
-                                label: "Hiçbir bağlı program açık değilken varsayılan olsun";
+                                label: @tr("Use as default when no bound program is open");
                                 checked <=> ProfilesState.selected-is-default;
                                 enabled: ProfilesState.ready && ProfilesState.selected-index >= 0 && !ProfilesState.selected-is-default;
                                 tier: body.tier;
@@ -495,15 +495,15 @@ export component ProfilesPage inherits Rectangle {
 
                     SettingRow {
                         vertical-stretch: body.wide ? 1 : 0;
-                        label: "Her zaman bu profili kullan";
-                        help: "Açıkken oyunlara bakılmaz, hemen uygulanır.";
+                        label: @tr("Always use this profile");
+                        help: @tr("Ignores game bindings and applies immediately.");
                         enabled: ProfilesState.ready && ProfilesState.selected-index >= 0;
                         tier: body.tier;
 
                         VerticalLayout {
                             alignment: center;
                             Toggle {
-                                label: "Her zaman bu profili kullan";
+                                label: @tr("Always use this profile");
                                 checked <=> ProfilesState.selected-is-pinned;
                                 enabled: ProfilesState.ready && ProfilesState.selected-index >= 0;
                                 tier: body.tier;
@@ -532,7 +532,7 @@ export component ProfilesPage inherits Rectangle {
                         background: adv-touch.has-hover ? Theme.hover : transparent;
                         forward-focus: adv-fs;
                         accessible-role: button;
-                        accessible-label: "Gelişmiş — Profil geçiş gecikmesi";
+                        accessible-label: @tr("Advanced — Profile switch delay");
                         accessible-expandable: true;
                         accessible-expanded: root.advanced-open;
                         accessible-action-default => { root.advanced-open = !root.advanced-open; }
@@ -540,7 +540,7 @@ export component ProfilesPage inherits Rectangle {
                         HorizontalLayout {
                             spacing: 8px;
                             Text {
-                                text: "Gelişmiş";
+                                text: @tr("Advanced");
                                 color: Theme.fg;
                                 font-size: body.wider ? 17px : body.wide ? 15px : 14px;
                                 font-weight: 600;
@@ -549,7 +549,7 @@ export component ProfilesPage inherits Rectangle {
                                 accessible-role: none;
                             }
                             Text {
-                                text: "Profil geçiş gecikmesi";
+                                text: @tr("Profile switch delay");
                                 color: Theme.muted;
                                 font-size: Theme.hint-for(body.tier);
                                 vertical-alignment: center;
@@ -585,8 +585,8 @@ export component ProfilesPage inherits Rectangle {
 
                     if root.advanced-open: SettingRow {
                         vertical-stretch: body.wide ? 1 : 0;
-                        label: "Geçiş gecikmesi";
-                        help: "Oyun penceresi kısa süre kapanıp açılırsa gereksiz geçiş olmasın.";
+                        label: @tr("Switch delay");
+                        help: @tr("Prevents rapid profile flips when a game window briefly loses focus.");
                         enabled: ProfilesState.loaded;
                         tier: body.tier;
 
@@ -596,7 +596,7 @@ export component ProfilesPage inherits Rectangle {
                                 width: body.wider ? 112px : 96px;
                                 horizontal-stretch: 0;
                                 tier: body.tier;
-                                label: "Geçiş gecikmesi (ms)";
+                                label: @tr("Switch delay (ms)");
                                 minimum: 300;
                                 maximum: 10000;
                                 step-size: 100;

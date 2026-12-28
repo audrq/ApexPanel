@@ -65,7 +65,11 @@ pub fn refresh(
     // Pil kartı.
     match conn.battery {
         Some(pct) => {
-            g.set_battery_text(format!("%{pct}").into());
+            let text = match crate::i18n::locale() {
+                crate::i18n::Locale::En | crate::i18n::Locale::ZhCn => format!("{pct}%"),
+                crate::i18n::Locale::Tr => format!("%{pct}"),
+            };
+            g.set_battery_text(text.into());
             g.set_battery_frac(f32::from(pct.min(100)) / 100.0);
         }
         None => {
@@ -131,12 +135,19 @@ pub fn refresh(
     );
 
     // Bağlantı kartı.
-    g.set_stand_line(if conn.stand { "Bağlı" } else { "Bağlı değil" }.into());
+    g.set_stand_line(
+        if conn.stand {
+            crate::i18n::pick("Connected", "已连接", "Bağlı")
+        } else {
+            crate::i18n::pick("Disconnected", "未连接", "Bağlı değil")
+        }
+        .into(),
+    );
     g.set_background_line(
         if status.is_some() {
-            "Çalışıyor"
+            crate::i18n::pick("Running", "运行中", "Çalışıyor")
         } else {
-            "Çalışmıyor"
+            crate::i18n::pick("Stopped", "未运行", "Çalışmıyor")
         }
         .into(),
     );

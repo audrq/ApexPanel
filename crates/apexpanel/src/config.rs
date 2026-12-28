@@ -16,6 +16,7 @@ pub const MAX_STAGES: usize = MAX_DPI_STAGES;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "kebab-case", default)]
 pub struct Config {
+    pub language: crate::i18n::LanguagePref,
     pub autostart: bool,
     pub battery: BatteryCfg,
     pub osd: OsdCfg,
@@ -143,6 +144,7 @@ pub struct GameBinding {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            language: crate::i18n::LanguagePref::Auto,
             autostart: true,
             battery: BatteryCfg::default(),
             osd: OsdCfg::default(),
