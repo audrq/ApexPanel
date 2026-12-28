@@ -15,16 +15,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SM_CXSMICON, SM_CYSMICON,
 };
 
+use crate::wide;
+
 /// `build.rs`'in (winresource) gömdüğü exe simgesinin kaynak numarası.
 pub const EXE_SIMGESI: u16 = 1;
 
 const SIZE: i32 = 32;
 const BG_NORMAL: [u8; 3] = [32, 32, 32];
 const BG_WARN: [u8; 3] = [200, 30, 30];
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 /// Exe kaynağındaki logo, küçük simge boyutunda. `LR_SHARED` verilmez: her çağrı çağırana ait yeni
 /// bir simge döndürür, `DestroyIcon` ile bırakılabilir. Kaynak yoksa null.

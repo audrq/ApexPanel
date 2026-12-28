@@ -3,7 +3,7 @@
 //! `--kaldir` ile kaldırır. Ayar klasörüne (`%APPDATA%\ApexPanel`) kaldırırken dokunulmaz
 //! (kullanıcı isterse ayarlar da silinir).
 
-use crate::{autostart, config, winfront};
+use crate::{autostart, config, wide, winfront};
 use std::ffi::{c_void, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
@@ -504,12 +504,8 @@ fn apply_autostart_file(path: &Path, on: bool) -> Result<(), String> {
     })
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 fn message(title: &str, text: &str, style: u32) -> i32 {
-    let (title, text) = (wide(title), wide(text));
+    let (title, text) = (crate::wide(title), crate::wide(text));
     // SAFETY: iki dize de sıfır sonlandırmalı ve çağrı boyunca yaşar; sahip pencere yok.
     unsafe {
         MessageBoxW(

@@ -644,12 +644,22 @@ impl Worker {
                 self.status.active_stage = p.active_stage;
                 true
             }
+            Err(MouseError::Asleep) => {
+                self.gate.awake = false;
+                false
+            }
             Err(MouseError::Dead(_)) => {
                 self.lost();
                 false
             }
-            Err(_) => {
+            Err(MouseError::Driver) => {
                 self.gate.awake = false;
+                self.check_driver();
+                false
+            }
+            Err(MouseError::Failed(m)) => {
+                self.gate.awake = false;
+                self.report(format!("Fare durumu okunamadı: {m}"));
                 false
             }
         }
@@ -1293,6 +1303,23 @@ mod tests {
         let p = first_profile(&m, &mut backup, &t.0).unwrap().unwrap();
         assert_eq!(p.dpi_stages, vec![800, 1600, 3200]);
         assert!(m.sets().is_empty());
+
+        // Gerçek AJ159 APEX seyrek 212 ([0, 800, 1000, 0, 0, 0, 0, 0], etkin 2) ilk çalıştırmada
+        // hiç SET göndermeden olduğu gibi içe aktarılır; bozuk 212 ise Asleep değil Failed döner.
+        let t2 = Tmp::new("first-sparse");
+        let m2 = FakeMouse::new();
+        m2.0.borrow_mut().o1[0] = reply_212(&[0, 800, 1000, 0, 0, 0, 0, 0], 2);
+        let mut backup2 = None;
+        let sparse = first_profile(&m2, &mut backup2, &t2.0).unwrap().unwrap();
+        assert_eq!(sparse.dpi_stages, vec![0, 800, 1000, 0, 0, 0, 0, 0]);
+        assert_eq!(sparse.active_stage, 2);
+        assert!(m2.sets().is_empty());
+
+        m2.0.borrow_mut().o1[0] = reply_212(&[0, 800, 1000, 0, 0, 0, 0, 0], 0);
+        assert!(matches!(
+            mouse::read_profile(&m2),
+            Err(MouseError::Failed(_))
+        ));
     }
 
     #[test]

@@ -12,7 +12,7 @@ pub mod render;
 pub use design::{Background, Design, Fit, Values, Widget, WidgetKind};
 pub use load::{
     analyze_gif, count_gif_frames, decimate_frames, decimated_stats, duration_ms_for,
-    duration_ms_for_rgb, duration_ms_from_source, estimate_duration_ms, load_gif,
+    duration_ms_for_rgb, duration_ms_from_source, estimate_duration_ms, image_dimensions, load_gif,
     load_gif_first, load_image, GifAnalysis, GifQuality,
 };
 pub use place::{

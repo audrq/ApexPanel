@@ -8,6 +8,7 @@ export struct StageRow {
     dpi: int,
     // Parçalı kaydırıcı konumu (0..=1000).
     pos: int,
+    slot-enabled: bool,
 }
 
 // "Fare" sayfasının durumu. Rust (`ui/mouse_page.rs`) doldurur; kullanıcı değişiklikleri
@@ -35,6 +36,7 @@ export global MouseState {
     callback stage-draft(int, string);
     callback stage-slid(int, int);
     callback stage-activated(int);
+    callback stage-enabled(int);
     callback stage-added();
     callback stage-removed(int);
     callback rate-selected(int);
@@ -52,11 +54,13 @@ component StageItem inherits Rectangle {
     in property <int> index;
     in-out property <int> dpi;
     in property <int> pos;
+    in property <bool> slot-enabled: true;
     in property <bool> active;
     in property <bool> enabled: true;
     in property <bool> can-remove: true;
     in property <int> tier: 0;
     callback activated();
+    callback slot-enable();
     callback slid(int);
     callback dpi-edited(int);
     callback dpi-draft(string);
@@ -67,7 +71,7 @@ component StageItem inherits Rectangle {
 
     min-height: root.tier >= 2 ? 60px : root.tier == 1 ? 52px : 44px;
     border-radius: Theme.radius;
-    background: root.active ? Theme.selected : transparent;
+    background: root.active && root.slot-enabled ? Theme.selected : transparent;
 
     HorizontalLayout {
         padding-left: root.tier >= 2 ? 12px : 8px;
@@ -79,8 +83,8 @@ component StageItem inherits Rectangle {
             alignment: center;
             RadioDot {
                 label: "Düzey \{root.index + 1}";
-                checked: root.active;
-                enabled: root.enabled;
+                checked: root.active && root.slot-enabled;
+                enabled: root.enabled && root.slot-enabled;
                 tier: root.tier;
                 clicked => { root.activated(); }
             }
@@ -93,15 +97,15 @@ component StageItem inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 text: "Düzey \{root.index + 1}";
-                color: root.enabled ? Theme.fg : Theme.muted;
+                color: root.enabled && root.slot-enabled ? Theme.fg : Theme.muted;
                 font-size: Theme.text-for(root.tier);
-                font-weight: root.active ? 600 : 400;
+                font-weight: root.active && root.slot-enabled ? 600 : 400;
                 vertical-alignment: center;
                 overflow: elide;
             }
             TouchArea {
-                enabled: root.enabled;
-                mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+                enabled: root.enabled && root.slot-enabled;
+                mouse-cursor: root.enabled && root.slot-enabled ? MouseCursor.pointer : MouseCursor.default;
                 clicked => { root.activated(); }
             }
         }
@@ -110,11 +114,12 @@ component StageItem inherits Rectangle {
             horizontal-stretch: 1;
             alignment: center;
             sl := Slider {
+                visible: root.slot-enabled;
                 label: "Düzey \{root.index + 1} DPI";
                 minimum: 0;
                 maximum: 1000;
                 step: 1;
-                enabled: root.enabled;
+                enabled: root.enabled && root.slot-enabled;
                 tier: root.tier;
                 value: root.pos;
                 released(v) => {
@@ -122,9 +127,15 @@ component StageItem inherits Rectangle {
                     self.value = root.pos;
                 }
             }
+            if !root.slot-enabled: Text {
+                text: "Kapalı";
+                color: Theme.muted;
+                font-size: Theme.hint-for(root.tier);
+                vertical-alignment: center;
+            }
         }
 
-        VerticalLayout {
+        if root.slot-enabled: VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
             SpinBox {
@@ -146,12 +157,19 @@ component StageItem inherits Rectangle {
         VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
-            IconButton {
+            if root.slot-enabled: IconButton {
                 icon: "\u{e74d}";
                 label: "Düzey \{root.index + 1}: sil";
                 enabled: root.enabled && root.can-remove;
                 tier: root.tier;
                 clicked => { root.removed(); }
+            }
+            if !root.slot-enabled: IconButton {
+                icon: "\u{e710}";
+                label: "Düzey \{root.index + 1}: etkinleştir";
+                enabled: root.enabled;
+                tier: root.tier;
+                clicked => { root.slot-enable(); }
             }
         }
     }
@@ -300,11 +318,13 @@ export component MousePage inherits Rectangle {
                         index: i;
                         dpi <=> row.dpi;
                         pos: row.pos;
+                        slot-enabled: row.slot-enabled;
                         active: MouseState.active-stage == i;
                         enabled: MouseState.ready;
                         can-remove: MouseState.can-remove-stage;
                         tier: body.tier;
                         activated => { MouseState.stage-activated(i); }
+                        slot-enable => { MouseState.stage-enabled(i); }
                         slid(p) => { MouseState.stage-slid(i, p); }
                         dpi-edited(v) => { MouseState.stage-changed(i, v); }
                         dpi-draft(t) => { MouseState.stage-draft(i, t); }

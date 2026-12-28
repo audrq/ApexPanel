@@ -37,9 +37,7 @@ fn copy_wide(dst: &mut [u16], s: &str) {
     dst[n] = 0;
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::wide;
 
 /// Dizgiyi en çok `max` UTF-16 birimine kırpar (karakter ortasından bölmez).
 fn truncate_utf16(s: &str, max: usize) -> String {

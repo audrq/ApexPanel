@@ -25,6 +25,10 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
+pub(crate) fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 /// Geçici tanı: OSD'yi "1600 DPI" ve 4/6 nokta ile gösterir, 3 sn sonra çıkar.
 #[cfg(debug_assertions)]
 fn osd_test() {
@@ -35,7 +39,7 @@ fn osd_test() {
         duration_ms: 3000,
         ..Default::default()
     };
-    osd::show("1600 DPI", Some((3, 6)), &cfg);
+    osd::show_stages("1600 DPI", &[400, 800, 1200, 1600, 2400, 3200], 3, &cfg);
     // SAFETY: yerel MSG ile standart ileti döngüsü; iş parçacığı zamanlayıcısı 3,5 sn sonra bitirir.
     unsafe {
         SetTimer(std::ptr::null_mut(), 0, 3500, None);

@@ -3,6 +3,7 @@
 use crate::logic::screen_policy::MIN_AUTO_MINUTES;
 use apex_proto::keys::{code_to_hex, is_supported, parse_code_hex, LEFT_CLICK};
 use apex_proto::screen::LAYERS;
+use apex_proto::{enabled_stage_count, first_enabled_stage, sanitize_slot_dpi, MAX_DPI_STAGES};
 use apex_screen::Design;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// Aygıtın desteklediği tarama hızları (Hz).
 const REPORT_RATES: [u32; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
-pub const MAX_STAGES: usize = 8;
+pub const MAX_STAGES: usize = MAX_DPI_STAGES;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "kebab-case", default)]
@@ -242,10 +243,11 @@ fn sanitize_keys(name: &str, keys: &mut Vec<String>) -> Option<String> {
 /// Uyku süresi üst sınırı (saniye).
 pub const SLEEP_MAX_S: u16 = 3600;
 
-/// 50'nin katına en yakına yuvarlar (eşitlikte aşağı), sonra 50..=42000'e kırpar.
-fn clamp_dpi(v: u32) -> u32 {
-    let r = (v.saturating_add(24) / 50) * 50;
-    r.clamp(50, 42000)
+impl Profile {
+    /// Profilde en az bir etkin (sıfır olmayan) fiziksel DPI yuvası var mı?
+    pub fn has_usable_dpi(&self) -> bool {
+        enabled_stage_count(&self.dpi_stages) > 0
+    }
 }
 
 impl Config {
@@ -334,7 +336,7 @@ impl Config {
 
         for p in &mut self.profiles {
             let name = p.name.clone();
-            let dpi: Vec<u32> = p.dpi_stages.iter().map(|&v| clamp_dpi(v)).collect();
+            let dpi: Vec<u32> = p.dpi_stages.iter().map(|&v| sanitize_slot_dpi(v)).collect();
             if dpi != p.dpi_stages {
                 w.push(format!(
                     "Profil '{name}': DPI değerleri 50'nin katına ve 50-42000 aralığına düzeltildi"
@@ -347,14 +349,21 @@ impl Config {
                     "Profil '{name}': en fazla {MAX_STAGES} DPI kademesi kullanılır"
                 ));
             }
-            if p.dpi_stages.is_empty() {
+            if !p.has_usable_dpi() {
                 w.push(format!(
                     "Profil '{name}': DPI listesi boş, profil uygulanmayacak"
                 ));
-            }
-            if p.active_stage as usize >= p.dpi_stages.len() && p.active_stage != 0 {
-                p.active_stage = 0;
-                w.push(format!("Profil '{name}': etkin kademe 0 yapıldı"));
+                if p.active_stage != 0 {
+                    p.active_stage = 0;
+                    w.push(format!("Profil '{name}': etkin kademe 0 yapıldı"));
+                }
+            } else if let Some(first) = first_enabled_stage(&p.dpi_stages) {
+                if usize::from(p.active_stage) >= p.dpi_stages.len()
+                    || p.dpi_stages[usize::from(p.active_stage)] == 0
+                {
+                    p.active_stage = first;
+                    w.push(format!("Profil '{name}': etkin kademe {first} yapıldı"));
+                }
             }
             if !REPORT_RATES.contains(&p.report_rate_hz) {
                 w.push(format!(
@@ -592,6 +601,43 @@ mod tests {
         let mut empty = Config::default();
         empty.sanitize();
         assert!(empty.profiles.is_empty());
+
+        // Seyrek fiziksel DPI yuvaları (`0` kapalı yuva) olduğu gibi korunur; `0` boşluğa
+        // işaret eden `active_stage` ilk etkin yuvaya çekilir.
+        let mut sparse = Config {
+            profiles: vec![
+                Profile {
+                    name: "Live".into(),
+                    dpi_stages: vec![0, 800, 1000, 0, 0, 0, 0, 0],
+                    active_stage: 2,
+                    ..Profile::default()
+                },
+                Profile {
+                    name: "GapActive".into(),
+                    dpi_stages: vec![0, 800, 1000, 0, 0, 0, 0, 0],
+                    active_stage: 0,
+                    ..Profile::default()
+                },
+                Profile {
+                    name: "AllZero".into(),
+                    dpi_stages: vec![0, 0, 0],
+                    active_stage: 1,
+                    ..Profile::default()
+                },
+            ],
+            ..Config::default()
+        };
+        let sw = sparse.sanitize();
+        assert_eq!(
+            sparse.profiles[0].dpi_stages,
+            vec![0, 800, 1000, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(sparse.profiles[0].active_stage, 2);
+        assert_eq!(sparse.profiles[1].active_stage, 1);
+        assert!(!sparse.profiles[2].has_usable_dpi());
+        assert_eq!(sparse.profiles[2].active_stage, 0);
+        assert!(sw.iter().any(|m| m.contains("GapActive") && m.contains("etkin kademe 1")));
+        assert!(sw.iter().any(|m| m.contains("AllZero") && m.contains("DPI listesi boş")));
     }
 
     #[test]

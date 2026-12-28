@@ -12,8 +12,10 @@ pub mod screen;
 pub use checksum::{apply_checksum, ChecksumAlgo, ChecksumPos};
 pub use decode::{
     decode_dongle_status, decode_dpi, decode_input_report, decode_options0, decode_relay_status,
-    is_invalid_response, relay_ready, DecodeError, DongleStatus, DpiStages, InputEvent,
-    MouseOptions, RelayStatus, SleepTimes,
+    enabled_stage_count, first_enabled_stage, is_invalid_response, is_valid_dpi_value,
+    is_valid_slot_dpi, relay_ready, round_dpi, sanitize_slot_dpi, DecodeError, DongleStatus,
+    DpiStages, InputEvent, MouseOptions, RelayStatus, SleepTimes, DEFAULT_STAGE_COLORS, DPI_MAX,
+    DPI_MIN, DPI_STEP, MAX_DPI_STAGES,
 };
 pub use encode::{
     rate_code, set_options0, set_options1, set_profile, EncodeError, Options0Change, Options1Change,

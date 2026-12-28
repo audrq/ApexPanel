@@ -5,8 +5,8 @@
 use crate::checksum::{apply_checksum, ChecksumAlgo, ChecksumPos};
 use crate::cmd::{MOUSE_SET_OPTIONPARAM0, MOUSE_SET_OPTIONPARAM1, SET_PROFILE};
 use crate::decode::{
-    decode_dpi, decode_options0, DecodeError, DEBOUNCE_MAX, LIFT_MAX, PROFILE_MAX,
-    SENSITIVITY_RANGE,
+    decode_dpi, decode_options0, enabled_stage_count, is_valid_dpi_value, is_valid_slot_dpi,
+    DecodeError, DEBOUNCE_MAX, LIFT_MAX, MAX_DPI_STAGES, PROFILE_MAX, SENSITIVITY_RANGE,
 };
 use crate::packet::Packet;
 
@@ -74,6 +74,8 @@ pub struct Options0Change {
 pub struct Options1Change {
     pub active_stage: Option<u8>,
     pub stages: Option<Vec<u32>>,
+    pub stages_y: Option<Vec<u32>>,
+    pub colors: Option<Vec<[u8; 3]>>,
 }
 
 fn finish(mut p: Packet) -> Packet {
@@ -131,47 +133,75 @@ pub fn set_options0(get_reply: &[u8; 64], ch: &Options0Change) -> Result<Packet,
 
 /// GET (212) cevabından SET 84 paketini kurar. Profil, kademe üst sınırı ve kademe renkleri
 /// cevaptan gelir. Kademe listesi verilmezse X/Y DPI bölgeleri cevaptan olduğu gibi kopyalanır;
-/// verilirse ikisine de aynı liste yazılır, kullanılmayanlar 0 kalır.
+/// verilirse `0` (kapalı fiziksel yuva) delikleri korunur, değiştirilmeyen yuvaların Y ekseni ve
+/// RGB renkleri dayanak cevaptan muhafaza edilir.
 pub fn set_options1(get_reply: &[u8; 64], ch: &Options1Change) -> Result<Packet, EncodeError> {
-    let current = decode_dpi(get_reply).map_err(EncodeError::BadReply)?;
-    if get_reply[1] > PROFILE_MAX {
+    if get_reply[0] == crate::cmd::MOUSE_GET_OPTIONPARAM1 && get_reply[1] > PROFILE_MAX {
         return Err(EncodeError::OutOfRange("profil"));
     }
+    let current = decode_dpi(get_reply).map_err(EncodeError::BadReply)?;
     let stages = ch.stages.as_deref().unwrap_or(&current.stages);
     let active = ch.active_stage.unwrap_or(current.active);
-    // `[3]` etkin yuvanın kademe sayısıdır (yuvadan yuvaya değişir: gerçek cihazda yuva 0'da 8,
-    // yuva 1'de 6 görüldü); liste verilirse yeni uzunluk yazılır, üst sınır 8.
-    if stages.len() > 8 {
+    if stages.len() > MAX_DPI_STAGES {
         return Err(EncodeError::TooManyStages);
     }
-    if let Some(&bad) = stages
-        .iter()
-        .find(|&&v| !(50..=42000).contains(&v) || v % 50 != 0)
-    {
+    if let Some(&bad) = stages.iter().find(|&&v| !is_valid_slot_dpi(v)) {
         return Err(EncodeError::DpiOutOfRange(bad));
     }
-    if usize::from(active) >= stages.len() {
+    if let Some(ys) = ch.stages_y.as_deref() {
+        if ys.len() != stages.len() {
+            return Err(EncodeError::OutOfRange("y DPI kademe sayısı"));
+        }
+        for (&x, &y) in stages.iter().zip(ys.iter()) {
+            if (x == 0) != (y == 0) {
+                return Err(EncodeError::DpiOutOfRange(if x == 0 { y } else { x }));
+            }
+            if y != 0 && !is_valid_dpi_value(y) {
+                return Err(EncodeError::DpiOutOfRange(y));
+            }
+        }
+    }
+    if let Some(cols) = ch.colors.as_deref() {
+        if cols.len() > MAX_DPI_STAGES {
+            return Err(EncodeError::TooManyStages);
+        }
+    }
+    if enabled_stage_count(stages) == 0
+        || usize::from(active) >= stages.len()
+        || stages[usize::from(active)] == 0
+    {
         return Err(EncodeError::ActiveOutOfRange);
     }
     let mut p = Packet::new(MOUSE_SET_OPTIONPARAM1);
     p.0[1] = get_reply[1];
     p.0[2] = active;
-    p.0[3] = if ch.stages.is_some() {
+    p.0[3] = if ch.stages.is_some() || ch.stages_y.is_some() {
         stages.len() as u8
     } else {
         get_reply[3]
     };
-    if ch.stages.is_some() {
-        for (i, &v) in stages.iter().enumerate() {
-            // 42000 < 65536: sığar.
-            let b = (v as u16).to_le_bytes();
-            p.0[8 + 2 * i..10 + 2 * i].copy_from_slice(&b);
-            p.0[24 + 2 * i..26 + 2 * i].copy_from_slice(&b);
+    if ch.stages.is_some() || ch.stages_y.is_some() {
+        for (i, &x) in stages.iter().enumerate() {
+            let y = match ch.stages_y.as_deref() {
+                Some(ys) => ys[i],
+                None if x == 0 => 0,
+                None => match (current.stages.get(i), current.stages_y.get(i)) {
+                    (Some(&old_x), Some(&old_y)) if old_x == x && old_y != 0 => old_y,
+                    _ => x,
+                },
+            };
+            p.0[8 + 2 * i..10 + 2 * i].copy_from_slice(&(x as u16).to_le_bytes());
+            p.0[24 + 2 * i..26 + 2 * i].copy_from_slice(&(y as u16).to_le_bytes());
         }
     } else {
         p.0[8..40].copy_from_slice(&get_reply[8..40]);
     }
     p.0[40..64].copy_from_slice(&get_reply[40..64]);
+    if let Some(cols) = ch.colors.as_deref() {
+        for (i, rgb) in cols.iter().enumerate() {
+            p.0[40 + 3 * i..43 + 3 * i].copy_from_slice(rgb);
+        }
+    }
     Ok(finish(p))
 }
 
@@ -338,6 +368,7 @@ mod tests {
             &Options1Change {
                 active_stage: Some(2),
                 stages: Some(vec![400, 800, 1600]),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -355,12 +386,37 @@ mod tests {
             &r,
             &Options1Change {
                 active_stage: Some(3),
-                stages: None,
+                ..Default::default()
             },
         )
         .unwrap();
         assert_eq!(p.0[2], 3);
         assert_eq!(p.0[8..40], r[8..40]);
+
+        // Sparse stages preserve zero holes, untouched independent Y values, and RGB colors.
+        let mut asym = [0u8; 64];
+        asym[..8].copy_from_slice(&[212, 0, 2, 8, 0, 0, 0, 43]);
+        asym[10..12].copy_from_slice(&800u16.to_le_bytes());
+        asym[12..14].copy_from_slice(&1000u16.to_le_bytes());
+        asym[26..28].copy_from_slice(&800u16.to_le_bytes());
+        asym[28..30].copy_from_slice(&1200u16.to_le_bytes()); // independent Y on slot 2
+        asym[40..64].copy_from_slice(&r[40..64]);
+        let edited = set_options1(
+            &asym,
+            &Options1Change {
+                stages: Some(vec![0, 900, 1000, 0, 0, 0, 0, 0]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let d_edited = decode_dpi(&edited.0.map(|b| b)).err(); // cmd is 84, flip to 212 to decode
+        assert!(d_edited.is_some());
+        let mut as_get = edited.0;
+        as_get[0] = 0xD4;
+        let d_back = decode_dpi(&as_get).unwrap();
+        assert_eq!(d_back.stages, vec![0, 900, 1000, 0, 0, 0, 0, 0]);
+        assert_eq!(d_back.stages_y, vec![0, 900, 1200, 0, 0, 0, 0, 0]);
+        assert_eq!(&edited.0[40..64], &r[40..64]);
     }
 
     #[test]
@@ -372,6 +428,7 @@ mod tests {
                 &Options1Change {
                     active_stage: active,
                     stages: Some(stages),
+                    ..Default::default()
                 },
             )
         };
@@ -382,6 +439,11 @@ mod tests {
         assert_eq!(with(vec![75], Some(0)), Err(EncodeError::DpiOutOfRange(75)));
         assert_eq!(with(vec![400; 9], Some(0)), Err(EncodeError::TooManyStages));
         assert_eq!(with(vec![], Some(0)), Err(EncodeError::ActiveOutOfRange));
+        assert_eq!(with(vec![0, 0, 0], Some(0)), Err(EncodeError::ActiveOutOfRange));
+        assert_eq!(
+            with(vec![0, 800, 1000], Some(0)),
+            Err(EncodeError::ActiveOutOfRange)
+        );
         assert_eq!(
             with(vec![400, 800], Some(2)),
             Err(EncodeError::ActiveOutOfRange)
@@ -399,6 +461,7 @@ mod tests {
             &Options1Change {
                 active_stage: Some(0),
                 stages: Some(vec![400, 800, 1600]),
+                ..Default::default()
             },
         )
         .unwrap();

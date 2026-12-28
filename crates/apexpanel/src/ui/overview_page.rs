@@ -25,7 +25,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         }
         let idx = i as usize;
         mouse_page::change_named(&s, &active, |p| {
-            if idx < p.dpi_stages.len() {
+            if p.dpi_stages.get(idx).copied().unwrap_or(0) != 0 {
                 p.active_stage = idx as u8;
             }
         });
@@ -111,7 +111,15 @@ pub fn refresh(
         stages.iter().map(|&d| d as i32).collect(),
     );
     let active_stage = match (conn.connected, status) {
-        (true, Some(s)) if usize::from(s.active_stage) < stages.len() => i32::from(s.active_stage),
+        (true, Some(s))
+            if stages
+                .get(usize::from(s.active_stage))
+                .copied()
+                .unwrap_or(0)
+                != 0 =>
+        {
+            i32::from(s.active_stage)
+        }
         _ => -1,
     };
     g.set_active_stage(active_stage);

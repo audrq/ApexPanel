@@ -14,9 +14,10 @@ use apex_proto::cmd::{
 };
 use apex_proto::screen::{CLOCK_CMD, DATA_CMD, PREPARE_CMD};
 use apex_proto::{
-    apply_checksum, decode_dpi, decode_options0, rate_code, set_options0, set_options1,
-    set_profile, ChecksumAlgo, ChecksumPos, DpiStages, MouseOptions, Options0Change,
-    Options1Change, Packet, SafetyError, SafetyMode,
+    apply_checksum, decode_dpi, decode_options0, enabled_stage_count, is_valid_dpi_value,
+    is_valid_slot_dpi, rate_code, set_options0, set_options1, set_profile, ChecksumAlgo,
+    ChecksumPos, DpiStages, MouseOptions, Options0Change, Options1Change, Packet, SafetyError,
+    SafetyMode, MAX_DPI_STAGES,
 };
 use std::time::Duration;
 
@@ -254,6 +255,8 @@ pub struct Want {
     /// 2.4G uyku süresi (saniye); 83 `[44..46]` u16 LE. Öteki uyku alanları aynen korunur.
     pub sleep_s: Option<u16>,
     pub stages: Option<Vec<u32>>,
+    pub stages_y: Option<Vec<u32>>,
+    pub colors: Option<Vec<[u8; 3]>>,
     pub active_stage: Option<u8>,
 }
 
@@ -269,6 +272,8 @@ impl Want {
             y_sensitivity: None,
             sleep_s: p.sleep_s,
             stages: Some(p.dpi_stages.clone()),
+            stages_y: None,
+            colors: None,
             active_stage: Some(p.active_stage),
         }
     }
@@ -306,16 +311,44 @@ impl Want {
             return Err(failed("uyku süresi 0..=3600 sn olmalı"));
         }
         if let Some(s) = &self.stages {
-            if s.is_empty() || s.len() > 8 {
+            if s.is_empty() || s.len() > MAX_DPI_STAGES || enabled_stage_count(s) == 0 {
                 return Err(failed("DPI kademe sayısı 1..=8 olmalı"));
             }
-            if s.iter().any(|&v| !(50..=42000).contains(&v) || v % 50 != 0) {
+            if s.iter().any(|&v| !is_valid_slot_dpi(v)) {
                 return Err(failed(
-                    "DPI değeri 50..=42000 aralığında ve 50'nin katı olmalı",
+                    "DPI değeri 0 (kapalı) ya da 50..=42000 aralığında ve 50'nin katı olmalı",
                 ));
             }
-            if self.active_stage.is_some_and(|a| usize::from(a) >= s.len()) {
-                return Err(failed("etkin kademe, kademe sayısından küçük olmalı"));
+            if self
+                .active_stage
+                .is_some_and(|a| usize::from(a) >= s.len() || s[usize::from(a)] == 0)
+            {
+                return Err(failed("etkin kademe açık bir DPI yuvasını göstermeli"));
+            }
+        }
+        if let Some(ys) = &self.stages_y {
+            let Some(xs) = &self.stages else {
+                return Err(failed("y DPI listesi x kademeleriyle birlikte verilmeli"));
+            };
+            if ys.len() != xs.len() {
+                return Err(failed("y DPI kademe sayısı x ile aynı olmalı"));
+            }
+            for (&x, &y) in xs.iter().zip(ys.iter()) {
+                if (x == 0) != (y == 0) || (y != 0 && !is_valid_dpi_value(y)) {
+                    return Err(failed(
+                        "Y DPI değeri X ile aynı açık/kapalı durumda ve 50'nin katı olmalı",
+                    ));
+                }
+            }
+        }
+        if let Some(cols) = &self.colors {
+            if cols.len() > MAX_DPI_STAGES {
+                return Err(failed("DPI renk sayısı en fazla 8 olmalı"));
+            }
+            if let Some(xs) = &self.stages {
+                if cols.len() != xs.len() {
+                    return Err(failed("DPI renk sayısı kademe sayısıyla aynı olmalı"));
+                }
             }
         }
         Ok(())
@@ -425,9 +458,12 @@ fn build_set0(
 }
 
 fn diff1(d: &DpiStages, w: &Want) -> Options1Change {
+    let cur_colors = &d.colors[..d.stages.len()];
     Options1Change {
         active_stage: w.active_stage.filter(|&v| v != d.active),
         stages: w.stages.clone().filter(|v| *v != d.stages),
+        stages_y: w.stages_y.clone().filter(|v| *v != d.stages_y),
+        colors: w.colors.clone().filter(|v| v.as_slice() != cur_colors),
     }
 }
 
@@ -436,17 +472,6 @@ fn diff1(d: &DpiStages, w: &Want) -> Options1Change {
 /// Yuva değişiminden sonra, o yuvada ilk SET 83'ten ÖNCE çağrılır: (yuva, o yuvanın ham 211'i).
 /// `Err` yazmayı durdurur (yedeğe ek kayıt yazılamadıysa yuvanın ayarlarına dokunulmaz).
 pub type SlotObserver<'a> = &'a mut dyn FnMut(u8, &[u8; 64]) -> Result<(), MouseError>;
-
-#[allow(dead_code)] // brif arayüzü; işçi `apply_observed` kullanır
-pub fn apply(l: &dyn MouseLink, want: &Profile, slot: u8) -> Result<ApplyOutcome, MouseError> {
-    apply_observed(
-        l,
-        want,
-        slot,
-        &mut |_, _| Ok(()),
-        &mut KeyHooks::new(&mut |_, _| Ok(()), None),
-    )
-}
 
 pub fn apply_observed(
     l: &dyn MouseLink,
@@ -691,7 +716,7 @@ pub mod fake {
         let mut r = [0u8; 64];
         r[0] = 0xD4;
         r[2] = active;
-        r[3] = 8;
+        r[3] = stages.len().clamp(1, 8) as u8;
         for (i, &v) in stages.iter().enumerate() {
             let b = (v as u16).to_le_bytes();
             r[8 + 2 * i..10 + 2 * i].copy_from_slice(&b);
@@ -1433,5 +1458,53 @@ mod tests {
         assert!(r.is_ok());
         // Yuva 1'in özgün hızı (500 Hz, kod 2).
         assert_eq!(seen, vec![(1, 1, 2)]);
+    }
+
+    #[test]
+    fn sparse_live_212_reads_noops_and_preserves_gaps_xy_and_rgb() {
+        let m = FakeMouse::new();
+        {
+            let mut s = m.0.borrow_mut();
+            let mut live = reply_212(&[0, 800, 1000, 0, 0, 0, 0, 0], 2);
+            // Slot 2'de bağımsız Y (1200) ve gerçek fabrika renkleri.
+            live[28..30].copy_from_slice(&1200u16.to_le_bytes());
+            for (i, rgb) in apex_proto::DEFAULT_STAGE_COLORS.into_iter().enumerate() {
+                live[40 + 3 * i..43 + 3 * i].copy_from_slice(&rgb);
+            }
+            s.o0[0] = reply_211(1000, 6, 1, false);
+            s.o1[0] = live;
+        }
+        let (mut p, _, _) = read_profile(&m).unwrap();
+        assert_eq!(p.dpi_stages, vec![0, 800, 1000, 0, 0, 0, 0, 0]);
+        assert_eq!(p.active_stage, 2);
+        m.0.borrow_mut().log.clear();
+
+        // Değişiklik yok: hiçbir SET paketi gitmez.
+        let out = apply_want(&m, 0, &Want::from_profile(&p), Duration::ZERO, &mut |_, _| Ok(())).unwrap();
+        assert_eq!(out, ApplyOutcome::Unchanged);
+        assert!(m.sets().is_empty());
+
+        // Yalnızca tarama hızı değişimi: SET 83 gider, SET 84 gitmez, 212 dokunulmadan kalır.
+        p.report_rate_hz = 2000;
+        let out = apply_want(&m, 0, &Want::from_profile(&p), Duration::ZERO, &mut |_, _| Ok(())).unwrap();
+        assert_eq!(out, ApplyOutcome::Written { packets: 1 });
+        assert_eq!(m.sets(), vec![83]);
+
+        // Tek kademe (yuva 1: 800 -> 900) değişimi: 0 boşluklar, yuva 2'nin bağımsız Y=1200'ü ve RGB korunur.
+        m.0.borrow_mut().log.clear();
+        p.dpi_stages[1] = 900;
+        let out = apply_want(&m, 0, &Want::from_profile(&p), Duration::ZERO, &mut |_, _| Ok(())).unwrap();
+        assert_eq!(out, ApplyOutcome::Written { packets: 1 });
+        assert_eq!(m.sets(), vec![84]);
+        let (_, d) = read_212(&m, 0).unwrap();
+        assert_eq!(d.stages, vec![0, 900, 1000, 0, 0, 0, 0, 0]);
+        assert_eq!(d.stages_y, vec![0, 900, 1200, 0, 0, 0, 0, 0]);
+        assert_eq!(d.colors, apex_proto::DEFAULT_STAGE_COLORS);
+
+        // 0 boşluğa işaret eden etkin kademe ya da tamamı 0 liste yazılmadan reddedilir.
+        p.active_stage = 0;
+        assert!(apply_want(&m, 0, &Want::from_profile(&p), Duration::ZERO, &mut |_, _| Ok(())).is_err());
+        p.dpi_stages = vec![0; 8];
+        assert!(apply_want(&m, 0, &Want::from_profile(&p), Duration::ZERO, &mut |_, _| Ok(())).is_err());
     }
 }

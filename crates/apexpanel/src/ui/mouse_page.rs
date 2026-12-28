@@ -94,11 +94,18 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     });
     let s = sh.clone();
     g.on_stage_activated(move |i| {
+        let idx = i.max(0) as usize;
         change(&s, |p| {
-            if (i.max(0) as usize) < p.dpi_stages.len() {
-                p.active_stage = i as u8;
+            if p.dpi_stages.get(idx).copied().unwrap_or(0) != 0 {
+                p.active_stage = idx as u8;
             }
         });
+    });
+    let s = sh.clone();
+    g.on_stage_enabled(move |i| {
+        s.commit_pending_spin();
+        let idx = i.max(0) as usize;
+        change(&s, |p| model::enable_stage(p, idx));
     });
     let s = sh.clone();
     g.on_stage_added(move || {
@@ -172,7 +179,8 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_read_clicked(move || {
         let Some(win) = s.win.upgrade() else { return };
         win.global::<MouseState>().set_reading(true);
-        // Okuma sürerken seçim değişebilir: sonuç yalnızca okumayı başlatan profile yazılır.
+        // Okuma sürerken seçim değişebilir: sonuç yalnızca okumayı başlatan profile yazılır;
+        // hiç profil yokken başlatıldıysa yeni yerel varsayılan profil oluşturulur.
         let target = s.state.borrow().selected.clone();
         s.request(PipeRequest::ReadMouse, move |sh, res| {
             if let Some(win) = sh.win.upgrade() {
@@ -183,13 +191,26 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             }) {
                 Ok(m) => {
                     sh.reset_spin_inputs();
-                    if change_named(sh, &target, |p| fill_from_mouse(p, m)) {
+                    if target.is_empty() && sh.state.borrow().cfg.profiles.is_empty() {
+                        sh.state.borrow_mut().import_first_profile(m);
+                        sh.refresh_all();
                         sh.info("Fare ayarları okundu.", false);
                     } else {
-                        sh.info(
-                            format!("Okunan ayarlar uygulanmadı: \"{target}\" profili artık yok."),
-                            true,
-                        );
+                        let dest = if target.is_empty() {
+                            sh.state.borrow().selected.clone()
+                        } else {
+                            target.clone()
+                        };
+                        if change_named(sh, &dest, |p| fill_from_mouse(p, m)) {
+                            sh.info("Fare ayarları okundu.", false);
+                        } else {
+                            sh.info(
+                                format!(
+                                    "Okunan ayarlar uygulanmadı: \"{target}\" profili artık yok."
+                                ),
+                                true,
+                            );
+                        }
                     }
                 }
                 Err(e) => sh.info(format!("Fareden okunamadı: {e}"), true),
@@ -218,13 +239,15 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
     let default = Profile::default();
     let p = p.unwrap_or(&default);
     let stages: &[u32] = if names.is_empty() { &[] } else { &p.dpi_stages };
+    let enabled_n = apex_proto::enabled_stage_count(stages);
 
     let rows = g.get_stages();
     if let Some(vm) = rows.as_any().downcast_ref::<VecModel<StageRow>>() {
         for (i, &d) in stages.iter().enumerate() {
             let row = StageRow {
-                dpi: d as i32,
-                pos: view::dpi_to_slider(d),
+                dpi: if d == 0 { 800 } else { d as i32 },
+                pos: view::dpi_to_slider(if d == 0 { 800 } else { d }),
+                slot_enabled: d != 0,
             };
             if i >= vm.row_count() {
                 vm.push(row);
@@ -237,8 +260,8 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
         }
     }
     g.set_active_stage(i32::from(p.active_stage));
-    g.set_can_add_stage(stages.len() < crate::config::MAX_STAGES);
-    g.set_can_remove_stage(stages.len() > 1);
+    g.set_can_add_stage(enabled_n < crate::config::MAX_STAGES);
+    g.set_can_remove_stage(enabled_n > 1);
     g.set_rate_index(
         RATES
             .iter()

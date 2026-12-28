@@ -46,17 +46,22 @@ component StageButton inherits Rectangle {
     in property <int> tier: 0;
     callback clicked();
 
+    property <bool> slot-on: root.dpi > 0;
+    property <bool> interactive: root.enabled && self.slot-on;
+
     height: root.tier >= 2 ? 76px : root.tier == 1 ? 64px : 48px;
     border-radius: Theme.radius;
     border-width: 1px;
-    border-color: !root.enabled ? Theme.line : root.active ? Theme.accent : Theme.line2;
-    background: !root.enabled ? transparent
+    border-color: !self.interactive ? Theme.line : root.active ? Theme.accent : Theme.line2;
+    background: !self.interactive ? transparent
         : root.active ? Theme.selected
         : touch.has-hover ? Theme.selected : Theme.field;
     forward-focus: fs;
     accessible-role: button;
-    accessible-enabled: root.enabled;
-    accessible-label: "Düzey " + root.number + ", " + root.dpi + " DPI";
+    accessible-enabled: self.interactive;
+    accessible-label: self.slot-on
+        ? "Düzey " + root.number + ", " + root.dpi + " DPI"
+        : "Düzey " + root.number + ", Kapalı";
     accessible-action-default => { touch.clicked(); }
 
     VerticalLayout {
@@ -66,7 +71,7 @@ component StageButton inherits Rectangle {
         spacing: root.tier >= 2 ? 4px : root.tier == 1 ? 2px : 0px;
         Text {
             text: "Düzey " + root.number;
-            color: !root.enabled ? Theme.muted.with-alpha(0.5)
+            color: !root.interactive ? Theme.muted.with-alpha(0.5)
                 : root.active ? Theme.accent : Theme.muted;
             font-size: Theme.hint-for(root.tier);
             horizontal-alignment: center;
@@ -74,8 +79,8 @@ component StageButton inherits Rectangle {
             accessible-role: none;
         }
         Text {
-            text: root.dpi;
-            color: !root.enabled ? Theme.muted.with-alpha(0.6)
+            text: root.slot-on ? root.dpi : "—";
+            color: !root.interactive ? Theme.muted.with-alpha(0.6)
                 : root.active ? Theme.accent : Theme.fg;
             font-size: root.tier >= 2 ? 20px : root.tier == 1 ? 17px : Theme.text-size;
             font-weight: 600;
@@ -85,14 +90,14 @@ component StageButton inherits Rectangle {
         }
     }
     touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? MouseCursor.pointer : MouseCursor.default;
         clicked => { root.clicked(); }
     }
     fs := FocusScope {
         x: 0;
         width: 0px;
-        enabled: root.enabled;
+        enabled: root.interactive;
         key-pressed(event) => {
             if (event.text == Key.Space || event.text == Key.Return) {
                 root.clicked();
@@ -101,7 +106,7 @@ component StageButton inherits Rectangle {
             reject
         }
     }
-    if fs.has-focus && root.enabled: FocusRing { }
+    if fs.has-focus && root.interactive: FocusRing { }
 }
 
 // Profil kartındaki hızlı geçiş satırı (dar: 32 px, geniş: 44 px, çok geniş: 52 px).

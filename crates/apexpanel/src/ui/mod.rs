@@ -47,9 +47,7 @@ pub(crate) const PENCERE_BASLIGI: &str = "ApexPanel";
 /// Tek örnek kilidi: ayar süreci yaşadığı sürece (pencere kapandıktan sonraki kayıt dahil) durur.
 const AYAR_KILIDI: &str = "Local\\ApexPanel-Ayar";
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::wide;
 
 /// Bir ayar süreci (`--ui`) hâlâ çalışıyor mu?
 pub(crate) fn running() -> bool {
@@ -1365,6 +1363,7 @@ mod tests {
         let stages = Rc::new(VecModel::from(vec![StageRow {
             dpi: 800,
             pos: view::dpi_to_slider(800),
+            slot_enabled: true,
         }]));
         let mg = win.global::<MouseState>();
         mg.set_ready(true);
@@ -1381,6 +1380,7 @@ mod tests {
                 StageRow {
                     dpi: rounded as i32,
                     pos: view::dpi_to_slider(rounded),
+                    slot_enabled: true,
                 },
             );
         });

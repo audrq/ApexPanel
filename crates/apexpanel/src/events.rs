@@ -1,6 +1,4 @@
-//! Hub ile aygıt işçisi arasındaki iletiler. Boru (Görev 6) henüz bağlı olmadığından bazı
-//! öğeler kullanılmıyor.
-#![allow(dead_code)]
+//! Hub ile aygıt işçisi arasındaki iletiler.
 
 use crate::config::Profile;
 use crate::ipc::{PipeRequest, PipeResponse};

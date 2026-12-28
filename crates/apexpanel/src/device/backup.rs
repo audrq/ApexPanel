@@ -8,7 +8,6 @@
 
 use super::keys::{self, Code};
 use super::mouse::{self, MouseError, MouseLink, Want, MAX_SLOT, SETTLE};
-use crate::config;
 use apex_proto::cmd::{
     GET_INFOR, GET_REV, MOUSE_GET_FNMATRIX, MOUSE_GET_KEYMATRIX, MOUSE_GET_OPTIONPARAM0,
 };
@@ -64,16 +63,6 @@ fn local_stamp() -> (String, String) {
 
 fn is_usable_file(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0)
-}
-
-/// Config'te yedek yolu var ve dosya mevcutsa `None`; yoksa fareyi okuyup yedeği
-/// `%APPDATA%\ApexPanel` altına yazar ve yolunu döndürür (çağıran config'e kaydettirir).
-#[allow(dead_code)] // brif arayüzü; işçi test edilebilirlik için `ensure_in` kullanır
-pub fn ensure(
-    l: &dyn MouseLink,
-    cfg_backup: &Option<String>,
-) -> Result<Option<PathBuf>, MouseError> {
-    ensure_in(l, cfg_backup, &config::app_dir())
 }
 
 fn is_backup_name(name: &str) -> bool {
@@ -483,6 +472,8 @@ fn restore_with(
         .map(|(s, d)| {
             let mut w = Want {
                 stages: Some(d.stages.clone()),
+                stages_y: Some(d.stages_y.clone()),
+                colors: Some(d.colors[..d.stages.len()].to_vec()),
                 active_stage: Some(d.active),
                 ..Want::default()
             };
@@ -517,6 +508,8 @@ fn restore_with(
             y_sensitivity: Some(o.y_sensitivity),
             sleep_s: Some(o.sleep.rf_s).filter(|&v| v <= crate::config::SLEEP_MAX_S),
             stages: Some(own.stages.clone()),
+            stages_y: Some(own.stages_y.clone()),
+            colors: Some(own.colors[..own.stages.len()].to_vec()),
             active_stage: Some(own.active),
         },
     ));
@@ -1158,5 +1151,30 @@ mod tests {
         assert!(doc["fare"]["128"].as_str().unwrap().starts_with("HATA"));
         assert!(doc["fare"]["143"].as_str().unwrap().starts_with("HATA"));
         assert!(doc["fare"]["208"].as_str().unwrap().starts_with("01 00 F0"));
+    }
+
+    #[test]
+    fn backup_and_restore_preserve_sparse_212_xy_and_rgb() {
+        let t = Tmp::new("sparse-restore");
+        let m = FakeMouse::new();
+        let custom_colors = apex_proto::DEFAULT_STAGE_COLORS;
+        {
+            let mut s = m.0.borrow_mut();
+            let mut live = reply_212(&[0, 800, 1000, 0, 0, 0, 0, 0], 2);
+            live[28..30].copy_from_slice(&1400u16.to_le_bytes());
+            for (i, rgb) in custom_colors.into_iter().enumerate() {
+                live[40 + 3 * i..43 + 3 * i].copy_from_slice(&rgb);
+            }
+            s.o1[0] = live;
+        }
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        // Fare üstündeki değerleri boz, sonra yedekten geri yükle.
+        m.0.borrow_mut().o1[0] = reply_212(&[400, 1600], 0);
+        restore_with(&m, &path, Duration::ZERO).unwrap();
+        let (_, restored) = mouse::read_212(&m, 0).unwrap();
+        assert_eq!(restored.active, 2);
+        assert_eq!(restored.stages, vec![0, 800, 1000, 0, 0, 0, 0, 0]);
+        assert_eq!(restored.stages_y, vec![0, 800, 1400, 0, 0, 0, 0, 0]);
+        assert_eq!(restored.colors, custom_colors);
     }
 }

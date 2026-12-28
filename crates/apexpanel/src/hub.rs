@@ -162,9 +162,7 @@ fn stamp() -> String {
     )
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::wide;
 
 /// Pil, ayarlı en yüksek uyarı eşiğinin altına indi mi (simge kırmızı olur).
 fn is_warn(pct: Option<u8>, thresholds: &[u8]) -> bool {
@@ -340,7 +338,7 @@ impl Hub {
     fn apply_profile(&mut self, name: String) {
         // Varsayılan profil cihazın 0. yuvasında, öteki hepsi 1. yuvada durur.
         let slot = u8::from(name != self.cfg.default_profile);
-        let usable = self.cfg.profile(&name).filter(|p| !p.dpi_stages.is_empty());
+        let usable = self.cfg.profile(&name).filter(|p| p.has_usable_dpi());
         if let (Some(tx), Some(p)) = (&self.device_tx, usable) {
             let cmd = DeviceCmd::ApplyProfile {
                 profile: p.clone(),
@@ -438,7 +436,7 @@ impl Hub {
                 if let Some(&dpi) = st
                     .dpi_stages
                     .get(usize::from(st.active_stage))
-                    .filter(|_| st.mouse_awake)
+                    .filter(|&&v| v != 0 && st.mouse_awake)
                 {
                     self.screen.note_dpi(dpi, std::time::Instant::now());
                 }
@@ -465,26 +463,29 @@ impl Hub {
                 self.refresh_tray();
             }
             AppEvent::DpiStage(i) => {
-                let dpi = self.device.as_ref().and_then(|d| {
-                    d.dpi_stages
-                        .get(i as usize)
-                        .map(|&v| (v, d.dpi_stages.len()))
+                let stage_info = self.device.as_mut().and_then(|d| {
+                    let dpi = *d.dpi_stages.get(usize::from(i)).filter(|&&v| v != 0)?;
+                    d.active_stage = i;
+                    Some((dpi, d.dpi_stages.clone()))
                 });
-                if let Some((dpi, n)) = dpi {
+                if let Some((dpi, stages)) = stage_info {
                     self.screen.note_dpi(dpi, std::time::Instant::now());
-                    osd::show(&format!("{dpi} DPI"), Some((i, n as u8)), &self.cfg.osd);
+                    osd::show_stages(&format!("{dpi} DPI"), &stages, i, &self.cfg.osd);
                 }
             }
             AppEvent::ProfileApplied(name) => {
                 let line = self.cfg.profile(&name).and_then(|p| {
                     p.dpi_stages
-                        .get(p.active_stage as usize)
-                        .map(|&v| (v, p.active_stage, p.dpi_stages.len() as u8))
+                        .get(usize::from(p.active_stage))
+                        .copied()
+                        .filter(|&v| v != 0)
+                        .map(|dpi| (dpi, p.dpi_stages.as_slice(), p.active_stage))
                 });
                 match line {
-                    Some((dpi, active, n)) => osd::show(
+                    Some((dpi, stages, active)) => osd::show_stages(
                         &format!("{name}\n{dpi} DPI"),
-                        Some((active, n)),
+                        stages,
+                        active,
                         &self.cfg.osd,
                     ),
                     None => osd::show(&name, None, &self.cfg.osd),
@@ -560,7 +561,7 @@ impl Hub {
                 } else if self
                     .cfg
                     .profile(&name)
-                    .is_some_and(|p| p.dpi_stages.is_empty())
+                    .is_some_and(|p| !p.has_usable_dpi())
                 {
                     PipeResponse::err(format!("Profil '{name}' uygulanamaz: DPI listesi boş"))
                 } else {

@@ -9,12 +9,10 @@ use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 
+use crate::wide;
+
 const SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE: &str = "ApexPanel";
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 fn desired(exe: &Path) -> String {
     format!("\"{}\"", exe.display())

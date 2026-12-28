@@ -63,30 +63,33 @@ fn check_dimensions(path: &Path, width: u32, height: u32) -> Result<(), String> 
     Ok(())
 }
 
+/// Piksel verisini çözmeden yalnızca başlıktan resmin boyutlarını okur ve sınırları denetler.
+pub fn image_dimensions(path: &Path) -> Result<(u32, u32), String> {
+    check_file(path)?;
+    let reader = ImageReader::open(path)
+        .map_err(|e| format!("Resim dosyası okunamadı '{}': {e}", path.display()))?;
+    let reader = reader.with_guessed_format().map_err(|e| {
+        format!(
+            "Resim dosyası bozuk veya desteklenmeyen biçimde: '{}': {e}",
+            path.display()
+        )
+    })?;
+    let (width, height) = reader.into_dimensions().map_err(|e| {
+        format!(
+            "Resim dosyası bozuk veya desteklenmeyen biçimde: '{}': {e}",
+            path.display()
+        )
+    })?;
+    check_dimensions(path, width, height)?;
+    Ok((width, height))
+}
+
 /// PNG/JPEG/GIF dosyasını RGBA olarak okur.
 ///
 /// Dosya boyutu ve kenar uzunlukları çözmeden önce denetlenir
 /// (dosya ≤ 20 MB, kenar ≤ 8192).
 pub fn load_image(path: &Path) -> Result<RgbaImage, String> {
-    check_file(path)?;
-    // Önce yalnızca başlığı okuyarak boyutları denetle.
-    let (width, height) = {
-        let reader = ImageReader::open(path)
-            .map_err(|e| format!("Resim dosyası okunamadı '{}': {e}", path.display()))?;
-        let reader = reader.with_guessed_format().map_err(|e| {
-            format!(
-                "Resim dosyası bozuk veya desteklenmeyen biçimde: '{}': {e}",
-                path.display()
-            )
-        })?;
-        reader.into_dimensions().map_err(|e| {
-            format!(
-                "Resim dosyası bozuk veya desteklenmeyen biçimde: '{}': {e}",
-                path.display()
-            )
-        })?
-    };
-    check_dimensions(path, width, height)?;
+    image_dimensions(path)?;
 
     let reader = ImageReader::open(path)
         .map_err(|e| format!("Resim dosyası okunamadı '{}': {e}", path.display()))?;
