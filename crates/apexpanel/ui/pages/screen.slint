@@ -110,13 +110,13 @@ component Swatches inherits HorizontalLayout {
     spacing: 4px;
     alignment: start;
     for c in [
-        { name: "Beyaz", r: 255, g: 255, b: 255 },
-        { name: "Siyah", r: 0, g: 0, b: 0 },
-        { name: "Kırmızı", r: 230, g: 50, b: 50 },
-        { name: "Turuncu", r: 250, g: 140, b: 0 },
-        { name: "Sarı", r: 250, g: 220, b: 0 },
-        { name: "Yeşil", r: 40, g: 200, b: 80 },
-        { name: "Mavi", r: 50, g: 104, b: 250 },
+        { name: @tr("White"), r: 255, g: 255, b: 255 },
+        { name: @tr("Black"), r: 0, g: 0, b: 0 },
+        { name: @tr("Red"), r: 230, g: 50, b: 50 },
+        { name: @tr("Orange"), r: 250, g: 140, b: 0 },
+        { name: @tr("Yellow"), r: 250, g: 220, b: 0 },
+        { name: @tr("Green"), r: 40, g: 200, b: 80 },
+        { name: @tr("Blue"), r: 50, g: 104, b: 250 },
     ]: Rectangle {
         width: 20px;
         height: 20px;
@@ -163,11 +163,11 @@ component AlignBar inherits Rectangle {
         padding: 1px;
         spacing: 0px;
         for item in [
-            { i: 0, sym: "\u{2196}", tip: "Sol üst" },
-            { i: 1, sym: "\u{2197}", tip: "Sağ üst" },
-            { i: 2, sym: "\u{2199}", tip: "Sol alt" },
-            { i: 3, sym: "\u{2198}", tip: "Sağ alt" },
-            { i: 4, sym: "\u{271B}", tip: "Ortala" },
+            { i: 0, sym: "\u{2196}", tip: @tr("Top left") },
+            { i: 1, sym: "\u{2197}", tip: @tr("Top right") },
+            { i: 2, sym: "\u{2199}", tip: @tr("Bottom left") },
+            { i: 3, sym: "\u{2198}", tip: @tr("Bottom right") },
+            { i: 4, sym: "\u{271B}", tip: @tr("Center") },
         ]: Rectangle {
             width: 28px;
             height: 28px;
@@ -247,7 +247,9 @@ component SlotPicker inherits HorizontalLayout {
             forward-focus: fs;
             accessible-role: button;
             accessible-enabled: self.selectable;
-            accessible-label: "Yuva " + (i + 1) + (self.present ? ", dolu" : ", boş");
+            accessible-label: self.present
+                ? @tr("Slot {}, filled", i + 1)
+                : @tr("Slot {}, no local preview (device content unknown)", i + 1);
             accessible-action-default => {
                 if (self.selectable) { ScreenState.slot-picked(i); }
             }
@@ -277,11 +279,12 @@ component SlotPicker inherits HorizontalLayout {
             if !box.present: Text {
                 width: 100%;
                 height: 100%;
-                text: "boş";
+                text: @tr("No preview");
                 color: #808080;
-                font-size: 11px;
+                font-size: 10px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                wrap: word-wrap;
                 accessible-role: none;
             }
             Rectangle {
@@ -344,7 +347,9 @@ component SlotPicker inherits HorizontalLayout {
             background: #000000;
             forward-focus: gif-fs;
             accessible-role: image;
-            accessible-label: "GIF" + (self.present ? ", dolu" : ", boş");
+            accessible-label: self.present
+                ? @tr("GIF, filled")
+                : @tr("GIF, no local preview (device content unknown)");
 
             changed hov => {
                 if (self.hov) {
@@ -371,11 +376,12 @@ component SlotPicker inherits HorizontalLayout {
             if !gif-box.present: Text {
                 width: 100%;
                 height: 100%;
-                text: "boş";
+                text: @tr("No preview");
                 color: #808080;
-                font-size: 11px;
+                font-size: 10px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                wrap: word-wrap;
                 accessible-role: none;
             }
             Rectangle {
@@ -407,27 +413,27 @@ component SlotPicker inherits HorizontalLayout {
 // Pencere kökünde (`app.slint`) gösterilen Gelişmiş ve silme onayı pencereleri.
 // Esc'i yalnızca `DialogOverlay` yönetir: silme onayından Gelişmiş'e, Gelişmiş'ten sayfaya döner.
 export component ScreenAdvancedDialog inherits DialogOverlay {
-    title: "Gelişmiş";
+    title: @tr("Advanced");
     card-width: 560px;
     dismissed => { ScreenState.overlay = 0; }
 
     Hint {
-        text: "Çoğu kullanıcının buna ihtiyacı olmaz.";
+        text: @tr("Most users do not need these options.");
     }
 
     SettingRow {
-        label: "Standın saatini bilgisayarla eşitle";
-        help: "Stand kendi saat ekranını bu saatle gösterir.";
+        label: @tr("Sync dock clock with computer");
+        help: @tr("The dock uses this clock on its built-in time screen.");
         enabled: ScreenState.ready;
         Button {
-            text: "Şimdi eşitle";
+            text: @tr("Sync now");
             enabled: ScreenState.ready && ShellState.stand && !ScreenState.busy;
             clicked => { ScreenState.clock-now(); }
         }
         VerticalLayout {
             alignment: center;
             Toggle {
-                label: "Standın saatini bilgisayarla eşitle";
+                label: @tr("Sync dock clock with computer");
                 checked <=> ScreenState.clock-sync;
                 enabled: ScreenState.ready;
                 toggled => { ScreenState.clock-sync-toggled(self.checked); }
@@ -436,13 +442,13 @@ export component ScreenAdvancedDialog inherits DialogOverlay {
     }
 
     SettingRow {
-        label: "Resmi kendiliğinden güncelle";
-        help: "Pil/DPI gibi öğeler değiştikçe resim yeniden gönderilir. En sık 30 dakikada bir; belleği yıpratır, gerekmedikçe açmayın.";
+        label: @tr("Auto-update screen image");
+        help: @tr("Re-uploads the image when battery/DPI overlays change (at most once every 30 minutes; wears flash memory).");
         enabled: ScreenState.ready;
         VerticalLayout {
             alignment: center;
             Toggle {
-                label: "Resmi kendiliğinden güncelle";
+                label: @tr("Auto-update screen image");
                 checked <=> ScreenState.auto-on;
                 enabled: ScreenState.ready && (ScreenState.has-picture || ScreenState.auto-on);
                 toggled => { ScreenState.auto-toggled(self.checked); }
@@ -455,11 +461,11 @@ export component ScreenAdvancedDialog inherits DialogOverlay {
     }
 
     SettingRow {
-        label: "Standdaki her şeyi sil";
-        help: "Yaklaşık 55 sn sürer, geri alınamaz.";
+        label: @tr("Erase all dock screen memory");
+        help: @tr("Takes ~55 seconds and cannot be undone.");
         enabled: ScreenState.ready;
         Button {
-            text: "Sil…";
+            text: @tr("Erase…");
             danger: true;
             enabled: ScreenState.ready && ShellState.stand && !ScreenState.busy
                 && !ScreenState.gif-computing;
@@ -471,7 +477,7 @@ export component ScreenAdvancedDialog inherits DialogOverlay {
         padding-top: 8px;
         alignment: end;
         Button {
-            text: "Tamam";
+            text: @tr("OK");
             primary: true;
             clicked => { ScreenState.overlay = 0; }
         }
@@ -479,12 +485,12 @@ export component ScreenAdvancedDialog inherits DialogOverlay {
 }
 
 export component ScreenEraseDialog inherits DialogOverlay {
-    title: "Standdaki her şey silinsin mi?";
+    title: @tr("Erase all dock screen memory?");
     card-width: 420px;
     dismissed => { ScreenState.overlay = 1; }
 
     Label {
-        text: "Standdaki TÜM resimler ve GIF'ler silinecek. İşlem yaklaşık 55 saniye sürer ve geri alınamaz.";
+        text: @tr("ALL images and GIFs on the dock will be erased. This takes ~55 seconds and cannot be undone.");
         wrap: word-wrap;
     }
 
@@ -493,11 +499,11 @@ export component ScreenEraseDialog inherits DialogOverlay {
         spacing: 8px;
         alignment: end;
         Button {
-            text: "Vazgeç";
+            text: @tr("Cancel");
             clicked => { ScreenState.overlay = 1; }
         }
         Button {
-            text: "Sil";
+            text: @tr("Erase");
             primary: true;
             danger: true;
             enabled: ScreenState.ready && ShellState.stand && !ScreenState.busy
@@ -554,7 +560,15 @@ export component ScreenPage inherits Rectangle {
         && ScreenState.thumbs[self.preview-index].present;
     property <length> popup-x: max(8px, min(self.preview-box-x + (root.box-size - 136px) / 2, root.width - 144px));
     property <length> popup-y: max(8px, min(self.preview-box-y - 144px, root.height - 144px));
-    property <[string]> widget-names: ["Pil %", "Pil çubuğu", "DPI", "Profil", "Tarih", "Yazı", "Resim"];
+    property <[string]> widget-names: [
+        @tr("Battery %"),
+        @tr("Battery bar"),
+        @tr("DPI"),
+        @tr("Profile"),
+        @tr("Date"),
+        @tr("Text"),
+        @tr("Image"),
+    ];
     property <string> selected-widget-name: ScreenState.widget-kind >= 0 && ScreenState.widget-kind < 7
         ? self.widget-names[ScreenState.widget-kind] : "";
 
@@ -588,18 +602,18 @@ export component ScreenPage inherits Rectangle {
 
         PageHeader {
             vertical-stretch: 0;
-            title: "Ekran";
-            subtitle: "Şarj standının 128×128 ekranına resim ya da GIF gönderin.";
+            title: @tr("Screen");
+            subtitle: @tr("Upload static images or GIFs to the dock's 128×128 display.");
             VerticalLayout {
                 alignment: center;
                 Pill {
-                    text: ShellState.stand ? "Stand bağlı" : "Stand bağlı değil";
+                    text: ShellState.stand ? @tr("Dock connected") : @tr("Dock disconnected");
                     tone: ShellState.stand ? 1 : 0;
                 }
             }
             Button {
                 icon: "\u{E713}";
-                text: "Gelişmiş…";
+                text: @tr("Advanced…");
                 clicked => { ScreenState.overlay = 1; }
             }
         }
@@ -643,7 +657,7 @@ export component ScreenPage inherits Rectangle {
                                 accessible-role: none;
                             }
                             Text {
-                                text: "Henüz resim seçilmedi";
+                                text: @tr("No image selected yet");
                                 color: #8a8a8a;
                                 font-size: 12px;
                                 horizontal-alignment: center;
@@ -769,8 +783,8 @@ export component ScreenPage inherits Rectangle {
                         horizontal-stretch: 0;
                         alignment: center;
                         Segmented {
-                            label: "Sığdırma";
-                            model: ["Doldur", "Tamamı"];
+                            label: @tr("Fit mode");
+                            model: [@tr("Fill"), @tr("Fit all")];
                             enabled: ScreenState.ready && !ScreenState.busy;
                             current-index <=> ScreenState.picture-fit;
                             selected(i) => { ScreenState.picture-fit-selected(i); }
@@ -780,7 +794,7 @@ export component ScreenPage inherits Rectangle {
                         horizontal-stretch: 0;
                         alignment: center;
                         Button {
-                            text: "Ortala";
+                            text: @tr("Center");
                             flat: true;
                             enabled: ScreenState.ready && !ScreenState.busy;
                             clicked => { ScreenState.picture-centered(); }
@@ -792,7 +806,7 @@ export component ScreenPage inherits Rectangle {
                     width: root.preview + root.bezel * 2;
                     spacing: 8px;
                     Text {
-                        text: "Yakınlaştır";
+                        text: @tr("Zoom");
                         color: Theme.muted;
                         font-size: 12px;
                         vertical-alignment: center;
@@ -802,7 +816,7 @@ export component ScreenPage inherits Rectangle {
                         horizontal-stretch: 1;
                         alignment: center;
                         Slider {
-                            label: "Yakınlaştırma";
+                            label: @tr("Zoom");
                             min-width: 0px;
                             minimum: 100;
                             maximum: 400;
@@ -815,7 +829,7 @@ export component ScreenPage inherits Rectangle {
                     }
                     Text {
                         width: 36px;
-                        text: "%\{Math.round(ScreenState.picture-zoom)}";
+                        text: @tr("{}%", Math.round(ScreenState.picture-zoom));
                         color: Theme.muted;
                         font-size: 12px;
                         vertical-alignment: center;
@@ -828,8 +842,8 @@ export component ScreenPage inherits Rectangle {
                     width: root.preview + root.bezel * 2;
                     horizontal-alignment: center;
                     text: !ScreenState.show-gif && ScreenState.picture-warning != "" ? ScreenState.picture-warning
-                        : !root.has-media ? "Standda böyle görünecek."
-                        : "Resmi sürükleyerek kaydırın, tekerlekle yakınlaştırın.";
+                        : !root.has-media ? @tr("Preview of the dock screen.")
+                        : @tr("Drag to pan, scroll wheel to zoom.");
                 }
             }
 
@@ -853,13 +867,13 @@ export component ScreenPage inherits Rectangle {
                             StepHeader {
                                 number: 1;
                                 state: ScreenState.step1-state;
-                                title: "Resim ya da GIF seç";
+                                title: @tr("Choose image or GIF");
                             }
 
                             if !root.has-media: ClickCard {
                                 icon: "\u{E8B9}";
-                                title: "Bilgisayardan resim/GIF seç";
-                                help: "ya da dosyayı bu pencereye sürükleyip bırakın · PNG, JPG, GIF";
+                                title: @tr("Select image/GIF from computer");
+                                help: @tr("or drag and drop a file onto this window · PNG, JPG, GIF");
                                 enabled: ScreenState.ready && !ScreenState.busy;
                                 clicked => { ScreenState.media-pick(); }
                             }
@@ -891,7 +905,7 @@ export component ScreenPage inherits Rectangle {
                                         spacing: 0px;
                                         Text {
                                             text: ScreenState.picture-name != "" ? ScreenState.picture-name
-                                                : ScreenState.show-gif ? "GIF" : "Kayıtlı resim";
+                                                : ScreenState.show-gif ? "GIF" : @tr("Saved image");
                                             color: Theme.fg;
                                             font-size: 13px;
                                             overflow: elide;
@@ -908,7 +922,7 @@ export component ScreenPage inherits Rectangle {
                                         alignment: center;
                                         Button {
                                             flat: true;
-                                            text: "Değiştir";
+                                            text: @tr("Change");
                                             enabled: ScreenState.ready && !ScreenState.busy;
                                             clicked => { ScreenState.media-pick(); }
                                         }
@@ -921,8 +935,8 @@ export component ScreenPage inherits Rectangle {
                                 HorizontalLayout {
                                     alignment: start;
                                     Segmented {
-                                        label: "Akıcılık";
-                                        model: ["Hızlı", "Dengeli", "Tüm kareler"];
+                                        label: @tr("Smoothness");
+                                        model: [@tr("Fast"), @tr("Balanced"), @tr("All frames")];
                                         enabled: ScreenState.ready && !ScreenState.busy
                                             && !ScreenState.gif-computing;
                                         current-index <=> ScreenState.gif-quality;
@@ -930,7 +944,7 @@ export component ScreenPage inherits Rectangle {
                                     }
                                 }
                                 Hint {
-                                    text: "Az kare daha çabuk gönderilir, hareket daha az akıcı olur.";
+                                    text: @tr("Fewer frames upload faster with less smooth motion.");
                                 }
                             }
                         }
@@ -945,19 +959,19 @@ export component ScreenPage inherits Rectangle {
                             StepHeader {
                                 number: 2;
                                 state: ScreenState.step2-enabled ? 0 : 3;
-                                title: "Üstüne bilgi ekle";
-                                tag: "İsteğe bağlı";
+                                title: @tr("Add overlay info");
+                                tag: @tr("Optional");
                             }
 
                             if ScreenState.show-gif: Hint {
-                                text: "GIF'e bilgi eklenmez.";
+                                text: @tr("Overlays cannot be added to GIFs.");
                             }
 
                             if !ScreenState.show-gif: VerticalLayout {
                                 spacing: 8px;
 
                                 Hint {
-                                    text: "Önizlemede sürükleyerek taşıyın. Her öğe bir kez eklenir.";
+                                    text: @tr("Drag on the preview to reposition. Each item can be added once.");
                                     color: Theme.muted.with-alpha(ScreenState.step2-enabled ? 1.0 : 0.55);
                                 }
 
@@ -967,9 +981,9 @@ export component ScreenPage inherits Rectangle {
                                     HorizontalLayout {
                                         spacing: 8px;
                                         for item in [
-                                            { i: 0, name: "Pil %" },
-                                            { i: 1, name: "Pil çubuğu" },
-                                            { i: 2, name: "DPI" },
+                                            { i: 0, name: @tr("Battery %") },
+                                            { i: 1, name: @tr("Battery bar") },
+                                            { i: 2, name: @tr("DPI") },
                                         ]: Chip {
                                             min-width: 0px;
                                             preferred-width: 0px;
@@ -987,9 +1001,9 @@ export component ScreenPage inherits Rectangle {
                                     HorizontalLayout {
                                         spacing: 8px;
                                         for item in [
-                                            { i: 3, name: "Profil" },
-                                            { i: 4, name: "Tarih" },
-                                            { i: 5, name: "Yazı" },
+                                            { i: 3, name: @tr("Profile") },
+                                            { i: 4, name: @tr("Date") },
+                                            { i: 5, name: @tr("Text") },
                                         ]: Chip {
                                             min-width: 0px;
                                             preferred-width: 0px;
@@ -1030,7 +1044,7 @@ export component ScreenPage inherits Rectangle {
                                             }
                                             Button {
                                                 flat: true;
-                                                text: "Kaldır";
+                                                text: @tr("Remove");
                                                 clicked => { ScreenState.widget-delete(); }
                                             }
                                         }
@@ -1043,14 +1057,14 @@ export component ScreenPage inherits Rectangle {
                                                 spacing: 8px;
                                                 Text {
                                                     width: 44px;
-                                                    text: "Boyut";
+                                                    text: @tr("Size");
                                                     color: Theme.muted;
                                                     font-size: 12px;
                                                     vertical-alignment: center;
                                                     horizontal-stretch: 0;
                                                 }
                                                 SpinBox {
-                                                    label: "Boyut";
+                                                    label: @tr("Size");
                                                     minimum: 8;
                                                     maximum: 96;
                                                     width: 76px;
@@ -1063,7 +1077,7 @@ export component ScreenPage inherits Rectangle {
                                             if ScreenState.widget-kind != 6: HorizontalLayout {
                                                 spacing: 8px;
                                                 Text {
-                                                    text: "Renk";
+                                                    text: @tr("Color");
                                                     color: Theme.muted;
                                                     font-size: 12px;
                                                     vertical-alignment: center;
@@ -1084,8 +1098,8 @@ export component ScreenPage inherits Rectangle {
                                             spacing: 8px;
                                             alignment: start;
                                             Text {
-                                                width: 44px;
-                                                text: "Konum";
+                                                width: 56px;
+                                                text: @tr("Position");
                                                 color: Theme.muted;
                                                 font-size: 12px;
                                                 vertical-alignment: center;
@@ -1097,13 +1111,13 @@ export component ScreenPage inherits Rectangle {
                                         }
 
                                         Hint {
-                                            text: "Önizlemede sürükleyin ya da ok tuşlarıyla 1 px oynatın.";
+                                            text: @tr("Drag on the preview or nudge 1 px with arrow keys.");
                                         }
 
                                         // Yazı seçiliyken tam genişlik metin kutusu.
                                         if ScreenState.widget-kind == 5: TextField {
                                             text <=> ScreenState.widget-text;
-                                            placeholder-text: "Yazılacak metin";
+                                            placeholder-text: @tr("Overlay text");
                                             edited(t) => { ScreenState.widget-text-edited(t); }
                                         }
                                     }
@@ -1163,12 +1177,12 @@ export component ScreenPage inherits Rectangle {
                         spacing: 8px;
                         alignment: end;
                         Button {
-                            text: "Yine de gönder";
+                            text: @tr("Send anyway");
                             enabled: ScreenState.ready && ShellState.stand && !ScreenState.busy;
                             clicked => { ScreenState.send-confirmed(); }
                         }
                         Button {
-                            text: "Vazgeç";
+                            text: @tr("Cancel");
                             clicked => { ScreenState.send-cancelled(); }
                         }
                     }
@@ -1184,7 +1198,7 @@ export component ScreenPage inherits Rectangle {
                         StepHeader {
                             number: 3;
                             state: ScreenState.send-tone == 2 ? 2 : ScreenState.send-enabled ? 1 : 0;
-                            title: "Standda";
+                            title: @tr("On dock");
                         }
                     }
 
@@ -1214,7 +1228,7 @@ export component ScreenPage inherits Rectangle {
                         horizontal-stretch: 0;
                         alignment: center;
                         Button {
-                            text: ScreenState.busy ? "Gönderiliyor…" : "Standa gönder";
+                            text: ScreenState.busy ? @tr("Sending…") : @tr("Send to dock");
                             primary: true;
                             large: true;
                             enabled: ScreenState.send-enabled;

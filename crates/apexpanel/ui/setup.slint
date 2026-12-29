@@ -202,7 +202,7 @@ component ProgressBlock inherits VerticalLayout {
 export component SetupWindow inherits Window {
     // Pencere başlığı asla tam "ApexPanel" olmaz (`close_running` o başlığı kapatır).
     // Sabit `width`/`height` Slint'te boyutlandırılamaz 660x480 pencere verir.
-    title: SetupState.mode == 0 ? "ApexPanel Kurulumu" : "ApexPanel Kaldırma";
+    title: SetupState.mode == 0 ? @tr("ApexPanel Setup") : @tr("ApexPanel Uninstall");
     width: 660px;
     height: 480px;
     background: Theme.bg;
@@ -247,7 +247,7 @@ export component SetupWindow inherits Window {
                     font-weight: 600;
                 }
                 Text {
-                    text: "Sürüm " + SetupState.version;
+                    text: @tr("Version {}", SetupState.version);
                     color: Theme.muted;
                     font-size: 12px;
                 }
@@ -256,7 +256,7 @@ export component SetupWindow inherits Window {
 
                 if SetupState.mode == 0: VerticalLayout {
                     spacing: 14px;
-                    for label[i] in ["Hoş geldiniz", "Seçenekler", "Kurulum", "Bitti"]: WizardStep {
+                    for label[i] in [@tr("Welcome"), @tr("Options"), @tr("Install"), @tr("Finish")]: WizardStep {
                         number: i + 1;
                         text: label;
                         done: i < root.active-step;
@@ -265,7 +265,7 @@ export component SetupWindow inherits Window {
                 }
                 if SetupState.mode == 1: VerticalLayout {
                     spacing: 14px;
-                    for label[i] in ["Onay", "Kaldırma", "Bitti"]: WizardStep {
+                    for label[i] in [@tr("Confirm"), @tr("Uninstall"), @tr("Finish")]: WizardStep {
                         number: i + 1;
                         text: label;
                         done: i < root.active-step;
@@ -303,13 +303,13 @@ export component SetupWindow inherits Window {
                     alignment: start;
 
                     StepTitle {
-                        text: SetupState.update ? "ApexPanel'i güncelle" : "ApexPanel'e hoş geldiniz";
+                        text: SetupState.update ? @tr("Update ApexPanel") : @tr("Welcome to ApexPanel");
                     }
                     Rectangle { height: 8px; }
                     Text {
                         text: SetupState.update
                             ? SetupState.update-text
-                            : "Ajazz AJ159 APEX fare ve ekranlı şarj standı için hafif, resmî olmayan bir ayar programı. Orijinal Ajazz programının yerini alır ve arka planda yaklaşık 1,5 MB bellek kullanır.";
+                            : @tr("Lightweight unofficial configuration app for the Ajazz AJ159 APEX mouse and receiver screen. Replaces the official Ajazz app while using ~1.5 MB of background memory.");
                         color: Theme.fg;
                         font-size: 13px;
                         wrap: word-wrap;
@@ -320,19 +320,19 @@ export component SetupWindow inherits Window {
                         spacing: 8px;
                         FeatureLine {
                             icon: "\u{E962}";
-                            text: "Hassasiyet (DPI), tuşlar ve profiller";
+                            text: @tr("Sensitivity (DPI), buttons, and profiles");
                         }
                         FeatureLine {
                             icon: "\u{E77B}";
-                            text: "Oyun açılınca profilin kendiliğinden değişmesi";
+                            text: @tr("Automatic profile switching when games launch");
                         }
                         FeatureLine {
                             icon: "\u{E7F4}";
-                            text: "Stand ekranına resim ve GIF gönderme";
+                            text: @tr("Static image and GIF uploads to the dock screen");
                         }
                         FeatureLine {
                             icon: "\u{E7ED}";
-                            text: "Pil uyarısı ve DPI göstergesi";
+                            text: @tr("Low-battery alerts and on-screen DPI overlay");
                         }
                     }
 
@@ -341,9 +341,9 @@ export component SetupWindow inherits Window {
                         Rectangle { height: 8px; }
                         NoteBox {
                             ok: false;
-                            text: "Orijinal Ajazz programı (iot_driver) şu an çalışıyor. Kurulumdan önce kapatmanız önerilir.";
+                            text: @tr("The official Ajazz app (iot_driver) is currently running. Closing it before setup is recommended.");
                             if SetupState.driver-leftover: Button {
-                                text: "Programı kapat";
+                                text: @tr("Close app");
                                 clicked => { SetupState.kill-driver(); }
                             }
                         }
@@ -358,7 +358,7 @@ export component SetupWindow inherits Window {
                     Rectangle { height: SetupState.driver-running ? 8px : 12px; }
                     NoteBox {
                         ok: false;
-                        text: "Orijinal Ajazz programı açıkken ApexPanel fareye yazmaz; ikisini aynı anda kullanmayın.";
+                        text: @tr("ApexPanel pauses writes while the official Ajazz app is open; do not run both at the same time.");
                     }
                 }
 
@@ -371,10 +371,10 @@ export component SetupWindow inherits Window {
                     spacing: 0px;
                     alignment: start;
 
-                    StepTitle { text: "Kurulum seçenekleri"; }
+                    StepTitle { text: @tr("Installation options"); }
                     Rectangle { height: 4px; }
                     Text {
-                        text: "Yönetici izni gerekmez; yalnızca bu Windows kullanıcısı için kurulur.";
+                        text: @tr("No administrator rights required; installs for the current Windows user only.");
                         color: Theme.muted;
                         font-size: 13px;
                         wrap: word-wrap;
@@ -382,7 +382,7 @@ export component SetupWindow inherits Window {
 
                     Rectangle { height: 12px; }
                     Text {
-                        text: "Kurulum klasörü";
+                        text: @tr("Install folder");
                         color: Theme.muted;
                         font-size: 12px;
                     }
@@ -421,35 +421,35 @@ export component SetupWindow inherits Window {
 
                     Rectangle { height: 12px; }
                     SettingRow {
-                        label: "Windows açılınca başlat";
-                        help: "Pil uyarısı ve profil geçişi için önerilir.";
+                        label: @tr("Start with Windows");
+                        help: @tr("Recommended for battery alerts and automatic profile switching.");
                         top-line: true;
                         VerticalLayout {
                             alignment: center;
                             Toggle {
-                                label: "Windows açılınca başlat";
+                                label: @tr("Start with Windows");
                                 checked <=> SetupState.opt-autostart;
                             }
                         }
                     }
                     SettingRow {
-                        label: "Başlat menüsüne kısayol ekle";
+                        label: @tr("Add Start menu shortcut");
                         top-line: true;
                         VerticalLayout {
                             alignment: center;
                             Toggle {
-                                label: "Başlat menüsüne kısayol ekle";
+                                label: @tr("Add Start menu shortcut");
                                 checked <=> SetupState.opt-start-menu;
                             }
                         }
                     }
                     SettingRow {
-                        label: "Masaüstüne kısayol ekle";
+                        label: @tr("Add Desktop shortcut");
                         top-line: true;
                         VerticalLayout {
                             alignment: center;
                             Toggle {
-                                label: "Masaüstüne kısayol ekle";
+                                label: @tr("Add Desktop shortcut");
                                 checked <=> SetupState.opt-desktop;
                             }
                         }
@@ -457,7 +457,7 @@ export component SetupWindow inherits Window {
 
                     Rectangle { height: 8px; }
                     Text {
-                        text: "Gereken alan: yaklaşık 11 MB. Çalışan bir ApexPanel varsa kurulum onu kapatır.";
+                        text: @tr("Required space: ~11 MB. Any running ApexPanel instance will be closed during setup.");
                         color: Theme.muted;
                         font-size: 12px;
                         wrap: word-wrap;
@@ -473,10 +473,10 @@ export component SetupWindow inherits Window {
                     spacing: 0px;
                     alignment: start;
 
-                    StepTitle { text: "Kuruluyor…"; }
+                    StepTitle { text: @tr("Installing…"); }
                     Rectangle { height: 8px; }
                     Text {
-                        text: "Lütfen bekleyin, birkaç saniye sürer.";
+                        text: @tr("Please wait, this only takes a few seconds.");
                         color: Theme.muted;
                         font-size: 13px;
                         wrap: word-wrap;
@@ -496,29 +496,29 @@ export component SetupWindow inherits Window {
 
                     ResultMark { error: false; }
                     Rectangle { height: 16px; }
-                    StepTitle { text: "Kurulum tamamlandı"; }
+                    StepTitle { text: @tr("Installation complete"); }
                     Rectangle { height: 8px; }
                     Text {
-                        text: "ApexPanel saatin yanındaki tepsi simgesinde çalışıyor. Ayarları açmak için simgeye tıklayın.";
+                        text: @tr("ApexPanel is running in the system tray near the clock. Click the tray icon to open settings.");
                         color: Theme.fg;
                         font-size: 13px;
                         wrap: word-wrap;
                     }
                     Rectangle { height: 8px; }
                     Text {
-                        text: "Simge görünmüyorsa görev çubuğundaki ^ okunun altına bakın.";
+                        text: @tr("If the icon is hidden, check the ^ overflow menu on the taskbar.");
                         color: Theme.muted;
                         font-size: 12px;
                         wrap: word-wrap;
                     }
                     Rectangle { height: 16px; }
                     SettingRow {
-                        label: "ApexPanel ayarlarını şimdi aç";
+                        label: @tr("Open ApexPanel settings now");
                         top-line: true;
                         VerticalLayout {
                             alignment: center;
                             Toggle {
-                                label: "ApexPanel ayarlarını şimdi aç";
+                                label: @tr("Open ApexPanel settings now");
                                 checked <=> SetupState.opt-open;
                             }
                         }
@@ -536,7 +536,7 @@ export component SetupWindow inherits Window {
 
                     ResultMark { error: true; }
                     Rectangle { height: 16px; }
-                    StepTitle { text: "Kurulum tamamlanamadı"; }
+                    StepTitle { text: @tr("Installation failed"); }
                     Rectangle { height: 8px; }
                     Text {
                         text: SetupState.error-text;
@@ -546,7 +546,7 @@ export component SetupWindow inherits Window {
                     }
                     Rectangle { height: 8px; }
                     Text {
-                        text: "ApexPanel'i tepsiden kapatıp yeniden deneyin. Hiçbir ayarınız değişmedi.";
+                        text: @tr("Exit ApexPanel from the tray and try again. None of your settings were changed.");
                         color: Theme.muted;
                         font-size: 12px;
                         wrap: word-wrap;
@@ -562,10 +562,10 @@ export component SetupWindow inherits Window {
                     spacing: 0px;
                     alignment: start;
 
-                    StepTitle { text: "ApexPanel kaldırılsın mı?"; }
+                    StepTitle { text: @tr("Uninstall ApexPanel?"); }
                     Rectangle { height: 8px; }
                     Text {
-                        text: "Program, kısayollar ve Windows açılışında başlatma kaydı silinir. Çalışan ApexPanel varsa kapatılır.";
+                        text: @tr("Removes the program, shortcuts, and Windows startup entry. Any running ApexPanel instance will be closed.");
                         color: Theme.fg;
                         font-size: 13px;
                         wrap: word-wrap;
@@ -573,7 +573,7 @@ export component SetupWindow inherits Window {
                     if SetupState.from-settings: VerticalLayout {
                         Rectangle { height: 8px; }
                         Text {
-                            text: "Ayar penceresinden başlattığınız için kaldırma sırasında ayar penceresi kapanır.";
+                            text: @tr("Because uninstall was launched from Settings, the Settings window will close during removal.");
                             color: Theme.muted;
                             font-size: 12px;
                             wrap: word-wrap;
@@ -583,18 +583,18 @@ export component SetupWindow inherits Window {
                     NoteBox {
                         ok: !SetupState.opt-delete-settings;
                         text: SetupState.opt-delete-settings
-                            ? "Ayarlarınız ve fare yedeği de silinecek. Bu işlem geri alınamaz."
-                            : "Ayarlarınız ve fare yedeği silinmez; yeniden kurarsanız olduğu gibi geri gelir.";
+                            ? @tr("Your settings and hardware backup will also be deleted. This cannot be undone.")
+                            : @tr("Your settings and hardware backup are kept and will be restored if you reinstall.");
                     }
                     Rectangle { height: 8px; }
                     SettingRow {
-                        label: "Ayarlarımı ve yedeği de sil";
-                        help: "%APPDATA%\\ApexPanel klasörü kaldırılır. Geri alınamaz.";
+                        label: @tr("Also delete my settings and backup");
+                        help: @tr("Removes %APPDATA%\\ApexPanel. Cannot be undone.");
                         top-line: true;
                         VerticalLayout {
                             alignment: center;
                             Toggle {
-                                label: "Ayarlarımı ve yedeği de sil";
+                                label: @tr("Also delete my settings and backup");
                                 checked <=> SetupState.opt-delete-settings;
                             }
                         }
@@ -610,7 +610,7 @@ export component SetupWindow inherits Window {
                     spacing: 0px;
                     alignment: start;
 
-                    StepTitle { text: "Kaldırılıyor…"; }
+                    StepTitle { text: @tr("Uninstalling…"); }
                     Rectangle { height: 24px; }
                     ProgressBlock { }
                 }
@@ -626,19 +626,19 @@ export component SetupWindow inherits Window {
 
                     ResultMark { error: false; }
                     Rectangle { height: 16px; }
-                    StepTitle { text: "ApexPanel kaldırıldı"; }
+                    StepTitle { text: @tr("ApexPanel uninstalled"); }
                     Rectangle { height: 8px; }
                     Text {
                         text: SetupState.opt-delete-settings
-                            ? "Ayarlarınız ve fare yedeği de silindi."
-                            : "Ayar klasörünüz silinmedi: %APPDATA%\\ApexPanel";
+                            ? @tr("Your settings and hardware backup were also deleted.")
+                            : @tr("Your settings folder was kept: %APPDATA%\\ApexPanel");
                         color: Theme.fg;
                         font-size: 13px;
                         wrap: word-wrap;
                     }
                     Rectangle { height: 8px; }
                     Text {
-                        text: "Fare, orijinal Ajazz programıyla yine kullanılabilir.";
+                        text: @tr("The mouse can continue to be used with the official Ajazz software.");
                         color: Theme.muted;
                         font-size: 12px;
                         wrap: word-wrap;
@@ -656,7 +656,7 @@ export component SetupWindow inherits Window {
 
                     ResultMark { error: true; }
                     Rectangle { height: 16px; }
-                    StepTitle { text: "Kaldırma tamamlanamadı"; }
+                    StepTitle { text: @tr("Uninstall failed"); }
                     Rectangle { height: 8px; }
                     Text {
                         text: SetupState.error-text;
@@ -666,7 +666,7 @@ export component SetupWindow inherits Window {
                     }
                     Rectangle { height: 8px; }
                     Text {
-                        text: "ApexPanel'i tepsiden kapatıp yeniden deneyin.";
+                        text: @tr("Exit ApexPanel from the tray and try again.");
                         color: Theme.muted;
                         font-size: 12px;
                         wrap: word-wrap;
@@ -695,22 +695,22 @@ export component SetupWindow inherits Window {
 
                     // Sol düğme (İptal / Vazgeç / Kapat).
                     if SetupState.mode == 0 && (SetupState.page == 0 || SetupState.page == 1): Button {
-                        text: "İptal";
+                        text: @tr("Cancel");
                         flat: true;
                         clicked => { SetupState.cancel(); }
                     }
                     if SetupState.mode == 0 && SetupState.page == 4: Button {
-                        text: "Kapat";
+                        text: @tr("Close");
                         flat: true;
                         clicked => { SetupState.cancel(); }
                     }
                     if SetupState.mode == 1 && SetupState.page == 0: Button {
-                        text: "Vazgeç";
+                        text: @tr("Cancel");
                         flat: true;
                         clicked => { SetupState.cancel(); }
                     }
                     if SetupState.mode == 1 && SetupState.page == 3: Button {
-                        text: "Kapat";
+                        text: @tr("Close");
                         flat: true;
                         clicked => { SetupState.cancel(); }
                     }
@@ -719,54 +719,54 @@ export component SetupWindow inherits Window {
 
                     // Sağ düğmeler (Geri + ana düğme).
                     if SetupState.mode == 0 && SetupState.page == 0: Button {
-                        text: "İleri";
+                        text: @tr("Next");
                         primary: true;
                         clicked => { SetupState.page = 1; }
                     }
                     if SetupState.mode == 0 && SetupState.page == 1: Button {
-                        text: "Geri";
+                        text: @tr("Back");
                         clicked => { SetupState.page = 0; }
                     }
                     if SetupState.mode == 0 && SetupState.page == 1: Button {
-                        text: "Kur";
+                        text: @tr("Install");
                         primary: true;
                         large: true;
                         clicked => { SetupState.start(); }
                     }
                     if SetupState.mode == 0 && SetupState.page == 2: Button {
-                        text: "Kuruluyor…";
+                        text: @tr("Installing…");
                         primary: true;
                         enabled: false;
                     }
                     if SetupState.mode == 0 && SetupState.page == 3: Button {
-                        text: "Bitir";
+                        text: @tr("Finish");
                         primary: true;
                         clicked => { SetupState.finish(); }
                     }
                     if SetupState.mode == 0 && SetupState.page == 4: Button {
-                        text: "Yeniden dene";
+                        text: @tr("Retry");
                         primary: true;
                         clicked => { SetupState.retry(); }
                     }
 
                     if SetupState.mode == 1 && SetupState.page == 0: Button {
-                        text: "Kaldır";
+                        text: @tr("Uninstall");
                         primary: true;
                         danger: true;
                         clicked => { SetupState.start(); }
                     }
                     if SetupState.mode == 1 && SetupState.page == 1: Button {
-                        text: "Kaldırılıyor…";
+                        text: @tr("Uninstalling…");
                         primary: true;
                         enabled: false;
                     }
                     if SetupState.mode == 1 && SetupState.page == 2: Button {
-                        text: "Kapat";
+                        text: @tr("Close");
                         primary: true;
                         clicked => { SetupState.finish(); }
                     }
                     if SetupState.mode == 1 && SetupState.page == 3: Button {
-                        text: "Yeniden dene";
+                        text: @tr("Retry");
                         primary: true;
                         clicked => { SetupState.retry(); }
                     }

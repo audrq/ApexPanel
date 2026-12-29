@@ -126,7 +126,11 @@ pub fn import_images(dir: &Path, designs: &mut [Design]) -> Vec<String> {
         match copy_image(dir, src) {
             Ok(Some(copy)) => *path = copy.to_string_lossy().into_owned(),
             Ok(None) => {}
-            Err(e) => warnings.push(format!("Resim kopyalanamadı '{path}': {e}")),
+            Err(e) => warnings.push(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("Could not copy image '{path}': {e}"),
+                crate::i18n::Locale::ZhCn => format!("无法复制图片“{path}”：{e}"),
+                crate::i18n::Locale::Tr => format!("Resim kopyalanamadı '{path}': {e}"),
+            }),
         }
     };
     for d in designs {
@@ -293,8 +297,11 @@ impl ScreenCtl {
     fn begin(&mut self, slot: usize, hash: u64, auto: bool, now: Now) -> Result<(), String> {
         let mut log = self.log.clone();
         log.record(now.unix, now.day(), auto, slot);
-        self.save_log(&log)
-            .map_err(|e| format!("Yazma sayacı kaydedilemedi, gönderilmedi: {e}"))?;
+        self.save_log(&log).map_err(|e| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not save write counter; upload cancelled: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法保存写入计数，已取消发送：{e}"),
+            crate::i18n::Locale::Tr => format!("Yazma sayacı kaydedilemedi, gönderilmedi: {e}"),
+        })?;
         self.log = log;
         // Yarım kalan yükleme "son gönderilen" görünmesin.
         let _ = std::fs::remove_file(self.dir.join(slot_file(slot)));
@@ -322,10 +329,18 @@ impl ScreenCtl {
         // Saat geri alınmışsa bekleme şimdiden sayılır (yoksa hiç bitmez).
         if self.log.last_unix > now.unix {
             self.log.last_unix = now.unix;
-            return Err("Sistem saati geri alınmış; 10 sn bekleyin".into());
+            return Err(crate::i18n::pick(
+                "System clock moved backward; wait 10 s",
+                "系统时间发生了回退，请等待 10 秒",
+                "Sistem saati geri alınmış; 10 sn bekleyin",
+            )
+            .into());
         }
-        manual_verdict(&self.log, now.unix)
-            .map_err(|s| format!("Yeni gönderim için {s} sn bekleyin"))?;
+        manual_verdict(&self.log, now.unix).map_err(|s| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Wait {s} s before sending again"),
+            crate::i18n::Locale::ZhCn => format!("请等待 {s} 秒后再发送"),
+            crate::i18n::Locale::Tr => format!("Yeni gönderim için {s} sn bekleyin"),
+        })?;
         if let Some(n) = self.log.needs_confirm(now.day()).filter(|_| !wear_ok) {
             return Err(format!("onay_gerekli:{n}"));
         }
@@ -341,8 +356,11 @@ impl ScreenCtl {
         let mut log = self.log.clone();
         log.hashes = Default::default();
         log.last_unix = now.unix;
-        self.save_log(&log)
-            .map_err(|e| format!("Yazma sayacı kaydedilemedi, silinmedi: {e}"))?;
+        self.save_log(&log).map_err(|e| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not save write counter; erase cancelled: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法保存写入计数，已取消清空：{e}"),
+            crate::i18n::Locale::Tr => format!("Yazma sayacı kaydedilemedi, silinmedi: {e}"),
+        })?;
         self.log = log;
         for slot in 0..=GIF_SLOT {
             let _ = std::fs::remove_file(self.dir.join(slot_file(slot)));
@@ -358,7 +376,12 @@ impl ScreenCtl {
 
     fn check_idle(&self) -> Result<(), String> {
         if self.busy {
-            return Err("Önceki yükleme sürüyor".into());
+            return Err(crate::i18n::pick(
+                "Previous upload is still in progress",
+                "上一次上传仍在进行中",
+                "Önceki yükleme sürüyor",
+            )
+            .into());
         }
         Ok(())
     }
@@ -376,11 +399,18 @@ impl ScreenCtl {
     ) -> Result<Outcome, String> {
         self.check_idle()?;
         if layer >= LAYERS {
-            return Err("Geçersiz ekran katmanı".into());
+            return Err(crate::i18n::pick(
+                "Invalid screen slot",
+                "无效的屏幕槽位",
+                "Geçersiz ekran katmanı",
+            )
+            .into());
         }
-        let design = cfg
-            .design(name)
-            .ok_or_else(|| format!("Tasarım bulunamadı: {name}"))?;
+        let design = cfg.design(name).ok_or_else(|| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Design not found: {name}"),
+            crate::i18n::Locale::ZhCn => format!("未找到屏幕模板：{name}"),
+            crate::i18n::Locale::Tr => format!("Tasarım bulunamadı: {name}"),
+        })?;
         // Otomatik panonun kendisiyse aynı pil adımı: hemen ardından ikinci yazma olmasın.
         let auto = cfg.auto_design.as_deref() == Some(name) && cfg.auto_layer == layer;
         let out = render(design, &self.values(profile, now, auto))?;
@@ -434,20 +464,39 @@ impl ScreenCtl {
         now: Now,
     ) -> Result<Outcome, String> {
         self.check_idle()?;
-        let meta = std::fs::metadata(path).map_err(|e| format!("GIF okunamadı: {e}"))?;
+        let read_err = |e: io::Error| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not read GIF: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法读取 GIF：{e}"),
+            crate::i18n::Locale::Tr => format!("GIF okunamadı: {e}"),
+        };
+        let meta = std::fs::metadata(path).map_err(read_err)?;
         if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
-            return Err("GIF dosyası en fazla 20 MB olabilir".into());
+            return Err(crate::i18n::pick(
+                "GIF file can be at most 20 MB",
+                "GIF 文件大小不能超过 20 MB",
+                "GIF dosyası en fazla 20 MB olabilir",
+            )
+            .into());
         }
-        let data = std::fs::read(path).map_err(|e| format!("GIF okunamadı: {e}"))?;
+        let data = std::fs::read(path).map_err(read_err)?;
         // Geçerli bir GIF 2'den az veya 194'ten çok kare içeriyorsa işi kabul etme
         // (tek karelik GIF sabit resim akışına yönlendirilir). Doğrulama sayacı artırmadan,
         // resmi silmeden ve bekleme işini başlatmadan önce yapılır.
         let frames = apex_screen::count_gif_frames(&data)?;
         if frames < 2 {
-            return Err("GIF en az 2 kare olmalı".into());
+            return Err(crate::i18n::pick(
+                "GIF must have at least 2 frames",
+                "GIF 至少需要包含 2 帧",
+                "GIF en az 2 kare olmalı",
+            )
+            .into());
         }
         if frames > 194 {
-            return Err(format!("GIF en fazla 194 kare içerebilir: '{path}'"));
+            return Err(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("GIF can have at most 194 frames: '{path}'"),
+                crate::i18n::Locale::ZhCn => format!("GIF 最多支持 194 帧：'{path}'"),
+                crate::i18n::Locale::Tr => format!("GIF en fazla 194 kare içerebilir: '{path}'"),
+            });
         }
         // Hub istemciden gelen değerleri kırpar (zoom 100..=800, makul kaydırma).
         let zoom = clamp_zoom(zoom);
@@ -546,14 +595,22 @@ impl ScreenCtl {
         }
         log.hashes[slot] = hash;
         if let Err(e) = self.save_log(&log) {
-            self.error = Some(format!("Yazma sayacı kaydedilemedi: {e}"));
+            self.error = Some(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("Could not save write counter: {e}"),
+                crate::i18n::Locale::ZhCn => format!("无法保存写入计数：{e}"),
+                crate::i18n::Locale::Tr => format!("Yazma sayacı kaydedilemedi: {e}"),
+            });
         }
         self.log = log;
         let Some(rgb) = preview else { return };
         let path = self.dir.join(slot_file(slot));
         let color = image::ExtendedColorType::Rgb8;
         if let Err(e) = image::save_buffer(path, &rgb, 128, 128, color) {
-            self.error = Some(format!("Gönderilen görüntü saklanamadı: {e}"));
+            self.error = Some(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("Could not save uploaded preview: {e}"),
+                crate::i18n::Locale::ZhCn => format!("无法保存已上传的预览图：{e}"),
+                crate::i18n::Locale::Tr => format!("Gönderilen görüntü saklanamadı: {e}"),
+            });
         }
     }
 

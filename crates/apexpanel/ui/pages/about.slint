@@ -1,27 +1,27 @@
-// "Uygulama" sayfası (tasarım §4.7, §7, maket): başlatma, yedek, hakkında ve kaldırma.
+// "Application" page: language, startup, backup, about, and uninstall.
 import { Theme } from "../theme.slint";
 import { ShellState } from "../state.slint";
-import { Button, Toggle } from "../widgets.slint";
+import { Button, ComboBox, Toggle } from "../widgets.slint";
 import { Card, DialogOverlay, PageBody, PageHeader, Pill, SettingRow } from "../kit.slint";
 
-// "Uygulama" sayfasının durumu. Rust (`ui/about_page.rs`) doldurur; sürüm ve arka plan
-// durumu doğrudan `ShellState`'ten okunur.
 export global AboutState {
     in property <string> backup-label: "";
-    // Yedekten geri yükleme onay penceresi açık mı?
     in-out property <bool> restore-confirm: false;
     in property <bool> restoring: false;
     in-out property <bool> autostart: true;
+    in-out property <bool> autostart-silent: true;
+    in-out property <int> language-index: 0;
 
     callback restore-confirmed();
     callback start-background-clicked();
     callback autostart-toggled(bool);
+    callback autostart-silent-toggled(bool);
+    callback language-selected(int);
     callback uninstall-clicked();
 }
 
-// Pencere kökünde (`app.slint`) gösterilen yedekten geri yükleme onay penceresi.
 export component AboutRestoreDialog inherits DialogOverlay {
-    title: "Yedekten geri yüklensin mi?";
+    title: @tr("Restore from backup?");
     dismissed => {
         if (!AboutState.restoring) {
             AboutState.restore-confirm = false;
@@ -29,7 +29,7 @@ export component AboutRestoreDialog inherits DialogOverlay {
     }
 
     Text {
-        text: "Farenin ayarları ve tuşları yedekteki hâline döner. Bu işlem bir dakika kadar sürebilir.";
+        text: @tr("Mouse settings and button bindings will be restored from the backup. This may take up to a minute.");
         color: Theme.fg;
         font-size: 13px;
         wrap: word-wrap;
@@ -41,12 +41,12 @@ export component AboutRestoreDialog inherits DialogOverlay {
         alignment: end;
 
         Button {
-            text: "Vazgeç";
+            text: @tr("Cancel");
             enabled: !AboutState.restoring;
             clicked => { AboutState.restore-confirm = false; }
         }
         Button {
-            text: "Geri yükle";
+            text: @tr("Restore");
             primary: true;
             enabled: !AboutState.restoring;
             clicked => {
@@ -58,7 +58,6 @@ export component AboutRestoreDialog inherits DialogOverlay {
 }
 
 export component AboutPage inherits Rectangle {
-    // Geniş kademede kartlar kalan yüksekliği satır başına `row-cap` üst sınırıyla paylaşır.
     property <length> avail-h: max(
         0px,
         body.viewport-height - 32px - header.preferred-height - body.gap
@@ -69,17 +68,15 @@ export component AboutPage inherits Rectangle {
     property <length> start-target-h: body.wide ? body.card-title-h + self.left-row-h * 2 : 0px;
     property <length> backup-target-h: body.wide ? body.card-title-h + self.left-row-h : 0px;
     property <length> about-target-h: body.wide
-        ? Math.floor(min(self.avail-h, body.card-title-h + body.row-cap * 2) / 1px) * 1px : 0px;
+        ? Math.floor(min(self.avail-h, body.card-title-h + body.row-cap * 3) / 1px) * 1px : 0px;
 
     body := PageBody {
         header := PageHeader {
-            title: "Uygulama";
-            subtitle: "Başlatma, yedek ve program bilgileri.";
+            title: @tr("Application");
+            subtitle: @tr("Language, startup, backup, and program details.");
             tier: body.tier;
         }
 
-        // Geniş kademede iki sütun (solda Başlatma + Yedek, sağda Hakkında); satırlar `row-cap`
-        // sınırına kadar eşit dağılır. Tek örnekler x/y/width ile taşınır; odak korunur.
         Rectangle {
             property <length> left-w: Math.floor((self.width - body.gap) / 2 / 1px) * 1px;
             property <length> right-w: self.width - body.gap - self.left-w;
@@ -98,21 +95,21 @@ export component AboutPage inherits Rectangle {
                 spacing: body.gap;
 
                 Card {
-                    title: "Başlatma";
+                    title: @tr("Startup");
                     tier: body.tier;
                     fill: body.wide;
                     min-height: root.start-target-h;
 
                     SettingRow {
                         vertical-stretch: body.wide ? 1 : 0;
-                        label: "Windows açılınca başlat";
-                        help: "Arka plan hizmeti kendiliğinden çalışır; pil uyarısı ve profil geçişi için gereklidir.";
+                        label: @tr("Start with Windows");
+                        help: @tr("Runs the background service automatically for battery alerts and profile switching.");
                         tier: body.tier;
 
                         VerticalLayout {
                             alignment: center;
                             Toggle {
-                                label: "Windows açılınca başlat";
+                                label: @tr("Start with Windows");
                                 checked <=> AboutState.autostart;
                                 tier: body.tier;
                                 toggled => { AboutState.autostart-toggled(self.checked); }
@@ -120,16 +117,59 @@ export component AboutPage inherits Rectangle {
                         }
                     }
 
+                    if AboutState.autostart: HorizontalLayout {
+                        padding-left: body.wider ? 22px : 16px;
+                        spacing: 12px;
+                        Rectangle {
+                            width: 2px;
+                            background: Theme.line2;
+                        }
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            min-height: body.wider ? 58px : body.wide ? 52px : 44px;
+                            padding-top: 6px;
+                            padding-bottom: 8px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: @tr("Silent startup (tray only)");
+                                    color: Theme.fg;
+                                    font-size: Theme.text-for(body.tier);
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: @tr("When off, the Settings window opens once automatically after sign-in.");
+                                    color: Theme.muted;
+                                    font-size: Theme.hint-for(body.tier);
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 0;
+                                alignment: center;
+                                Toggle {
+                                    label: @tr("Silent startup (tray only)");
+                                    checked <=> AboutState.autostart-silent;
+                                    tier: body.tier;
+                                    toggled => { AboutState.autostart-silent-toggled(self.checked); }
+                                }
+                            }
+                        }
+                    }
+
                     SettingRow {
                         vertical-stretch: body.wide ? 1 : 0;
-                        label: "Arka plan hizmeti";
-                        help: "Ayarları fareye uygular; pil ve DPI göstergesi de onunla çalışır.";
+                        label: @tr("Background service");
+                        help: @tr("Applies settings to the mouse and drives battery alerts and the DPI overlay.");
                         tier: body.tier;
 
                         VerticalLayout {
                             alignment: center;
                             Pill {
-                                text: ShellState.background-running ? "Çalışıyor" : "Çalışmıyor";
+                                text: ShellState.background-running ? @tr("Running") : @tr("Stopped");
                                 tone: ShellState.background-running ? 1 : 0;
                                 dot: true;
                                 tier: body.tier;
@@ -138,7 +178,7 @@ export component AboutPage inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             Button {
-                                text: "Başlat";
+                                text: @tr("Start");
                                 tier: body.tier;
                                 enabled: !ShellState.background-running;
                                 clicked => { AboutState.start-background-clicked(); }
@@ -148,23 +188,21 @@ export component AboutPage inherits Rectangle {
                 }
 
                 Card {
-                    title: "Yedek";
+                    title: @tr("Backup");
                     tier: body.tier;
                     fill: body.wide;
                     min-height: root.backup-target-h;
 
                     SettingRow {
                         vertical-stretch: body.wide ? 1 : 0;
-                        label: AboutState.backup-label == "" || AboutState.backup-label == "Henüz yedek alınmadı"
-                            ? "Henüz yedek alınmadı"
-                            : "Son yedek: " + AboutState.backup-label;
-                        help: "İlk yazmadan önce alınan fare ayarları.";
+                        label: AboutState.backup-label;
+                        help: @tr("Mouse settings saved before the first hardware write.");
                         tier: body.tier;
 
                         VerticalLayout {
                             alignment: center;
                             Button {
-                                text: AboutState.restoring ? "Geri yükleniyor…" : "Yedekten geri yükle…";
+                                text: AboutState.restoring ? @tr("Restoring…") : @tr("Restore backup…");
                                 tier: body.tier;
                                 enabled: !AboutState.restoring;
                                 clicked => { AboutState.restore-confirm = true; }
@@ -181,25 +219,45 @@ export component AboutPage inherits Rectangle {
                 height: parent.about-h;
                 tier: body.tier;
                 fill: body.wide;
-                title: "Hakkında";
+                title: @tr("General & About");
+
+                SettingRow {
+                    vertical-stretch: body.wide ? 1 : 0;
+                    label: @tr("Language");
+                    help: @tr("Interface, tray menu, and notification language.");
+                    tier: body.tier;
+
+                    VerticalLayout {
+                        alignment: center;
+                        ComboBox {
+                            width: body.wider ? 210px : body.wide ? 190px : 170px;
+                            horizontal-stretch: 0;
+                            tier: body.tier;
+                            label: @tr("Language");
+                            model: [@tr("Windows (Automatic)"), "简体中文", "English", "Türkçe"];
+                            current-index <=> AboutState.language-index;
+                            selected(i) => { AboutState.language-selected(i); }
+                        }
+                    }
+                }
 
                 SettingRow {
                     vertical-stretch: body.wide ? 1 : 0;
                     label: "ApexPanel " + ShellState.version;
-                    help: "AJ159 APEX için hafif, resmî olmayan ayar programı. Ajazz ile bağlantılı değildir.";
+                    help: @tr("Lightweight unofficial configuration utility for AJ159 APEX. Not affiliated with Ajazz.");
                     tier: body.tier;
                 }
 
                 SettingRow {
                     vertical-stretch: body.wide ? 1 : 0;
-                    label: "ApexPanel'i kaldır";
-                    help: "Ayarlarınız ve yedek silinmez.";
+                    label: @tr("Uninstall ApexPanel");
+                    help: @tr("Your settings and hardware backup are kept.");
                     tier: body.tier;
 
                     VerticalLayout {
                         alignment: center;
                         Button {
-                            text: "Kaldır…";
+                            text: @tr("Uninstall…");
                             danger: true;
                             tier: body.tier;
                             clicked => { AboutState.uninstall-clicked(); }

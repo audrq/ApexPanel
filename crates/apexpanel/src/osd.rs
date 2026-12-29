@@ -30,14 +30,30 @@ const TIMER_HIDE: usize = 1;
 const BG: u32 = 24;
 const BG_ALPHA: u32 = 204;
 const DOT_ACTIVE: u32 = 0x00FF_FFFF;
-const DOT_IDLE: u32 = 0x0060_6060;
+const DOT_IDLE: u32 = 0x0068_6868;
+const DOT_DISABLED: u32 = 0x0034_3434;
 
 thread_local! {
     static WINDOW: Cell<isize> = const { Cell::new(0) };
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
+use crate::wide;
+
+/// Fiziksel DPI yuvalarının nokta renkleri: etkin yuva beyaz, öteki açık yuvalar gri, `0` boşluklar soluk.
+pub fn dot_colors(stages: &[u32], active: u8) -> Vec<u32> {
+    stages
+        .iter()
+        .enumerate()
+        .map(|(i, &dpi)| {
+            if dpi == 0 {
+                DOT_DISABLED
+            } else if i == usize::from(active) {
+                DOT_ACTIVE
+            } else {
+                DOT_IDLE
+            }
+        })
+        .collect()
 }
 
 fn px(pt: i32, dpi: u32) -> i32 {
@@ -105,7 +121,11 @@ fn ensure_window() -> HWND {
 }
 
 fn font(pt: i32, bold: bool, dpi: u32) -> HFONT {
-    let face = wide("Segoe UI");
+    let family = match crate::i18n::locale() {
+        crate::i18n::Locale::ZhCn => "Microsoft YaHei UI",
+        crate::i18n::Locale::En | crate::i18n::Locale::Tr => "Segoe UI",
+    };
+    let face = wide(family);
     // SAFETY: face sıfır sonlandırmalı ve çağrı süresince yaşar.
     unsafe {
         CreateFontW(
@@ -161,8 +181,22 @@ fn target_monitor() -> (RECT, u32) {
 }
 
 /// `text` birden çok satır olabilir (`\n`): son satır büyük kalın DPI satırıdır, öncekiler küçüktür.
-/// `dots` = (etkin kademenin 0 tabanlı sırası, toplam kademe).
+/// Fiziksel yuvalar (`stages`) sıralarını korur; kapalı (`0`) yuvalar soluk gösterilir.
+pub fn show_stages(text: &str, stages: &[u32], active: u8, cfg: &OsdCfg) {
+    show_with_colors(text, &dot_colors(stages, active), cfg);
+}
+
 pub fn show(text: &str, dots: Option<(u8, u8)>, cfg: &OsdCfg) {
+    let colors = match dots {
+        Some((active, n)) => (0..n)
+            .map(|i| if i == active { DOT_ACTIVE } else { DOT_IDLE })
+            .collect(),
+        None => Vec::new(),
+    };
+    show_with_colors(text, &colors, cfg);
+}
+
+fn show_with_colors(text: &str, dot_cols: &[u32], cfg: &OsdCfg) {
     if !cfg.enabled {
         return;
     }
@@ -182,7 +216,7 @@ pub fn show(text: &str, dots: Option<(u8, u8)>, cfg: &OsdCfg) {
     let gap = scaled(8, dpi);
     let dot_d = scaled(10, dpi);
     let dot_gap = scaled(9, dpi);
-    let n_dots = dots.map(|(_, n)| n as i32).unwrap_or(0);
+    let n_dots = dot_cols.len() as i32;
 
     // SAFETY: tüm GDI nesneleri bu işlevde yaratılıp bırakılır; DIB belleğine yalnızca
     // GdiFlush'tan sonra, kendi boyutu (w*h*4 bayt) içinde erişilir.
@@ -269,16 +303,11 @@ pub fn show(text: &str, dots: Option<(u8, u8)>, cfg: &OsdCfg) {
             y += sizes[i].cy;
         }
 
-        // Kademe noktaları: etkin olan dolu beyaz, ötekiler soluk gri.
-        if let Some((active, n)) = dots {
+        // Kademe noktaları: etkin olan dolu beyaz, açık olan gri, kapalı (0) yuva soluk.
+        if !dot_cols.is_empty() {
             y += gap;
             let mut x = (w - dots_w) / 2;
-            for i in 0..n as i32 {
-                let col = if i == active as i32 {
-                    DOT_ACTIVE
-                } else {
-                    DOT_IDLE
-                };
+            for &col in dot_cols {
                 let b = CreateSolidBrush(col);
                 let prev = SelectObject(hdc, b);
                 Ellipse(hdc, x, y, x + dot_d, y + dot_d);
@@ -378,5 +407,23 @@ mod tests {
         assert_eq!(scaled(100, 96), 100);
         assert_eq!(scaled(100, 144), 150);
         assert_eq!(px(28, 96), 37);
+    }
+
+    #[test]
+    fn sparse_stage_dots_preserve_physical_positions() {
+        let cols = dot_colors(&[0, 800, 1000, 0, 0, 0, 0, 0], 2);
+        assert_eq!(
+            cols,
+            vec![
+                DOT_DISABLED,
+                DOT_IDLE,
+                DOT_ACTIVE,
+                DOT_DISABLED,
+                DOT_DISABLED,
+                DOT_DISABLED,
+                DOT_DISABLED,
+                DOT_DISABLED,
+            ]
+        );
     }
 }

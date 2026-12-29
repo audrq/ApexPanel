@@ -1,6 +1,4 @@
-//! Hub ile aygıt işçisi arasındaki iletiler. Boru (Görev 6) henüz bağlı olmadığından bazı
-//! öğeler kullanılmıyor.
-#![allow(dead_code)]
+//! Hub ile aygıt işçisi arasındaki iletiler.
 
 use crate::config::Profile;
 use crate::ipc::{PipeRequest, PipeResponse};
@@ -16,6 +14,7 @@ pub const WM_APP_EVENT: u32 = WM_APP + 1;
 pub struct DeviceStatus {
     pub connected: bool,
     pub mouse_awake: bool,
+    pub read_failed: bool,
     pub dpi_stages: Vec<u32>,
     pub active_stage: u8,
     /// Bağlantı alıcı üzerinden: stand ekranı var.
@@ -84,6 +83,8 @@ pub enum DeviceCmd {
     Screen(ScreenJob),
     /// Standın saatini sistem saatinden ayarlar; kanal varsa cevap oraya gider.
     ClockSync(Option<mpsc::Sender<PipeResponse>>),
+    /// Yerel profil oluşturulduğunda/içe aktarıldığında bekleyen ilk profil okumasını iptal eder.
+    CancelFirstProfile,
     Rescan,
     /// İşçi tutamaçları bırakıp bitince verilen kanala haber yollar (bkz. `device::shutdown`).
     Shutdown(mpsc::Sender<()>),

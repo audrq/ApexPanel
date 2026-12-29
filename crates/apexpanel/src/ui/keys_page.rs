@@ -2,18 +2,24 @@
 //! listeleri ve kod çevirileri `keys.rs`'tedir. Düzenlemeler yerel config'i değiştirir ve `dirty`
 //! yapar; kaydetme ortak alt çubuktan. Profilin `keys` alanı boşsa tuş atamalarına dokunulmaz.
 
-use super::keys::{self, Kind, DEFAULT_MATRIX, MODIFIERS, ROW_HINTS, ROW_TITLES};
+use super::keys::{self, Kind, DEFAULT_MATRIX, MODIFIERS};
 use super::mouse_page::{change, change_named};
 use super::{AppWindow, KeyRow, KeysState, Shell};
 use crate::config::Profile;
 use crate::ipc::PipeRequest;
 use apex_proto::keys::{is_supported, USER_KEYS};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
 
-const LEFT_CLICK_MSG: &str = "En az bir tuş sol tık olarak kalmalı";
+fn left_click_msg() -> &'static str {
+    crate::i18n::pick(
+        "At least one button must stay Left Click",
+        "至少需保留一个按键为“左键点击”",
+        "En az bir tuş sol tık olarak kalmalı",
+    )
+}
 
 thread_local! {
     /// "Klavye" türü seçilmiş ama henüz tuş yakalanmamış satırlar (kod `[0;4]` iken tür
@@ -125,7 +131,7 @@ fn hold_row(sh: &Shell, row: usize) {
                 set_pending(row, true);
                 set_pending_modifier(row, 0);
             } else {
-                sh.info(LEFT_CLICK_MSG, true);
+                sh.info(left_click_msg(), true);
             }
         }
     }
@@ -162,7 +168,7 @@ fn apply_row(sh: &Shell, row: usize, new: [u8; 4]) -> bool {
     }
     *slot = new;
     if !keys::has_left_click(&codes) {
-        sh.info(LEFT_CLICK_MSG, true);
+        sh.info(left_click_msg(), true);
         sh.refresh_all();
         return false;
     }
@@ -191,13 +197,18 @@ fn strings(items: impl IntoIterator<Item = impl AsRef<str>>) -> ModelRc<SharedSt
 fn warning_for(codes: &[[u8; 4]; USER_KEYS]) -> String {
     let mut parts = Vec::new();
     if codes.iter().any(|c| !is_supported(*c)) {
-        parts.push(
-            "Bu profilde desteklenmeyen bir atama var (ör. makro). Profil bu hâliyle kaydedilirse \
-             tuş atamaları uygulanmaz; o girişi değiştirin ya da atamaları kapatın.",
-        );
+        parts.push(crate::i18n::pick(
+            "This profile contains an unsupported binding (e.g. macro). Button bindings will not be applied until you change it or turn off custom bindings.",
+            "此配置包含不支持的按键动作（如宏）。按当前状态保存时不会下发按键映射，请更换该项或关闭自定义按键。",
+            "Bu profilde desteklenmeyen bir atama var (ör. makro). Profil bu hâliyle kaydedilirse tuş atamaları uygulanmaz; o girişi değiştirin ya da atamaları kapatın.",
+        ));
     }
     if !keys::has_left_click(codes) {
-        parts.push("Hiçbir tuş sol tık değil; bu hâliyle kaydedilirse tuş atamaları uygulanmaz.");
+        parts.push(crate::i18n::pick(
+            "No button is assigned to Left Click; button bindings will not be applied.",
+            "当前没有任何按键设为“左键点击”，按当前状态保存时不会下发按键映射。",
+            "Hiçbir tuş sol tık değil; bu hâliyle kaydedilirse tuş atamaları uygulanmaz.",
+        ));
     }
     parts.join(" ")
 }
@@ -218,18 +229,25 @@ fn read_guard(original: Option<&[String]>, current: Option<&[String]>) -> ReadGu
     }
 }
 
-pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
+/// Dil değiştiğinde ya da başlangıçta açılır liste seçeneklerini günceller.
+pub fn refresh_static_lists(win: &AppWindow) {
     let g = win.global::<KeysState>();
-    g.set_rows(ModelRc::new(VecModel::<KeyRow>::default()));
-    g.set_kind_items(strings(keys::KIND_LABELS));
+    let kinds = keys::kind_labels();
+    g.set_kind_items(strings(kinds));
     g.set_kind_items_other(strings(
-        keys::KIND_LABELS.iter().copied().chain([keys::OTHER_LABEL]),
+        kinds.iter().copied().chain([keys::other_label()]),
     ));
     g.set_mouse_items(strings(keys::sub_labels(Kind::Mouse)));
     g.set_wheel_items(strings(keys::sub_labels(Kind::Wheel)));
     g.set_dpi_items(strings(keys::sub_labels(Kind::Dpi)));
     g.set_media_items(strings(keys::sub_labels(Kind::Media)));
     g.set_modifier_items(strings(keys::modifier_labels()));
+}
+
+pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
+    let g = win.global::<KeysState>();
+    g.set_rows(ModelRc::new(VecModel::<KeyRow>::default()));
+    refresh_static_lists(win);
 
     let s = sh.clone();
     g.on_profile_selected(move |i| s.select_profile(i));
@@ -392,18 +410,31 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                     .get("keys")
                     .and_then(|k| serde_json::from_value(k.clone()).ok())
                     .unwrap_or_default();
-                keys::parse_codes(&list).ok_or_else(|| "Beklenmeyen cevap".to_string())
+                keys::parse_codes(&list).ok_or_else(|| {
+                    crate::i18n::pick("Unexpected response", "意外的响应格式", "Beklenmeyen cevap")
+                        .to_string()
+                })
             });
             let codes = match parsed {
                 Ok(codes) => match keys::validate(&codes) {
                     Ok(()) => codes,
                     Err(e) => {
-                        sh.info(format!("Okunan tuş atamaları geçersiz: {e}"), true);
+                        let msg = match crate::i18n::locale() {
+                            crate::i18n::Locale::En => format!("Read button bindings are invalid: {e}"),
+                            crate::i18n::Locale::ZhCn => format!("读取到的按键映射无效：{e}"),
+                            crate::i18n::Locale::Tr => format!("Okunan tuş atamaları geçersiz: {e}"),
+                        };
+                        sh.info(msg, true);
                         return;
                     }
                 },
                 Err(e) => {
-                    sh.info(format!("Tuş atamaları okunamadı: {e}"), true);
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not read button bindings: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法读取按键映射：{e}"),
+                        crate::i18n::Locale::Tr => format!("Tuş atamaları okunamadı: {e}"),
+                    };
+                    sh.info(msg, true);
                     return;
                 }
             };
@@ -411,21 +442,35 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                 let st = sh.state.borrow();
                 st.cfg.profile(&target).map(|p| p.keys.clone())
             };
+            let missing_msg = || match crate::i18n::locale() {
+                crate::i18n::Locale::En => {
+                    format!("Read bindings discarded: profile \"{target}\" no longer exists.")
+                }
+                crate::i18n::Locale::ZhCn => {
+                    format!("未应用读取结果：配置“{target}”已不存在。")
+                }
+                crate::i18n::Locale::Tr => {
+                    format!("Okunan atamalar uygulanmadı: \"{target}\" profili artık yok.")
+                }
+            };
             match read_guard(original.as_deref(), current.as_deref()) {
                 ReadGuard::Missing => {
-                    sh.info(
-                        format!("Okunan atamalar uygulanmadı: \"{target}\" profili artık yok."),
-                        true,
-                    );
+                    sh.info(missing_msg(), true);
                     return;
                 }
                 ReadGuard::Changed => {
-                    sh.info(
-                        format!(
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!(
+                            "Read bindings discarded: buttons for profile \"{target}\" changed in the meantime."
+                        ),
+                        crate::i18n::Locale::ZhCn => format!(
+                            "未应用读取结果：配置“{target}”的按键设置在此期间已修改。"
+                        ),
+                        crate::i18n::Locale::Tr => format!(
                             "Okunan atamalar uygulanmadı: \"{target}\" profilinin tuşları bu sırada değişti."
                         ),
-                        true,
-                    );
+                    };
+                    sh.info(msg, true);
                     return;
                 }
                 ReadGuard::Apply => {}
@@ -435,38 +480,36 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                 clear_pending();
             }
             if !change_named(sh, &target, |p| p.keys = hex.clone()) {
-                sh.info(
-                    format!("Okunan atamalar uygulanmadı: \"{target}\" profili artık yok."),
-                    true,
-                );
+                sh.info(missing_msg(), true);
                 return;
             }
             LAST_READ.with(|l| *l.borrow_mut() = Some(hex));
             let warn = warning_for(&codes);
+            let ok = crate::i18n::pick(
+                "Button bindings read.",
+                "已读取按键映射。",
+                "Tuş atamaları okundu.",
+            );
             if warn.is_empty() {
-                sh.info("Tuş atamaları okundu.", false);
+                sh.info(ok, false);
             } else {
-                sh.info(format!("Tuş atamaları okundu. {warn}"), true);
+                sh.info(format!("{ok} {warn}"), true);
             }
         });
     });
 }
 
 /// Durumu arayüze yazar (yalnızca değişen satırlara dokunulur).
-pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Profile>) {
+pub fn refresh(win: &AppWindow, loaded: bool, names: &[String], selected: &str, p: Option<&Profile>) {
     let g = win.global::<KeysState>();
+    g.set_loaded(loaded);
     g.set_ready(p.is_some());
-
-    let shared: Vec<SharedString> = names.iter().map(|n| n.as_str().into()).collect();
-    let current: Vec<SharedString> = g.get_profile_names().iter().collect();
-    if current != shared {
-        g.set_profile_names(ModelRc::new(VecModel::from(shared)));
-    }
-    g.set_profile_index(
-        names
-            .iter()
-            .position(|n| n == selected)
-            .map_or(-1, |i| i as i32),
+    super::sync_profile_list(
+        g.get_profile_names(),
+        |m| g.set_profile_names(m),
+        |i| g.set_profile_index(i),
+        names,
+        selected,
     );
 
     let pending_flags = PENDING.with(Cell::get);
@@ -486,8 +529,8 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
             let kind = keys::display_kind(code, is_pending);
             let (m, k1, k2) = keys::key_fields(code);
             KeyRow {
-                title: ROW_TITLES[i].into(),
-                hint: ROW_HINTS[i].into(),
+                title: keys::row_title(i).into(),
+                hint: keys::row_hint(i).into(),
                 kind: kind.index(),
                 sub: keys::sub_index(code),
                 modifier: keys::modifier_index(m),
@@ -495,27 +538,19 @@ pub fn refresh(win: &AppWindow, names: &[String], selected: &str, p: Option<&Pro
                 key1: keys::hid_name(k1).into(),
                 key2: keys::hid_name(k2).into(),
                 describe: if kind == Kind::Keyboard && is_pending && k1 == 0 && k2 == 0 {
-                    "Tuş seçilmedi (önceki atama korunuyor)".into()
+                    crate::i18n::pick(
+                        "No key selected (previous binding kept)",
+                        "尚未选择按键（保留原设置）",
+                        "Tuş seçilmedi (önceki atama korunuyor)",
+                    )
+                    .into()
                 } else {
                     keys::describe(code).into()
                 },
             }
         })
         .collect();
-
-    let model = g.get_rows();
-    if let Some(vm) = model.as_any().downcast_ref::<VecModel<KeyRow>>() {
-        for (i, row) in rows.iter().enumerate() {
-            if i >= vm.row_count() {
-                vm.push(row.clone());
-            } else if vm.row_data(i).as_ref() != Some(row) {
-                vm.set_row_data(i, row.clone());
-            }
-        }
-        while vm.row_count() > rows.len() {
-            vm.remove(vm.row_count() - 1);
-        }
-    }
+    super::sync_model(g.get_rows(), &rows);
 }
 
 #[cfg(test)]

@@ -7,17 +7,19 @@ import { Card, LoadingNote, PageBody, PageHeader, Pill, RadioDot, SettingRow } f
 
 export struct OverviewProfile {
     name: string,
+    raw-name: string,
     is-default: bool,
     on-mouse: bool,
 }
 
 export global OverviewState {
     in property <bool> ready: false;
-    in property <string> subtitle: "Arka plan hizmeti çalışmıyor. Uygulama sayfasından başlatın.";
+    in property <string> subtitle: "";
     in property <string> battery-text: "—";
     in property <float> battery-frac: 0;
     // 0 ok, 1 warn (≤%20), 2 danger (≤%10).
     in property <int> battery-level: 0;
+    in property <string> battery-alert-text: "";
     in property <string> link-text: "—";
     in property <string> dpi-text: "—";
     in property <[int]> stages;
@@ -28,8 +30,8 @@ export global OverviewState {
     in property <int> profile-total: 0;
     // Etkin profil sabitli mi; iki yönlü bağlı ki başarısızlıkta geri dönsün.
     in-out property <bool> pinned: false;
-    in property <string> stand-line: "Bağlı değil";
-    in property <string> background-line: "Çalışmıyor";
+    in property <string> stand-line: "";
+    in property <string> background-line: "";
     in property <bool> original-running: false;
 
     callback stage-clicked(int);
@@ -46,17 +48,22 @@ component StageButton inherits Rectangle {
     in property <int> tier: 0;
     callback clicked();
 
+    property <bool> slot-on: root.dpi > 0;
+    property <bool> interactive: root.enabled && self.slot-on;
+
     height: root.tier >= 2 ? 76px : root.tier == 1 ? 64px : 48px;
     border-radius: Theme.radius;
     border-width: 1px;
-    border-color: !root.enabled ? Theme.line : root.active ? Theme.accent : Theme.line2;
-    background: !root.enabled ? transparent
+    border-color: !self.interactive ? Theme.line : root.active ? Theme.accent : Theme.line2;
+    background: !self.interactive ? transparent
         : root.active ? Theme.selected
         : touch.has-hover ? Theme.selected : Theme.field;
     forward-focus: fs;
     accessible-role: button;
-    accessible-enabled: root.enabled;
-    accessible-label: "Düzey " + root.number + ", " + root.dpi + " DPI";
+    accessible-enabled: self.interactive;
+    accessible-label: self.slot-on
+        ? @tr("Stage {}, {} DPI", root.number, root.dpi)
+        : @tr("Stage {}, Disabled", root.number);
     accessible-action-default => { touch.clicked(); }
 
     VerticalLayout {
@@ -65,8 +72,8 @@ component StageButton inherits Rectangle {
         alignment: center;
         spacing: root.tier >= 2 ? 4px : root.tier == 1 ? 2px : 0px;
         Text {
-            text: "Düzey " + root.number;
-            color: !root.enabled ? Theme.muted.with-alpha(0.5)
+            text: @tr("Stage {}", root.number);
+            color: !root.interactive ? Theme.muted.with-alpha(0.5)
                 : root.active ? Theme.accent : Theme.muted;
             font-size: Theme.hint-for(root.tier);
             horizontal-alignment: center;
@@ -74,8 +81,8 @@ component StageButton inherits Rectangle {
             accessible-role: none;
         }
         Text {
-            text: root.dpi;
-            color: !root.enabled ? Theme.muted.with-alpha(0.6)
+            text: root.slot-on ? root.dpi : "—";
+            color: !root.interactive ? Theme.muted.with-alpha(0.6)
                 : root.active ? Theme.accent : Theme.fg;
             font-size: root.tier >= 2 ? 20px : root.tier == 1 ? 17px : Theme.text-size;
             font-weight: 600;
@@ -85,14 +92,14 @@ component StageButton inherits Rectangle {
         }
     }
     touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? MouseCursor.pointer : MouseCursor.default;
         clicked => { root.clicked(); }
     }
     fs := FocusScope {
         x: 0;
         width: 0px;
-        enabled: root.enabled;
+        enabled: root.interactive;
         key-pressed(event) => {
             if (event.text == Key.Space || event.text == Key.Return) {
                 root.clicked();
@@ -101,7 +108,7 @@ component StageButton inherits Rectangle {
             reject
         }
     }
-    if fs.has-focus && root.enabled: FocusRing { }
+    if fs.has-focus && root.interactive: FocusRing { }
 }
 
 // Profil kartındaki hızlı geçiş satırı (dar: 32 px, geniş: 44 px, çok geniş: 52 px).
@@ -152,7 +159,7 @@ component ProfileListRow inherits Rectangle {
             horizontal-stretch: 0;
             alignment: center;
             Pill {
-                text: "Şu an farede";
+                text: @tr("On mouse");
                 tone: 1;
                 dot: true;
                 tier: root.tier;
@@ -162,7 +169,7 @@ component ProfileListRow inherits Rectangle {
             horizontal-stretch: 0;
             alignment: center;
             Pill {
-                text: "Varsayılan";
+                text: @tr("Default");
                 tone: 0;
                 dot: false;
                 tier: root.tier;
@@ -263,7 +270,7 @@ export component OverviewPage inherits Rectangle {
 
     body := PageBody {
         header := PageHeader {
-            title: "Genel bakış";
+            title: @tr("Overview");
             subtitle: OverviewState.subtitle;
             tier: body.tier;
         }
@@ -276,7 +283,7 @@ export component OverviewPage inherits Rectangle {
             min-height: root.row-min-h;
 
             Card {
-                title: "Pil";
+                title: @tr("Battery");
                 note: OverviewState.link-text;
                 tier: body.tier;
                 fill: body.wide;
@@ -318,7 +325,7 @@ export component OverviewPage inherits Rectangle {
                         vertical-stretch: 0;
                         spacing: 4px;
                         Text {
-                            text: "%20 ve %10'da uyarı verilir.";
+                            text: OverviewState.battery-alert-text;
                             color: Theme.muted;
                             font-size: Theme.hint-for(body.tier);
                             wrap: word-wrap;
@@ -329,7 +336,7 @@ export component OverviewPage inherits Rectangle {
                             horizontal-stretch: 0;
                             alignment: center;
                             Button {
-                                text: "Değiştir";
+                                text: @tr("Change");
                                 flat: true;
                                 tier: body.tier;
                                 clicked => { ShellState.select-page(5); }
@@ -340,7 +347,7 @@ export component OverviewPage inherits Rectangle {
             }
 
             Card {
-                title: "Hassasiyet";
+                title: @tr("Sensitivity");
                 tier: body.tier;
                 fill: body.wide;
                 preferred-width: 0px;
@@ -422,7 +429,7 @@ export component OverviewPage inherits Rectangle {
             min-height: root.row-min-h;
 
             Card {
-                title: "Profil";
+                title: @tr("Profile");
                 tier: body.tier;
                 fill: body.wide;
                 preferred-width: 0px;
@@ -447,7 +454,7 @@ export component OverviewPage inherits Rectangle {
                             on-mouse: p.on-mouse;
                             enabled: ShellState.connected;
                             tier: body.tier;
-                            clicked => { OverviewState.profile-clicked(p.name); }
+                            clicked => { OverviewState.profile-clicked(p.raw-name); }
                         }
                     }
 
@@ -455,7 +462,7 @@ export component OverviewPage inherits Rectangle {
                         vertical-stretch: 0;
                         alignment: start;
                         Button {
-                            text: "Tüm profiller (" + OverviewState.profile-total + ") →";
+                            text: @tr("All profiles ({}) →", OverviewState.profile-total);
                             flat: true;
                             tier: body.tier;
                             clicked => { ShellState.select-page(3); }
@@ -466,8 +473,8 @@ export component OverviewPage inherits Rectangle {
 
                     SettingRow {
                         vertical-stretch: 0;
-                        label: "Bu profile sabitle";
-                        help: "Açıkken oyunlara bakılmaz.";
+                        label: @tr("Pin to this profile");
+                        help: @tr("Ignores game bindings while enabled.");
                         enabled: ShellState.connected && OverviewState.ready && ShellState.active-profile != "";
                         top-line: true;
                         tier: body.tier;
@@ -475,7 +482,7 @@ export component OverviewPage inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             Toggle {
-                                label: "Bu profile sabitle";
+                                label: @tr("Pin to this profile");
                                 checked <=> OverviewState.pinned;
                                 enabled: ShellState.connected && OverviewState.ready && ShellState.active-profile != "";
                                 tier: body.tier;
@@ -487,7 +494,7 @@ export component OverviewPage inherits Rectangle {
             }
 
             Card {
-                title: "Bağlantı";
+                title: @tr("Connection");
                 tier: body.tier;
                 fill: body.wide;
                 preferred-width: 0px;
@@ -505,7 +512,7 @@ export component OverviewPage inherits Rectangle {
                         top-line: false;
                         tier: body.tier;
                         dot-color: ShellState.connected ? Theme.ok : Theme.muted;
-                        label: "Fare";
+                        label: @tr("Mouse");
                         value: OverviewState.link-text == "—" || OverviewState.link-text == ""
                             ? ShellState.conn-title
                             : ShellState.conn-title + " · " + OverviewState.link-text;
@@ -515,9 +522,9 @@ export component OverviewPage inherits Rectangle {
                         vertical-stretch: body.wide ? 1 : 0;
                         tier: body.tier;
                         dot-color: ShellState.stand ? Theme.ok : Theme.muted;
-                        label: "Stand ekranı";
+                        label: @tr("Dock screen");
                         sublabel: OverviewState.stand-line;
-                        action-text: "Ekranı değiştir →";
+                        action-text: @tr("Edit screen →");
                         action-clicked => { ShellState.select-page(4); }
                     }
 
@@ -525,7 +532,7 @@ export component OverviewPage inherits Rectangle {
                         vertical-stretch: body.wide ? 1 : 0;
                         tier: body.tier;
                         dot-color: ShellState.background-running ? Theme.ok : Theme.muted;
-                        label: "Arka plan";
+                        label: @tr("Background");
                         value: OverviewState.background-line;
                     }
 
@@ -533,8 +540,8 @@ export component OverviewPage inherits Rectangle {
                         vertical-stretch: body.wide ? 1 : 0;
                         tier: body.tier;
                         dot-color: OverviewState.original-running ? Theme.danger : Theme.muted;
-                        label: "Orijinal Ajazz programı";
-                        value: OverviewState.original-running ? "Çalışıyor" : "Kapalı";
+                        label: @tr("Official Ajazz app");
+                        value: OverviewState.original-running ? @tr("Running") : @tr("Closed");
                         value-color: OverviewState.original-running ? Theme.danger : Theme.muted;
                     }
                 }

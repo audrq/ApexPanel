@@ -157,6 +157,9 @@ pub struct StatusData {
     /// Alıcı/stand üzerinden bağlı; eski hub'da `None`.
     #[serde(default)]
     pub via_receiver: Option<bool>,
+    /// Son yoklamada fare cevabı okunamadı/çözülemedi (`Asleep` değil, protokol/veri hatası).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_failed: bool,
 }
 
 #[cfg(test)]

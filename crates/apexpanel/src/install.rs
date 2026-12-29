@@ -3,7 +3,7 @@
 //! `--kaldir` ile kaldırır. Ayar klasörüne (`%APPDATA%\ApexPanel`) kaldırırken dokunulmaz
 //! (kullanıcı isterse ayarlar da silinir).
 
-use crate::{autostart, config, winfront};
+use crate::{autostart, config, wide, winfront};
 use std::ffi::{c_void, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
@@ -87,11 +87,24 @@ pub(crate) enum Phase {
 
 impl Phase {
     pub fn text(self) -> &'static str {
+        use crate::i18n::pick;
         match self {
-            Phase::Closing => "Çalışan ApexPanel kapatılıyor…",
-            Phase::Copying => "Dosyalar kopyalanıyor…",
-            Phase::Shortcuts => "Kısayollar oluşturuluyor…",
-            Phase::Registering => "Windows Uygulamalar listesine kaydediliyor…",
+            Phase::Closing => pick(
+                "Closing running ApexPanel…",
+                "正在关闭运行中的 ApexPanel…",
+                "Çalışan ApexPanel kapatılıyor…",
+            ),
+            Phase::Copying => pick("Copying files…", "正在复制程序文件…", "Dosyalar kopyalanıyor…"),
+            Phase::Shortcuts => pick(
+                "Creating shortcuts…",
+                "正在创建快捷方式…",
+                "Kısayollar oluşturuluyor…",
+            ),
+            Phase::Registering => pick(
+                "Registering in Windows Apps…",
+                "正在注册到 Windows 应用列表…",
+                "Windows Uygulamalar listesine kaydediliyor…",
+            ),
         }
     }
 
@@ -119,10 +132,23 @@ pub(crate) enum UPhase {
 
 impl UPhase {
     pub fn text(self) -> &'static str {
+        use crate::i18n::pick;
         match self {
-            UPhase::Closing => "Çalışan ApexPanel kapatılıyor…",
-            UPhase::Shortcuts => "Kısayollar ve başlatma kaydı siliniyor…",
-            UPhase::Files => "Program dosyaları kaldırılıyor…",
+            UPhase::Closing => pick(
+                "Closing running ApexPanel…",
+                "正在关闭运行中的 ApexPanel…",
+                "Çalışan ApexPanel kapatılıyor…",
+            ),
+            UPhase::Shortcuts => pick(
+                "Removing shortcuts and startup entry…",
+                "正在移除快捷方式与开机启动项…",
+                "Kısayollar ve başlatma kaydı siliniyor…",
+            ),
+            UPhase::Files => pick(
+                "Removing program files…",
+                "正在移除程序文件…",
+                "Program dosyaları kaldırılıyor…",
+            ),
         }
     }
 
@@ -181,9 +207,16 @@ fn setup_mutex_needed(mode: SetupMode) -> bool {
 
 /// Açık olan kurulum/kaldırma penceresini öne getirir; bulunamazsa kısa bilgi gösterilir.
 fn bring_setup_to_front() -> bool {
-    [SETUP_TITLE_INSTALL, SETUP_TITLE_UNINSTALL]
-        .iter()
-        .any(|title| winfront::bring_to_front(title, None))
+    [
+        SETUP_TITLE_INSTALL,
+        SETUP_TITLE_UNINSTALL,
+        "ApexPanel Setup",
+        "ApexPanel Uninstall",
+        "ApexPanel 安装",
+        "ApexPanel 卸载",
+    ]
+    .iter()
+    .any(|title| winfront::bring_to_front(title, None))
 }
 
 /// Kurulum/kaldırma kipindeyse işi yapar ve `true` döner (program sonra çıkmalı).
@@ -193,6 +226,8 @@ pub fn handle() -> bool {
     let Some(mode) = mode_from_args(&args, is_installer(&exe)) else {
         return false;
     };
+    let (cfg, _) = config::Config::load(&config::app_dir().join("config.toml"));
+    crate::i18n::set_global_locale(cfg.language.resolve());
     // Deneme kipleri kilidi atlar; ikinci gerçek örnek açık pencereyi öne getirir ya da bilgi verir.
     let setup_mutex = if setup_mutex_needed(mode) {
         let name = wide(SETUP_MUTEX);
@@ -206,7 +241,11 @@ pub fn handle() -> bool {
             if !bring_setup_to_front() {
                 message(
                     "ApexPanel",
-                    "ApexPanel kurulum ya da kaldırma penceresi zaten açık.",
+                    crate::i18n::pick(
+                        "ApexPanel setup or uninstall window is already open.",
+                        "ApexPanel 安装或卸载窗口已在打开状态。",
+                        "ApexPanel kurulum ya da kaldırma penceresi zaten açık.",
+                    ),
                     MB_OK | MB_ICONINFORMATION,
                 );
             }
@@ -218,8 +257,12 @@ pub fn handle() -> bool {
         None
     };
     let title = match mode {
-        SetupMode::Install { .. } => SETUP_TITLE_INSTALL,
-        SetupMode::Uninstall { .. } => SETUP_TITLE_UNINSTALL,
+        SetupMode::Install { .. } => {
+            crate::i18n::pick("ApexPanel Setup", "ApexPanel 安装", SETUP_TITLE_INSTALL)
+        }
+        SetupMode::Uninstall { .. } => {
+            crate::i18n::pick("ApexPanel Uninstall", "ApexPanel 卸载", SETUP_TITLE_UNINSTALL)
+        }
     };
     if let Err(win_err) = crate::setup::run(mode, &exe) {
         // Pencere açılamadı: gerçek kipte MessageBox akışına düşülür; deneme kipinde asla değil.
@@ -476,40 +519,57 @@ fn set_autostart_text(text: Option<&str>, on: bool) -> Option<String> {
 /// `config.toml` içindeki `autostart` değerini değiştirir; dosya yoksa `on = false` için oluşturur.
 /// Kaynak ya da sonuç geçerli TOML değilse dosyaya dokunmaz; yazma geçici dosyaya yapılıp rename ile değiştirilir.
 fn apply_autostart_file(path: &Path, on: bool) -> Result<(), String> {
+    use crate::i18n::{locale, Locale};
     let text = match std::fs::read_to_string(path) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("Ayar dosyası okunamadı: {e}")),
+        Err(e) => {
+            return Err(match locale() {
+                Locale::En => format!("Could not read settings file: {e}"),
+                Locale::ZhCn => format!("无法读取配置文件：{e}"),
+                Locale::Tr => format!("Ayar dosyası okunamadı: {e}"),
+            })
+        }
+    };
+    let corrupted_err = |e: toml::de::Error| match locale() {
+        Locale::En => format!("Settings file is corrupted: {e}"),
+        Locale::ZhCn => format!("配置文件已损坏：{e}"),
+        Locale::Tr => format!("Ayar dosyası bozuk: {e}"),
     };
     if let Some(existing) = text.as_deref() {
         if let Err(e) = toml::from_str::<toml::Value>(existing) {
-            return Err(format!("Ayar dosyası bozuk: {e}"));
+            return Err(corrupted_err(e));
         }
     }
     let Some(new) = set_autostart_text(text.as_deref(), on) else {
         return Ok(());
     };
     if let Err(e) = toml::from_str::<toml::Value>(&new) {
-        return Err(format!("Ayar dosyası bozuk: {e}"));
+        return Err(corrupted_err(e));
     }
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).map_err(|e| format!("Ayar klasörü açılamadı: {e}"))?;
+        std::fs::create_dir_all(dir).map_err(|e| match locale() {
+            Locale::En => format!("Could not create settings folder: {e}"),
+            Locale::ZhCn => format!("无法创建配置目录：{e}"),
+            Locale::Tr => format!("Ayar klasörü açılamadı: {e}"),
+        })?;
     }
+    let write_err = |e: std::io::Error| match locale() {
+        Locale::En => format!("Could not write settings file: {e}"),
+        Locale::ZhCn => format!("无法写入配置文件：{e}"),
+        Locale::Tr => format!("Ayar dosyası yazılamadı: {e}"),
+    };
     let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, new).map_err(|e| format!("Ayar dosyası yazılamadı: {e}"))?;
+    std::fs::write(&tmp, new).map_err(write_err)?;
     // Windows'ta rename, var olan hedefin üstüne yazar (MOVEFILE_REPLACE_EXISTING).
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        format!("Ayar dosyası yazılamadı: {e}")
+        write_err(e)
     })
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 fn message(title: &str, text: &str, style: u32) -> i32 {
-    let (title, text) = (wide(title), wide(text));
+    let (title, text) = (crate::wide(title), crate::wide(text));
     // SAFETY: iki dize de sıfır sonlandırmalı ve çağrı boyunca yaşar; sahip pencere yok.
     unsafe {
         MessageBoxW(
@@ -525,7 +585,11 @@ fn env_dir(name: &str) -> Result<PathBuf, String> {
     std::env::var_os(name)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| format!("{name} ortam değişkeni boş"))
+        .ok_or_else(|| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Environment variable {name} is empty"),
+            crate::i18n::Locale::ZhCn => format!("环境变量 {name} 为空"),
+            crate::i18n::Locale::Tr => format!("{name} ortam değişkeni boş"),
+        })
 }
 
 fn install_dir() -> Result<PathBuf, String> {
@@ -551,7 +615,12 @@ fn desktop_shortcut_path() -> Result<PathBuf, String> {
         let desktop = OsString::from_wide(unsafe { std::slice::from_raw_parts(raw, len) });
         Ok(PathBuf::from(desktop).join("ApexPanel.lnk"))
     } else {
-        Err("Masaüstü klasörü bulunamadı".into())
+        Err(crate::i18n::pick(
+            "Desktop folder could not be found",
+            "未找到桌面文件夹",
+            "Masaüstü klasörü bulunamadı",
+        )
+        .into())
     };
     if !raw.is_null() {
         // SAFETY: `raw` SHGetKnownFolderPath'in ayırdığı bloktur; her yolda bırakılır.
@@ -624,7 +693,7 @@ fn run_autostart(target: &Path) -> Option<bool> {
     if rc != ERROR_SUCCESS {
         return None;
     }
-    Some(autostart::is_set(target))
+    Some(autostart::is_set_or_legacy(target))
 }
 
 /// Seçenek için açılışta başlatma değeri: ilk kurulumda korunmuş config, güncellemede Run kaydı
@@ -648,51 +717,7 @@ fn classify(display_version: Option<String>, exe_exists: bool) -> Existing {
 }
 
 pub(crate) fn update_text(from: Option<&str>, to: &str) -> String {
-    match from {
-        None => format!("Kurulu ApexPanel {to} sürümüne güncellenecek. Ayarlarınız korunur."),
-        Some(v) if v == to => format!("Sürüm {to} yeniden kurulacak. Ayarlarınız korunur."),
-        Some(v) => {
-            let (ablative, _) = turkish_case(v);
-            let (_, dative) = turkish_case(to);
-            format!("Sürüm {v}'{ablative} {to}'{dative} güncellenecek. Ayarlarınız korunur.")
-        }
-    }
-}
-
-/// Sürümün son sayı bileşenine göre `(ayrılma, yönelme)` eklerini verir (ör. `5` → `("ten", "e")`).
-fn turkish_case(version: &str) -> (&'static str, &'static str) {
-    let Some(n) = version.rsplit('.').next().and_then(|s| s.parse::<u32>().ok()) else {
-        return ("den", "e");
-    };
-    let ones = n % 10;
-    let tens = (n / 10) % 10;
-    let key = if ones == 0 && tens != 0 {
-        tens * 10
-    } else {
-        ones
-    };
-    match key {
-        0 => ("dan", "a"),
-        1 => ("den", "e"),
-        2 => ("den", "ye"),
-        3 => ("ten", "e"),
-        4 => ("ten", "e"),
-        5 => ("ten", "e"),
-        6 => ("dan", "ya"),
-        7 => ("den", "ye"),
-        8 => ("den", "e"),
-        9 => ("dan", "a"),
-        10 => ("dan", "a"),
-        20 => ("den", "ye"),
-        30 => ("dan", "a"),
-        40 => ("tan", "a"),
-        50 => ("den", "ye"),
-        60 => ("tan", "a"),
-        70 => ("ten", "e"),
-        80 => ("den", "e"),
-        90 => ("dan", "a"),
-        _ => ("den", "e"),
-    }
+    crate::i18n::installer_update_text(from, to)
 }
 
 pub(crate) fn detect() -> Result<Detected, String> {
@@ -725,17 +750,30 @@ pub(crate) fn detect() -> Result<Detected, String> {
 
 fn install(source: &Path) -> Result<(), String> {
     let detected = detect()?;
-    let question = format!(
-        "ApexPanel kurulsun mu?\n\nKurulum klasörü: {}\nProgram Windows açılışında başlar. \
-         Çalışan ApexPanel varsa kapatılır.",
-        detected.dir.display()
-    );
-    if message(
-        "ApexPanel Kurulumu",
-        &question,
-        MB_OKCANCEL | MB_ICONQUESTION,
-    ) != IDOK
-    {
+    let (title, question) = match crate::i18n::locale() {
+        crate::i18n::Locale::En => (
+            "ApexPanel Setup",
+            format!(
+                "Install ApexPanel?\n\nInstall folder: {}\nStarts automatically with Windows. Running ApexPanel instances will be closed.",
+                detected.dir.display()
+            ),
+        ),
+        crate::i18n::Locale::ZhCn => (
+            "ApexPanel 安装",
+            format!(
+                "确定安装 ApexPanel？\n\n安装目录：{}\n将随 Windows 开机启动，正在运行的 ApexPanel 将先关闭。",
+                detected.dir.display()
+            ),
+        ),
+        crate::i18n::Locale::Tr => (
+            "ApexPanel Kurulumu",
+            format!(
+                "ApexPanel kurulsun mu?\n\nKurulum klasörü: {}\nProgram Windows açılışında başlar. Çalışan ApexPanel varsa kapatılır.",
+                detected.dir.display()
+            ),
+        ),
+    };
+    if message(title, &question, MB_OKCANCEL | MB_ICONQUESTION) != IDOK {
         return Ok(());
     }
     let target = install_with(source, &detected.options, &|_| {})?;
@@ -772,12 +810,17 @@ fn restore_old(old: &Path, target: &Path) -> Result<(), String> {
 /// Hazır geçici dosyayı hedefle değiştirir: eski exe `.old`'a alınır, yenisi yerine konur.
 /// Yer değiştirme başarısızsa eski exe geri konur, geçici dosya silinir ve hata döner.
 fn commit_replacement(target: &Path, tmp: &Path, old: &Path) -> Result<(), String> {
+    use crate::i18n::{locale, Locale};
     let _ = std::fs::remove_file(old);
     let had_target = target.exists();
     if had_target {
         if let Err(e) = std::fs::rename(target, old) {
             let _ = std::fs::remove_file(tmp);
-            return Err(format!("Program değiştirilemedi: {e}"));
+            return Err(match locale() {
+                Locale::En => format!("Could not replace executable: {e}"),
+                Locale::ZhCn => format!("无法替换程序文件：{e}"),
+                Locale::Tr => format!("Program değiştirilemedi: {e}"),
+            });
         }
     }
     if let Err(e) = std::fs::rename(tmp, target) {
@@ -788,10 +831,20 @@ fn commit_replacement(target: &Path, tmp: &Path, old: &Path) -> Result<(), Strin
         };
         let _ = std::fs::remove_file(tmp);
         return match restore {
-            Ok(()) => Err(format!("Program değiştirilemedi: {e}")),
-            Err(re) => Err(format!(
-                "Program değiştirilemedi: {e}; eski sürüm geri yüklenemedi: {re}"
-            )),
+            Ok(()) => Err(match locale() {
+                Locale::En => format!("Could not replace executable: {e}"),
+                Locale::ZhCn => format!("无法替换程序文件：{e}"),
+                Locale::Tr => format!("Program değiştirilemedi: {e}"),
+            }),
+            Err(re) => Err(match locale() {
+                Locale::En => {
+                    format!("Could not replace executable: {e}; could not restore previous version: {re}")
+                }
+                Locale::ZhCn => format!("无法替换程序文件：{e}；且无法恢复旧版本：{re}"),
+                Locale::Tr => format!(
+                    "Program değiştirilemedi: {e}; eski sürüm geri yüklenemedi: {re}"
+                ),
+            }),
         };
     }
     let _ = std::fs::remove_file(old);
@@ -801,20 +854,29 @@ fn commit_replacement(target: &Path, tmp: &Path, old: &Path) -> Result<(), Strin
 /// Yeni exe'yi aynı klasörde geçici ada kopyalar, boyutunu doğrular, sonra yer değiştirir.
 /// Başarısızlıkta hedefteki eski exe korunur/geri gelir; geçici ve `.old` artıkları temizlenir.
 fn replace_exe(source: &Path, target: &Path) -> Result<(), String> {
+    use crate::i18n::{locale, pick, Locale};
     let tmp = sidecar_path(target, ".tmp");
     let old = sidecar_path(target, ".old");
     cleanup_sidecars(target);
-    let expected = std::fs::metadata(source)
-        .map_err(|e| format!("Program kopyalanamadı: {e}"))?
-        .len();
+    let copy_err = |e: std::io::Error| match locale() {
+        Locale::En => format!("Could not copy executable: {e}"),
+        Locale::ZhCn => format!("无法复制程序文件：{e}"),
+        Locale::Tr => format!("Program kopyalanamadı: {e}"),
+    };
+    let expected = std::fs::metadata(source).map_err(copy_err)?.len();
     if let Err(e) = std::fs::copy(source, &tmp) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Program kopyalanamadı: {e}"));
+        return Err(copy_err(e));
     }
     let copied = std::fs::metadata(&tmp).map(|m| m.len()).ok();
     if copied != Some(expected) {
         let _ = std::fs::remove_file(&tmp);
-        return Err("Program kopyalanamadı: dosya boyutu doğrulanamadı".into());
+        return Err(pick(
+            "Could not copy executable: file size check failed",
+            "无法复制程序文件：文件大小校验失败",
+            "Program kopyalanamadı: dosya boyutu doğrulanamadı",
+        )
+        .into());
     }
     commit_replacement(target, &tmp, &old)
 }
@@ -824,7 +886,11 @@ fn spawn_background(target: &Path, dir: &Path) -> Result<(), String> {
         .current_dir(dir)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Program başlatılamadı: {e}"))
+        .map_err(|e| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not launch program: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法启动程序：{e}"),
+            crate::i18n::Locale::Tr => format!("Program başlatılamadı: {e}"),
+        })
 }
 
 /// Programı kurar `progress` adımlarıyla; kurulu exe yolunu döner (arka planı başlatır, `--ui` açmaz).
@@ -840,7 +906,11 @@ pub(crate) fn install_with(
     progress(Phase::Copying);
     let dir = install_dir()?;
     let target = dir.join(EXE_NAME);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Kurulum klasörü açılamadı: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| match crate::i18n::locale() {
+        crate::i18n::Locale::En => format!("Could not create install folder: {e}"),
+        crate::i18n::Locale::ZhCn => format!("无法创建安装目录：{e}"),
+        crate::i18n::Locale::Tr => format!("Kurulum klasörü açılamadı: {e}"),
+    })?;
     let same = matches!(
         (source.canonicalize(), target.canonicalize()),
         (Ok(a), Ok(b)) if a == b
@@ -863,9 +933,19 @@ pub(crate) fn install_with(
 
     progress(Phase::Shortcuts);
     let mut errors = Vec::new();
+    let start_menu_label = crate::i18n::pick(
+        "Start Menu shortcut",
+        "开始菜单快捷方式",
+        "Başlat menüsü kısayolu",
+    );
+    let desktop_label = crate::i18n::pick(
+        "Desktop shortcut",
+        "桌面快捷方式",
+        "Masaüstü kısayolu",
+    );
     if opts.start_menu {
         if let Err(e) = shortcut_path().and_then(|path| {
-            create_shortcut(&path, "Başlat menüsü kısayolu", &target, &dir)
+            create_shortcut(&path, start_menu_label, &target, &dir)
         }) {
             errors.push(e);
         }
@@ -874,7 +954,7 @@ pub(crate) fn install_with(
     }
     if opts.desktop {
         if let Err(e) = desktop_shortcut_path().and_then(|path| {
-            create_shortcut(&path, "Masaüstü kısayolu", &target, &dir)
+            create_shortcut(&path, desktop_label, &target, &dir)
         }) {
             errors.push(e);
         }
@@ -884,14 +964,19 @@ pub(crate) fn install_with(
 
     progress(Phase::Registering);
     if let Err(e) = register_uninstall(&target, &dir) {
-        errors.push(format!("Kaldırma kaydı yazılamadı: {e}"));
+        errors.push(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not write uninstall registry entry: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法写入卸载注册表项：{e}"),
+            crate::i18n::Locale::Tr => format!("Kaldırma kaydı yazılamadı: {e}"),
+        });
     }
-    if let Err(e) = apply_autostart_file(&config::app_dir().join("config.toml"), opts.autostart) {
+    if let Err(e) = sync_installer_autostart(
+        &config::app_dir().join("config.toml"),
+        opts.autostart,
+        &target,
+        &mut autostart::Win32RunBackend,
+    ) {
         errors.push(e);
-    }
-    // Adımlar hatasızsa eski yolu gösteren Run kaydı silinir; hedefi gösteriyorsa korunur.
-    if errors.is_empty() && !autostart::is_set(&target) {
-        let _ = autostart::set(false, &target);
     }
     // Kısayol/kayıt adımı hata verse de arka plan başlatılır.
     if let Err(e) = spawn_background(&target, &dir) {
@@ -903,9 +988,41 @@ pub(crate) fn install_with(
     Ok(target)
 }
 
+/// `config.toml` ile `HKCU\...\Run` kaydını birlikte eşitler (kısayol hatalarından bağımsız):
+/// `config.toml` güncellendiyse `Run` kaydı mutlaka denenir; `Run` başarısızsa `config.toml` eski baytlarına geri alınır.
+fn sync_installer_autostart(
+    cfg_path: &Path,
+    want: bool,
+    target: &Path,
+    backend: &mut dyn autostart::RunBackend,
+) -> Result<(), String> {
+    let prev_bytes = std::fs::read(cfg_path).ok();
+    apply_autostart_file(cfg_path, want)?;
+    if let Err(e) = autostart::set_with(backend, want, target) {
+        match prev_bytes {
+            Some(bytes) => {
+                let _ = std::fs::write(cfg_path, bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(cfg_path);
+            }
+        }
+        return Err(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not update Windows startup: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法更新开机启动项：{e}"),
+            crate::i18n::Locale::Tr => format!("Açılışta başlatma ayarlanamadı: {e}"),
+        });
+    }
+    Ok(())
+}
+
 fn uninstall() -> Result<(), String> {
-    let title = "ApexPanel Kaldırma";
-    let question = "ApexPanel kaldırılsın mı?\n\nAyarlarınız ve yedekler silinmez.";
+    let title = crate::i18n::pick("ApexPanel Uninstall", "ApexPanel 卸载", "ApexPanel Kaldırma");
+    let question = crate::i18n::pick(
+        "Uninstall ApexPanel?\n\nYour settings and backups will be kept.",
+        "确定卸载 ApexPanel？\n\n您的配置文件与备份将保留。",
+        "ApexPanel kaldırılsın mı?\n\nAyarlarınız ve yedekler silinmez.",
+    );
     if message(title, question, MB_OKCANCEL | MB_ICONQUESTION) != IDOK {
         return Ok(());
     }
@@ -925,7 +1042,11 @@ fn uninstall() -> Result<(), String> {
         Ok(()) => {
             message(
                 title,
-                "ApexPanel kaldırıldı.\n\nAyar klasörü %APPDATA%\\ApexPanel silinmedi.",
+                crate::i18n::pick(
+                    "ApexPanel has been uninstalled.\n\nSettings folder %APPDATA%\\ApexPanel was kept.",
+                    "ApexPanel 已卸载。\n\n配置目录 %APPDATA%\\ApexPanel 已保留。",
+                    "ApexPanel kaldırıldı.\n\nAyar klasörü %APPDATA%\\ApexPanel silinmedi.",
+                ),
                 MB_OK | MB_ICONINFORMATION,
             );
             remove_install_dir_later()
@@ -948,13 +1069,17 @@ pub(crate) fn uninstall_with(
     opts: &UninstallOptions,
     progress: &dyn Fn(UPhase),
 ) -> Result<(), String> {
+    use crate::i18n::{locale, Locale};
     let dir = install_dir()?;
     progress(UPhase::Closing);
     close_running()?;
 
     progress(UPhase::Shortcuts);
-    autostart::set(false, &dir.join(EXE_NAME))
-        .map_err(|e| format!("Açılışta başlatma kaydı silinemedi: {e}"))?;
+    autostart::set(false, &dir.join(EXE_NAME)).map_err(|e| match locale() {
+        Locale::En => format!("Could not remove Windows startup entry: {e}"),
+        Locale::ZhCn => format!("无法移除开机启动项：{e}"),
+        Locale::Tr => format!("Açılışta başlatma kaydı silinemedi: {e}"),
+    })?;
     if let Ok(link) = shortcut_path() {
         let _ = std::fs::remove_file(link);
     }
@@ -965,7 +1090,11 @@ pub(crate) fn uninstall_with(
     // SAFETY: anahtar adı sıfır sonlandırmalı; alt anahtarı yok.
     let rc = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, key.as_ptr()) };
     if rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND {
-        return Err(format!("Kaldırma kaydı silinemedi (hata {rc})"));
+        return Err(match locale() {
+            Locale::En => format!("Could not remove uninstall registry entry (error {rc})"),
+            Locale::ZhCn => format!("无法删除卸载注册表项（错误码 {rc}）"),
+            Locale::Tr => format!("Kaldırma kaydı silinemedi (hata {rc})"),
+        });
     }
 
     progress(UPhase::Files);
@@ -973,15 +1102,30 @@ pub(crate) fn uninstall_with(
     if opts.delete_settings {
         let settings_dir = config::app_dir();
         if !safe_settings_dir(&settings_dir) {
-            settings_err = Some(format!(
-                "Ayar klasörü silinemedi: beklenmeyen yol ({})",
-                settings_dir.display()
-            ));
+            settings_err = Some(match locale() {
+                Locale::En => format!(
+                    "Could not delete settings folder: unexpected path ({})",
+                    settings_dir.display()
+                ),
+                Locale::ZhCn => {
+                    format!("无法删除配置目录：路径异常（{}）", settings_dir.display())
+                }
+                Locale::Tr => format!(
+                    "Ayar klasörü silinemedi: beklenmeyen yol ({})",
+                    settings_dir.display()
+                ),
+            });
         } else {
             match std::fs::remove_dir_all(&settings_dir) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => settings_err = Some(format!("Ayar klasörü silinemedi: {e}")),
+                Err(e) => {
+                    settings_err = Some(match locale() {
+                        Locale::En => format!("Could not delete settings folder: {e}"),
+                        Locale::ZhCn => format!("无法删除配置目录：{e}"),
+                        Locale::Tr => format!("Ayar klasörü silinemedi: {e}"),
+                    })
+                }
             }
         }
     }
@@ -1007,7 +1151,11 @@ pub(crate) fn open_settings(target: &Path) -> Result<(), String> {
     }
     cmd.spawn()
         .map(|_| ())
-        .map_err(|e| format!("Program başlatılamadı: {e}"))
+        .map_err(|e| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not launch program: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法启动程序：{e}"),
+            crate::i18n::Locale::Tr => format!("Program başlatılamadı: {e}"),
+        })
 }
 
 /// Ayar klasörü mutlak yoldur ve son bileşeni `ApexPanel` olmalıdır.
@@ -1059,13 +1207,21 @@ fn remove_dir_later(dir: &Path) -> Result<(), String> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Kurulum klasörü silinemedi: {e}"))
+        .map_err(|e| match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not remove install folder: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法删除安装目录：{e}"),
+            crate::i18n::Locale::Tr => format!("Kurulum klasörü silinemedi: {e}"),
+        })
 }
 
 fn create_shortcut(link: &Path, label: &str, target: &Path, dir: &Path) -> Result<(), String> {
+    use crate::i18n::{locale, Locale};
     if let Some(parent) = link.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("{label} konumu açılamadı: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| match locale() {
+            Locale::En => format!("Could not open {label} folder: {e}"),
+            Locale::ZhCn => format!("无法打开{label}所在目录：{e}"),
+            Locale::Tr => format!("{label} konumu açılamadı: {e}"),
+        })?;
     }
     const SCRIPT: &str = "$ErrorActionPreference='Stop';\
         $k=(New-Object -ComObject WScript.Shell).CreateShortcut($env:APEXPANEL_LNK);\
@@ -1078,11 +1234,19 @@ fn create_shortcut(link: &Path, label: &str, target: &Path, dir: &Path) -> Resul
         .env("APEXPANEL_DIR", dir)
         .creation_flags(CREATE_NO_WINDOW)
         .status()
-        .map_err(|e| format!("{label} oluşturulamadı: {e}"))?;
+        .map_err(|e| match locale() {
+            Locale::En => format!("Could not create {label}: {e}"),
+            Locale::ZhCn => format!("无法创建{label}：{e}"),
+            Locale::Tr => format!("{label} oluşturulamadı: {e}"),
+        })?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("{label} oluşturulamadı"))
+        Err(match locale() {
+            Locale::En => format!("Could not create {label}"),
+            Locale::ZhCn => format!("无法创建{label}"),
+            Locale::Tr => format!("{label} oluşturulamadı"),
+        })
     }
 }
 
@@ -1847,5 +2011,113 @@ mod tests {
             r"C:\Users\U\AppData\Local\Programs\ApexPanel\apexpanel.exe"
         ));
         assert!(!is_apexpanel_image(r"C:\Windows\System32\notepad.exe"));
+    }
+
+    #[test]
+    fn sync_installer_autostart_couples_to_config_and_rolls_back_on_run_failure() {
+        let t = TmpDir::new("inst-run-sync");
+        let cfg_path = t.0.join("config.toml");
+        let exe = Path::new(r"C:\Users\Test\AppData\Local\Programs\ApexPanel\apexpanel.exe");
+        let initial = "# kullanıcı yorumu\nautostart = false\n";
+        std::fs::write(&cfg_path, initial).unwrap();
+
+        // Even after a prior non-fatal shortcut failure in the installer, `sync_installer_autostart`
+        // updates both config.toml and Run entry together.
+        let mut ok_run = autostart::fake::MemoryRun::default();
+        sync_installer_autostart(&cfg_path, true, exe, &mut ok_run).unwrap();
+        assert!(std::fs::read_to_string(&cfg_path).unwrap().contains("autostart = true"));
+        assert!(ok_run.value.as_deref().unwrap().contains("--autostart"));
+
+        // If Run registration fails, config.toml rolls back to its exact prior bytes (comments intact).
+        let mut fail_run = autostart::fake::MemoryRun {
+            value: None,
+            fail_writes: true,
+        };
+        std::fs::write(&cfg_path, initial).unwrap();
+        let err = crate::i18n::with_locale(crate::i18n::Locale::En, || {
+            sync_installer_autostart(&cfg_path, true, exe, &mut fail_run).unwrap_err()
+        });
+        assert!(err.contains("Could not update Windows startup"), "{err}");
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), initial);
+    }
+
+    #[test]
+    fn neon_p2_1_and_p2_4_localized_errors_and_installer_autostart_rollback() {
+        let t = TmpDir::new("neon-p2-1-4");
+        let broken_cfg = t.0.join("broken.toml");
+        std::fs::write(&broken_cfg, "autostart = [[[ bozuk\n").unwrap();
+        let exe = Path::new(r"C:\Users\Test\AppData\Local\Programs\ApexPanel\apexpanel.exe");
+
+        // P2-1: Installer, device validation, and screen/backup errors localize in En and ZhCn while keeping Tr.
+        crate::i18n::with_locale(crate::i18n::Locale::En, || {
+            let err = apply_autostart_file(&broken_cfg, true).unwrap_err();
+            assert!(
+                err.starts_with("Settings file is corrupted:"),
+                "expected English corrupted config error, got: {err}"
+            );
+            let m_err = crate::device::mouse::Want {
+                debounce_ms: Some(99),
+                ..Default::default()
+            }
+            .validate()
+            .unwrap_err()
+            .to_string();
+            assert!(
+                m_err.contains("debounce must be 0..=50"),
+                "expected English mouse validation error, got: {m_err}"
+            );
+            let k_err = crate::device::keys::profile_codes(&crate::config::Profile {
+                name: "Test".into(),
+                keys: vec!["bad".into()],
+                ..crate::config::Profile::default()
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(k_err.contains("invalid button bindings"), "{k_err}");
+        });
+        crate::i18n::with_locale(crate::i18n::Locale::ZhCn, || {
+            let err = apply_autostart_file(&broken_cfg, true).unwrap_err();
+            assert!(
+                err.starts_with("配置文件已损坏："),
+                "expected Chinese corrupted config error, got: {err}"
+            );
+            let m_err = crate::device::mouse::Want {
+                debounce_ms: Some(99),
+                ..Default::default()
+            }
+            .validate()
+            .unwrap_err()
+            .to_string();
+            assert!(
+                m_err.contains("消抖时间必须在 0..=50 之间"),
+                "expected Chinese mouse validation error, got: {m_err}"
+            );
+        });
+        assert!(apply_autostart_file(&broken_cfg, true)
+            .unwrap_err()
+            .starts_with("Ayar dosyası bozuk:"));
+
+        // P2-4: Rollback when disabling autostart (`want = false`) fails in RunBackend::delete,
+        // and rollback removing newly created config.toml when no prior file existed.
+        let existing_on = t.0.join("existing_on.toml");
+        let on_bytes = "# keep comment\nautostart = true\n";
+        std::fs::write(&existing_on, on_bytes).unwrap();
+        let mut fail_del = autostart::fake::MemoryRun {
+            value: Some(autostart::desired(exe)),
+            fail_writes: true,
+        };
+        let del_err = crate::i18n::with_locale(crate::i18n::Locale::ZhCn, || {
+            sync_installer_autostart(&existing_on, false, exe, &mut fail_del).unwrap_err()
+        });
+        assert!(del_err.contains("无法更新开机启动项"), "{del_err}");
+        assert_eq!(std::fs::read_to_string(&existing_on).unwrap(), on_bytes);
+
+        let fresh_cfg = t.0.join("fresh_missing.toml");
+        let mut fail_new = autostart::fake::MemoryRun {
+            value: None,
+            fail_writes: true,
+        };
+        assert!(sync_installer_autostart(&fresh_cfg, false, exe, &mut fail_new).is_err());
+        assert!(!fresh_cfg.exists(), "newly created config.toml must be removed on Run failure");
     }
 }

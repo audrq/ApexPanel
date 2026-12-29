@@ -19,63 +19,111 @@ pub struct ConnView {
 
 /// Durum cevabından kenar çubuğu ve Genel bakış için metin ve bayrakları türetir.
 pub fn conn_view(r: &Result<StatusData, ClientError>) -> ConnView {
-    const ABSENT_SUB: &str = "Fare bulunamadı. Alıcının takılı olduğundan emin olun.";
+    use crate::i18n::{locale, pick, Locale};
+    let absent_sub = pick(
+        "Mouse not found. Make sure the receiver is plugged in.",
+        "未检测到鼠标，请确认无线接收底座已插好。",
+        "Fare bulunamadı. Alıcının takılı olduğundan emin olun.",
+    );
     match r {
         Err(ClientError::NoServer) => ConnView {
             connected: false,
             stand: false,
-            title: "Bağlı değil".into(),
-            detail: "Arka plan hizmeti çalışmıyor".into(),
+            title: pick("Disconnected", "未连接", "Bağlı değil").into(),
+            detail: pick(
+                "Background service is not running",
+                "后台服务未运行",
+                "Arka plan hizmeti çalışmıyor",
+            )
+            .into(),
             link: "—".into(),
             battery: None,
-            overview_sub: "Arka plan hizmeti çalışmıyor. Uygulama sayfasından başlatın.".into(),
+            overview_sub: pick(
+                "Background service is not running. Start it from the Application page.",
+                "后台服务未运行，请前往“应用设置”页面启动。",
+                "Arka plan hizmeti çalışmıyor. Uygulama sayfasından başlatın.",
+            )
+            .into(),
         },
         Err(e) => ConnView {
             connected: false,
             stand: false,
-            title: "Bağlı değil".into(),
+            title: pick("Disconnected", "未连接", "Bağlı değil").into(),
             detail: e.to_string(),
             link: "—".into(),
             battery: None,
-            overview_sub: ABSENT_SUB.into(),
+            overview_sub: absent_sub.into(),
         },
         Ok(st) if st.driver_conflict => ConnView {
             connected: false,
             stand: false,
-            title: "Yazma durduruldu".into(),
-            detail: "Orijinal Ajazz programı açık".into(),
+            title: pick("Writes paused", "已暂停写入", "Yazma durduruldu").into(),
+            detail: pick(
+                "Official Ajazz app is open",
+                "黑爵官方驱动已打开",
+                "Orijinal Ajazz programı açık",
+            )
+            .into(),
             link: "—".into(),
             battery: None,
-            overview_sub: "Orijinal Ajazz programı açık; yazma durduruldu.".into(),
+            overview_sub: pick(
+                "Official Ajazz app is open; writes are paused.",
+                "黑爵官方驱动正在运行，已暂停设备写入。",
+                "Orijinal Ajazz programı açık; yazma durduruldu.",
+            )
+            .into(),
         },
         Ok(st) if !st.connected => ConnView {
             connected: false,
             stand: false,
-            title: "Bağlı değil".into(),
-            detail: "Fareyi ya da alıcıyı takın".into(),
+            title: pick("Disconnected", "未连接", "Bağlı değil").into(),
+            detail: pick(
+                "Plug in the mouse or receiver",
+                "请连接鼠标或无线接收底座",
+                "Fareyi ya da alıcıyı takın",
+            )
+            .into(),
             link: "—".into(),
             battery: None,
-            overview_sub: ABSENT_SUB.into(),
+            overview_sub: absent_sub.into(),
         },
         Ok(st) => {
-            let title = if st.mouse_awake {
-                "Bağlı"
+            let title = if st.read_failed {
+                pick("Read error", "读取异常", "Okuma hatası")
+            } else if st.mouse_awake {
+                pick("Connected", "已连接", "Bağlı")
             } else {
-                "Fare uyuyor"
+                pick("Mouse asleep", "鼠标休眠中", "Fare uyuyor")
             };
-            let detail = match st.battery {
-                Some(b) => format!("AJ159 APEX · Pil %{b}"),
-                None => "AJ159 APEX".into(),
+            let detail = match (locale(), st.battery) {
+                (Locale::En, Some(b)) => format!("AJ159 APEX · Battery {b}%"),
+                (Locale::ZhCn, Some(b)) => format!("AJ159 APEX · 电量 {b}%"),
+                (Locale::Tr, Some(b)) => format!("AJ159 APEX · Pil %{b}"),
+                (_, None) => "AJ159 APEX".into(),
             };
             let link = match st.via_receiver {
-                Some(true) => "Kablosuz · 2.4G",
-                Some(false) => "Kablolu",
+                Some(true) => pick("Wireless · 2.4G", "无线 · 2.4G", "Kablosuz · 2.4G"),
+                Some(false) => pick("Wired", "有线连接", "Kablolu"),
                 None => "—",
             };
-            let overview_sub = if st.mouse_awake {
-                "AJ159 APEX bağlı ve hazır."
+            let overview_sub = if st.read_failed {
+                pick(
+                    "Connected, but mouse settings could not be read.",
+                    "已连接，但无法解析鼠标返回的参数。",
+                    "Bağlı, ancak fare ayarları okunamadı.",
+                )
+            } else if st.mouse_awake {
+                pick(
+                    "AJ159 APEX connected and ready.",
+                    "AJ159 APEX 已连接并就绪。",
+                    "AJ159 APEX bağlı ve hazır.",
+                )
             } else {
-                "AJ159 APEX uyuyor; hareket ettirince uyanır."
+                pick(
+                    "AJ159 APEX is asleep; move the mouse to wake it.",
+                    "AJ159 APEX 处于休眠状态，移动鼠标即可唤醒。",
+                    "AJ159 APEX uyuyor; hareket ettirince uyanır.",
+                )
             };
             ConnView {
                 connected: true,
@@ -106,11 +154,13 @@ pub fn banner_after_save(
     warnings: &[String],
 ) -> Option<(String, bool, bool)> {
     if !warnings.is_empty() {
-        return Some((
-            format!("Kaydedildi. {}", warnings.join(" · ")),
-            false,
-            false,
-        ));
+        let joined = warnings.join(" · ");
+        let msg = match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Saved. {joined}"),
+            crate::i18n::Locale::ZhCn => format!("已保存。{joined}"),
+            crate::i18n::Locale::Tr => format!("Kaydedildi. {joined}"),
+        };
+        return Some((msg, false, false));
     }
     (current.1 && current.2).then_some((String::new(), false, false))
 }
@@ -225,27 +275,38 @@ pub struct StatusView {
 /// Uygulama durumu ve bağlantı bilgisinden alt durum satırını türetir. `detail_above`
 /// üstte bir hata ayrıntısı bandı görünüp görünmediğidir.
 pub fn status_view(apply: &Apply, connected: bool, detail_above: bool) -> StatusView {
+    use crate::i18n::{locale, pick, Locale};
     match apply {
         Apply::Pending => StatusView {
-            text: "Uygulanıyor…".into(),
+            text: pick("Applying…", "正在应用…", "Uygulanıyor…").into(),
             kind: 0,
             actions: false,
             save: false,
         },
         Apply::Unsaved => StatusView {
-            text: "Kaydedilmemiş ekran değişikliği · Standa gönderince kaydedilir".into(),
+            text: pick(
+                "Unsaved screen changes · Saved when sent to dock",
+                "有未保存的屏幕修改 · 发送到底座时自动保存",
+                "Kaydedilmemiş ekran değişikliği · Standa gönderince kaydedilir",
+            )
+            .into(),
             kind: 0,
             actions: true,
             save: true,
         },
         Apply::Failed if detail_above => StatusView {
-            text: "⚠ Uygulanamadı — ayrıntı üstte".into(),
+            text: pick(
+                "⚠ Could not apply — details above",
+                "⚠ 未能应用 — 详情见上方提示",
+                "⚠ Uygulanamadı — ayrıntı üstte",
+            )
+            .into(),
             kind: 2,
             actions: true,
             save: false,
         },
         Apply::Failed => StatusView {
-            text: "⚠ Uygulanamadı".into(),
+            text: pick("⚠ Could not apply", "⚠ 未能应用", "⚠ Uygulanamadı").into(),
             kind: 2,
             actions: true,
             save: false,
@@ -257,7 +318,11 @@ pub fn status_view(apply: &Apply, connected: bool, detail_above: bool) -> Status
             save: false,
         },
         Apply::Applied { hour, minute } if connected => StatusView {
-            text: format!("✓ Uygulandı · {hour:02}:{minute:02}"),
+            text: match locale() {
+                Locale::En => format!("✓ Applied · {hour:02}:{minute:02}"),
+                Locale::ZhCn => format!("✓ 已应用 · {hour:02}:{minute:02}"),
+                Locale::Tr => format!("✓ Uygulandı · {hour:02}:{minute:02}"),
+            },
             kind: 1,
             actions: false,
             save: false,
@@ -269,7 +334,12 @@ pub fn status_view(apply: &Apply, connected: bool, detail_above: bool) -> Status
             save: false,
         },
         Apply::Idle | Apply::Applied { .. } => StatusView {
-            text: "Bağlı değil · değişiklikler kaydedilir, fare bağlanınca uygulanır".into(),
+            text: pick(
+                "Disconnected · changes are saved and applied when the mouse connects",
+                "鼠标未连接 · 修改已保存，连接后自动应用",
+                "Bağlı değil · değişiklikler kaydedilir, fare bağlanınca uygulanır",
+            )
+            .into(),
             kind: 0,
             actions: false,
             save: false,
@@ -330,16 +400,29 @@ pub fn screen_steps(ready: bool, has_media: bool, is_gif: bool, stand: bool, bus
 /// Süre metni: 60 sn altı "yaklaşık N saniye", üstü en yakın yarım dakikaya yuvarlanır
 /// ("yaklaşık 3,5 dakika").
 pub fn duration_text(ms: u64) -> String {
+    use crate::i18n::{locale, Locale};
     if ms < 60_000 {
         let secs = ((ms + 500) / 1000).max(1);
-        format!("yaklaşık {secs} saniye")
+        match locale() {
+            Locale::En => format!("about {secs} sec"),
+            Locale::ZhCn => format!("约 {secs} 秒"),
+            Locale::Tr => format!("yaklaşık {secs} saniye"),
+        }
     } else {
         let halves = (ms + 15_000) / 30_000;
         let whole = halves / 2;
         if halves.is_multiple_of(2) {
-            format!("yaklaşık {whole} dakika")
+            match locale() {
+                Locale::En => format!("about {whole} min"),
+                Locale::ZhCn => format!("约 {whole} 分钟"),
+                Locale::Tr => format!("yaklaşık {whole} dakika"),
+            }
         } else {
-            format!("yaklaşık {whole},5 dakika")
+            match locale() {
+                Locale::En => format!("about {whole}.5 min"),
+                Locale::ZhCn => format!("约 {whole}.5 分钟"),
+                Locale::Tr => format!("yaklaşık {whole},5 dakika"),
+            }
         }
     }
 }
@@ -374,14 +457,28 @@ pub struct SendIn<'a> {
 
 /// Gönder çubuğunun durum metnini ve tonunu (0 uyarı, 1 muted, 2 ok, 3 hata, 4 ilerleme) döndürür.
 pub fn send_line(i: &SendIn) -> (String, i32) {
+    use crate::i18n::{locale, pick, Locale};
     if i.busy {
         let pct = i.progress.min(100);
         let text = if i.erasing {
-            format!("Siliniyor… %{pct}")
+            match locale() {
+                Locale::En => format!("Erasing… {pct}%"),
+                Locale::ZhCn => format!("正在清空… {pct}%"),
+                Locale::Tr => format!("Siliniyor… %{pct}"),
+            }
         } else if let Some(ms) = i.remaining_ms {
-            format!("Yükleniyor… %{pct} · {} kaldı", duration_text(ms))
+            let rem = duration_text(ms);
+            match locale() {
+                Locale::En => format!("Uploading… {pct}% · {rem} left"),
+                Locale::ZhCn => format!("正在上传… {pct}% · 剩余{rem}"),
+                Locale::Tr => format!("Yükleniyor… %{pct} · {rem} kaldı"),
+            }
         } else {
-            format!("Yükleniyor… %{pct}")
+            match locale() {
+                Locale::En => format!("Uploading… {pct}%"),
+                Locale::ZhCn => format!("正在上传… {pct}%"),
+                Locale::Tr => format!("Yükleniyor… %{pct}"),
+            }
         };
         return (text, 4);
     }
@@ -392,48 +489,82 @@ pub fn send_line(i: &SendIn) -> (String, i32) {
         return (i.result.to_string(), if i.result_error { 3 } else { 2 });
     }
     if !i.stand {
-        return ("Stand bağlı değil; bağlanınca gönderebilirsiniz.".into(), 1);
+        return (
+            pick(
+                "Dock disconnected; connect it to upload.",
+                "底座未连接，连接后即可发送。",
+                "Stand bağlı değil; bağlanınca gönderebilirsiniz.",
+            )
+            .into(),
+            1,
+        );
     }
     if !i.has_media {
-        return ("Önce bir resim seçin.".into(), 1);
+        return (
+            pick(
+                "Select an image first.",
+                "请先选择一张图片或 GIF。",
+                "Önce bir resim seçin.",
+            )
+            .into(),
+            1,
+        );
     }
     if i.is_gif {
         return (
-            "GIF'in tek bir ekranı var; öncekinin yerine geçer.".into(),
+            pick(
+                "The dock holds one GIF slot; uploading replaces the previous GIF.",
+                "底座仅有一个 GIF 槽位，发送后将覆盖原有动画。",
+                "GIF'in tek bir ekranı var; öncekinin yerine geçer.",
+            )
+            .into(),
             1,
         );
     }
     let slot1 = i.slot.saturating_add(1);
     if i.slot_filled {
-        let loc = slot_locative(slot1);
-        (
-            format!(
-                "⚠ Yuva {slot1}{loc} resmin üzerine yazılır. Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
+        let text = match locale() {
+            Locale::En => format!(
+                "⚠ Overwrites slot {slot1}. Dock flash has limited write endurance; avoid frequent uploads."
             ),
-            0,
-        )
+            Locale::ZhCn => format!(
+                "⚠ 将覆盖槽位 {slot1} 的图片。底座闪存写入寿命有限，请勿频繁上传。"
+            ),
+            Locale::Tr => {
+                let loc = slot_locative(slot1);
+                format!(
+                    "⚠ Yuva {slot1}{loc} resmin üzerine yazılır. Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
+                )
+            }
+        };
+        (text, 0)
     } else {
-        (
-            format!("Yuva {slot1} boş. Stand belleği sınırlı yazıma dayanır; sık göndermeyin."),
-            1,
-        )
+        let text = match locale() {
+            Locale::En => format!(
+                "Slot {slot1}: no local preview (device content unknown). Dock flash has limited write endurance; avoid frequent uploads."
+            ),
+            Locale::ZhCn => format!(
+                "槽位 {slot1} 无本地预览（设备已有内容未知）。底座闪存写入寿命有限，请勿频繁上传。"
+            ),
+            Locale::Tr => format!(
+                "Yuva {slot1} için yerel önizleme yok (cihazdaki içerik bilinmiyor). Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
+            ),
+        };
+        (text, 1)
     }
 }
 
 /// Türkçe yuva bulunma eki (1–2 → 'deki, 3–5 → 'teki).
 pub fn slot_locative(slot1: u8) -> &'static str {
-    match slot1 {
-        1 | 2 => "'deki",
-        _ => "'teki",
-    }
+    crate::i18n::turkish_slot_locative(slot1)
 }
 
 /// Seçilen resmin boyut ve sığdırma özet metni.
 pub fn file_info(w: u32, h: u32, contain: bool) -> String {
     let fit = if contain {
-        "tamamı sığdırıldı"
+        crate::i18n::pick("fit all", "完整显示", "tamamı sığdırıldı")
     } else {
-        "ortadan kırpıldı"
+        crate::i18n::pick("center-cropped", "居中裁剪", "ortadan kırpıldı")
     };
     format!("{w}×{h} · {fit}")
 }
@@ -472,15 +603,20 @@ pub fn profile_strip(selected: &str, active: &str) -> Option<String> {
     if selected.is_empty() || active.is_empty() || selected == active {
         return None;
     }
-    Some(format!("Yalnız '{selected}' profiline kaydedilir."))
+    Some(match crate::i18n::locale() {
+        crate::i18n::Locale::En => format!("Changes apply to profile '{selected}' only."),
+        crate::i18n::Locale::ZhCn => format!("当前修改仅保存到配置“{selected}”。"),
+        crate::i18n::Locale::Tr => format!("Yalnız '{selected}' profiline kaydedilir."),
+    })
 }
 
 /// Profiller sayfasındaki varsayılan profil satırının yardımcı metni.
 pub fn default_hint(default: &str) -> String {
-    if default.is_empty() {
-        "Şu an varsayılan profil: —".into()
-    } else {
-        format!("Şu an varsayılan profil: {default}")
+    let shown = if default.is_empty() { "—" } else { default };
+    match crate::i18n::locale() {
+        crate::i18n::Locale::En => format!("Current default profile: {shown}"),
+        crate::i18n::Locale::ZhCn => format!("当前默认配置：{shown}"),
+        crate::i18n::Locale::Tr => format!("Şu an varsayılan profil: {shown}"),
     }
 }
 
@@ -956,8 +1092,14 @@ mod tests {
                 ..si()
             })
             .0,
-            "Yuva 3 boş. Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
+            "Yuva 3 için yerel önizleme yok (cihazdaki içerik bilinmiyor). Stand belleği sınırlı yazıma dayanır; sık göndermeyin."
         );
+
+        let mut rf = st(true, false, Some(70), Some(true));
+        rf.read_failed = true;
+        let cv_rf = conn_view(&Ok(rf));
+        assert_eq!(cv_rf.title, "Okuma hatası");
+        assert_eq!(cv_rf.overview_sub, "Bağlı, ancak fare ayarları okunamadı.");
     }
 
     #[test]

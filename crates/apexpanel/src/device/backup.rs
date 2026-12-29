@@ -8,7 +8,6 @@
 
 use super::keys::{self, Code};
 use super::mouse::{self, MouseError, MouseLink, Want, MAX_SLOT, SETTLE};
-use crate::config;
 use apex_proto::cmd::{
     GET_INFOR, GET_REV, MOUSE_GET_FNMATRIX, MOUSE_GET_KEYMATRIX, MOUSE_GET_OPTIONPARAM0,
 };
@@ -64,16 +63,6 @@ fn local_stamp() -> (String, String) {
 
 fn is_usable_file(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0)
-}
-
-/// Config'te yedek yolu var ve dosya mevcutsa `None`; yoksa fareyi okuyup yedeği
-/// `%APPDATA%\ApexPanel` altına yazar ve yolunu döndürür (çağıran config'e kaydettirir).
-#[allow(dead_code)] // brif arayüzü; işçi test edilebilirlik için `ensure_in` kullanır
-pub fn ensure(
-    l: &dyn MouseLink,
-    cfg_backup: &Option<String>,
-) -> Result<Option<PathBuf>, MouseError> {
-    ensure_in(l, cfg_backup, &config::app_dir())
 }
 
 fn is_backup_name(name: &str) -> bool {
@@ -137,8 +126,13 @@ pub fn ensure_in(
 
     // Zorunlu okumalar: geçersizse yedek (ve dolayısıyla yazma) yapılmaz.
     let r211 = mouse::get_raw(l, MOUSE_GET_OPTIONPARAM0, None)?;
-    let o = decode_options0(&r211)
-        .map_err(|e| MouseError::Failed(format!("211 cevabı geçersiz, yedek alınamadı: {e}")))?;
+    let o = decode_options0(&r211).map_err(|e| {
+        MouseError::Failed(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("invalid 211 reply; could not create backup: {e}"),
+            crate::i18n::Locale::ZhCn => format!("211 响应无效，无法创建备份：{e}"),
+            crate::i18n::Locale::Tr => format!("211 cevabı geçersiz, yedek alınamadı: {e}"),
+        })
+    })?;
     put("211", hex(&r211));
     // Yuva 0 ve 1 her zaman; etkin yuva başkaysa onun 212'si de (geri yükleme için).
     let mut slots = vec![0u8, 1];
@@ -147,9 +141,11 @@ pub fn ensure_in(
     }
     for slot in slots {
         let (r, _) = mouse::read_212(l, slot).map_err(|e| match e {
-            MouseError::Failed(m) => {
-                MouseError::Failed(format!("212 (yuva {slot}), yedek alınamadı: {m}"))
-            }
+            MouseError::Failed(m) => MouseError::Failed(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("212 (slot {slot}); could not create backup: {m}"),
+                crate::i18n::Locale::ZhCn => format!("212（槽位 {slot}）读取失败，无法创建备份：{m}"),
+                crate::i18n::Locale::Tr => format!("212 (yuva {slot}), yedek alınamadı: {m}"),
+            }),
             other => other,
         })?;
         put(&format!("212_p{slot}"), hex(&r));
@@ -188,9 +184,15 @@ pub fn ensure_in(
         "kaynak": "apexpanel",
         "fare": fare,
     });
-    let text = serde_json::to_string_pretty(&doc)
-        .map_err(|e| MouseError::Failed(format!("yedek yazılamadı: {e}")))?;
-    let io = |e: std::io::Error| MouseError::Failed(format!("yedek yazılamadı: {e}"));
+    let write_err = |e: String| {
+        MouseError::Failed(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("could not write backup: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法写入备份文件：{e}"),
+            crate::i18n::Locale::Tr => format!("yedek yazılamadı: {e}"),
+        })
+    };
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| write_err(e.to_string()))?;
+    let io = |e: std::io::Error| write_err(e.to_string());
     std::fs::create_dir_all(dir).map_err(io)?;
     let path = dir.join(format!("backup-{name_stamp}.json"));
     // Aynı saniyede yazılmış yedek aynı durumu taşır; üstüne yazılmaz.
@@ -306,13 +308,26 @@ pub fn record_slot_208(path: &Path, slot: u8, raw: &[u8; 64]) -> Result<(), Mous
     match existing {
         Some((true, _)) => {}
         Some((false, false)) => {
-            return Err(io(format!(
-                "yedekte yuva {slot} için {key} kaydı var ama geçersiz; tuşlara dokunulmadı"
-            )));
+            return Err(io(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!(
+                    "backup already has an invalid {key} entry for slot {slot}; buttons left untouched"
+                ),
+                crate::i18n::Locale::ZhCn => {
+                    format!("备份文件中槽位 {slot} 的 {key} 记录无效，已保留按键不变")
+                }
+                crate::i18n::Locale::Tr => format!(
+                    "yedekte yuva {slot} için {key} kaydı var ama geçersiz; tuşlara dokunulmadı"
+                ),
+            }));
         }
         Some((false, true)) | None => {
             if valid_matrix(raw).is_none() {
-                return Err(io("208 okuması geçersiz ya da sol tıksız".into()));
+                return Err(io(crate::i18n::pick(
+                    "208 read is invalid or missing Left Click",
+                    "208 读取结果无效或缺少左键点击",
+                    "208 okuması geçersiz ya da sol tıksız",
+                )
+                .into()));
             }
             fare.insert(key, serde_json::Value::String(hex(raw)));
             changed = true;
@@ -354,19 +369,38 @@ struct Backup {
 }
 
 fn load(path: &Path) -> Result<Backup, MouseError> {
-    let bad = |m: String| MouseError::Failed(format!("Yedek okunamadı: {m}"));
+    use crate::i18n::{locale, pick, Locale};
+    let bad = |m: String| {
+        MouseError::Failed(match locale() {
+            Locale::En => format!("Could not read backup: {m}"),
+            Locale::ZhCn => format!("无法读取备份：{m}"),
+            Locale::Tr => format!("Yedek okunamadı: {m}"),
+        })
+    };
     let text = std::fs::read_to_string(path).map_err(|e| bad(e.to_string()))?;
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
-    let fare = doc
-        .get("fare")
-        .ok_or_else(|| bad("\"fare\" bölümü yok".into()))?;
+    let fare = doc.get("fare").ok_or_else(|| {
+        bad(pick("missing \"fare\" section", "缺少“fare”数据段", "\"fare\" bölümü yok").into())
+    })?;
     if doc.get("kaynak").and_then(|v| v.as_str()) != Some("apexpanel") {
-        return Err(bad("apexpanel yedeği değil (\"kaynak\" uyuşmuyor)".into()));
+        return Err(bad(pick(
+            "not an ApexPanel backup (\"kaynak\" mismatch)",
+            "不是 ApexPanel 备份文件（“kaynak”不匹配）",
+            "apexpanel yedeği değil (\"kaynak\" uyuşmuyor)",
+        )
+        .into()));
     }
     let get = |k: &str| -> Option<[u8; 64]> { parse_hex(fare.get(k)?.as_str()?) };
     let opts0 = get("211")
         .and_then(|r| decode_options0(&r).ok())
-        .ok_or_else(|| bad("211 kaydı eksik ya da geçersiz".into()))?;
+        .ok_or_else(|| {
+            bad(pick(
+                "211 entry is missing or invalid",
+                "211 记录缺失或无效",
+                "211 kaydı eksik ya da geçersiz",
+            )
+            .into())
+        })?;
     let a = opts0.profile;
     let mut slots = vec![0u8, 1];
     if a > 1 {
@@ -378,7 +412,13 @@ fn load(path: &Path) -> Result<Backup, MouseError> {
         let d = get(&key)
             .filter(|r| r[1] == s)
             .and_then(|r| decode_dpi(&r).ok())
-            .ok_or_else(|| bad(format!("{key} kaydı eksik, bozuk ya da yanlış yuvadan")))?;
+            .ok_or_else(|| {
+                bad(match locale() {
+                    Locale::En => format!("{key} entry is missing, corrupted, or from wrong slot"),
+                    Locale::ZhCn => format!("{key} 记录缺失、损坏或槽位不匹配"),
+                    Locale::Tr => format!("{key} kaydı eksik, bozuk ya da yanlış yuvadan"),
+                })
+            })?;
         dpi.push((s, d));
     }
     // İsteğe bağlı `211_p<yuva>`: varsa geçerli ve doğru yuvadan olmalı.
@@ -391,7 +431,13 @@ fn load(path: &Path) -> Result<Backup, MouseError> {
         let o = get(&key)
             .filter(|r| r[8] == s)
             .and_then(|r| decode_options0(&r).ok())
-            .ok_or_else(|| bad(format!("{key} kaydı bozuk ya da yanlış yuvadan")))?;
+            .ok_or_else(|| {
+                bad(match locale() {
+                    Locale::En => format!("{key} entry is corrupted or from wrong slot"),
+                    Locale::ZhCn => format!("{key} 记录损坏或槽位不匹配"),
+                    Locale::Tr => format!("{key} kaydı bozuk ya da yanlış yuvadan"),
+                })
+            })?;
         other_opts0.push((s, o));
     }
     // Tuş matrisi (isteğe bağlı; eski yedeklerde yok): yuva 0 `208`, yuva 1 `208_p1`.
@@ -407,17 +453,31 @@ fn load(path: &Path) -> Result<Backup, MouseError> {
         match (fare.get(&key), entries) {
             // Yuva 0 ve 1 her yedekte beklenir; ötekiler yalnızca varsa geri yüklenir.
             (None, _) if slot > 1 => {}
-            (None, _) => key_warnings.push(format!(
-                "Yedekte yuva {slot} için tuş matrisi kaydı yok; bu yuvanın tuşları geri yüklenmedi"
-            )),
+            (None, _) => key_warnings.push(match locale() {
+                Locale::En => format!(
+                    "Backup has no button matrix entry for slot {slot}; buttons for this slot were not restored"
+                ),
+                Locale::ZhCn => format!("备份中缺少槽位 {slot} 的按键矩阵记录，该槽位按键未恢复"),
+                Locale::Tr => format!(
+                    "Yedekte yuva {slot} için tuş matrisi kaydı yok; bu yuvanın tuşları geri yüklenmedi"
+                ),
+            }),
             (Some(_), Some(e)) => {
                 let mut k = [[0u8; 4]; USER_KEYS];
                 k.copy_from_slice(&e[..USER_KEYS]);
                 keys.push((slot, k));
             }
-            (Some(_), None) => key_warnings.push(format!(
-                "Yedekteki yuva {slot} tuş matrisi kaydı geçersiz ya da sol tıksız; bu yuvanın tuşları geri yüklenmedi"
-            )),
+            (Some(_), None) => key_warnings.push(match locale() {
+                Locale::En => format!(
+                    "Backup button matrix entry for slot {slot} is invalid or missing Left Click; buttons for this slot were not restored"
+                ),
+                Locale::ZhCn => {
+                    format!("备份中槽位 {slot} 的按键矩阵无效或缺少左键点击，该槽位按键未恢复")
+                }
+                Locale::Tr => format!(
+                    "Yedekteki yuva {slot} tuş matrisi kaydı geçersiz ya da sol tıksız; bu yuvanın tuşları geri yüklenmedi"
+                ),
+            }),
         }
     }
     Ok(Backup {
@@ -483,6 +543,8 @@ fn restore_with(
         .map(|(s, d)| {
             let mut w = Want {
                 stages: Some(d.stages.clone()),
+                stages_y: Some(d.stages_y.clone()),
+                colors: Some(d.colors[..d.stages.len()].to_vec()),
                 active_stage: Some(d.active),
                 ..Want::default()
             };
@@ -517,6 +579,8 @@ fn restore_with(
             y_sensitivity: Some(o.y_sensitivity),
             sleep_s: Some(o.sleep.rf_s).filter(|&v| v <= crate::config::SLEEP_MAX_S),
             stages: Some(own.stages.clone()),
+            stages_y: Some(own.stages_y.clone()),
+            colors: Some(own.colors[..own.stages.len()].to_vec()),
             active_stage: Some(own.active),
         },
     ));
@@ -545,7 +609,11 @@ fn restore_with(
     // Kabloluda tuş matrisi yazılmaz (80 doğrulanmadı): tuşlar atlanır, yazım listesi değişmez.
     if !l.keys_writable() {
         if !b.keys.is_empty() {
-            warnings.push(format!("{}; tuşlar geri yüklenmedi", mouse::WIRED_KEYS_MSG));
+            warnings.push(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("{}; buttons were not restored", mouse::wired_keys_msg()),
+                crate::i18n::Locale::ZhCn => format!("{}；未恢复按键映射", mouse::wired_keys_msg()),
+                crate::i18n::Locale::Tr => format!("{}; tuşlar geri yüklenmedi", mouse::WIRED_KEYS_MSG),
+            });
         }
         return Ok(warnings);
     }
@@ -1158,5 +1226,30 @@ mod tests {
         assert!(doc["fare"]["128"].as_str().unwrap().starts_with("HATA"));
         assert!(doc["fare"]["143"].as_str().unwrap().starts_with("HATA"));
         assert!(doc["fare"]["208"].as_str().unwrap().starts_with("01 00 F0"));
+    }
+
+    #[test]
+    fn backup_and_restore_preserve_sparse_212_xy_and_rgb() {
+        let t = Tmp::new("sparse-restore");
+        let m = FakeMouse::new();
+        let custom_colors = apex_proto::DEFAULT_STAGE_COLORS;
+        {
+            let mut s = m.0.borrow_mut();
+            let mut live = reply_212(&[0, 800, 1000, 0, 0, 0, 0, 0], 2);
+            live[28..30].copy_from_slice(&1400u16.to_le_bytes());
+            for (i, rgb) in custom_colors.into_iter().enumerate() {
+                live[40 + 3 * i..43 + 3 * i].copy_from_slice(&rgb);
+            }
+            s.o1[0] = live;
+        }
+        let path = ensure_in(&m, &None, &t.0).unwrap().unwrap();
+        // Fare üstündeki değerleri boz, sonra yedekten geri yükle.
+        m.0.borrow_mut().o1[0] = reply_212(&[400, 1600], 0);
+        restore_with(&m, &path, Duration::ZERO).unwrap();
+        let (_, restored) = mouse::read_212(&m, 0).unwrap();
+        assert_eq!(restored.active, 2);
+        assert_eq!(restored.stages, vec![0, 800, 1000, 0, 0, 0, 0, 0]);
+        assert_eq!(restored.stages_y, vec![0, 800, 1400, 0, 0, 0, 0, 0]);
+        assert_eq!(restored.colors, custom_colors);
     }
 }

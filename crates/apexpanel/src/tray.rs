@@ -27,6 +27,34 @@ pub const TIP_LEFTOVER: &str = "iot_driver süreci açık kalmış — cihaz bı
 pub const TIP_DISCONNECTED: &str = "Stand bağlı değil";
 pub const TIP_BROKEN: &str = "Ayar dosyası bozuk — değişiklikler kaydedilmiyor";
 
+fn tip_conflict() -> &'static str {
+    crate::i18n::pick(
+        "Official AJAZZ driver open — device released",
+        "黑爵官方驱动已打开 — 已释放设备",
+        TIP_CONFLICT,
+    )
+}
+
+fn tip_leftover() -> &'static str {
+    crate::i18n::pick(
+        "iot_driver background process running — device released",
+        "iot_driver 后台进程仍在运行 — 已释放设备",
+        TIP_LEFTOVER,
+    )
+}
+
+fn tip_disconnected() -> &'static str {
+    crate::i18n::pick("Dock disconnected", "底座未连接", TIP_DISCONNECTED)
+}
+
+fn tip_broken() -> &'static str {
+    crate::i18n::pick(
+        "Settings file corrupted — changes are not saved",
+        "配置文件已损坏 — 修改不会被保存",
+        TIP_BROKEN,
+    )
+}
+
 fn copy_wide(dst: &mut [u16], s: &str) {
     let max = dst.len() - 1;
     let mut n = 0;
@@ -37,9 +65,7 @@ fn copy_wide(dst: &mut [u16], s: &str) {
     dst[n] = 0;
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::wide;
 
 /// Dizgiyi en çok `max` UTF-16 birimine kırpar (karakter ortasından bölmez).
 fn truncate_utf16(s: &str, max: usize) -> String {
@@ -65,11 +91,11 @@ pub fn tooltip(
     config_broken: bool,
 ) -> String {
     let main = if conflict && leftover {
-        TIP_LEFTOVER.to_string()
+        tip_leftover().to_string()
     } else if conflict {
-        TIP_CONFLICT.to_string()
+        tip_conflict().to_string()
     } else if !connected {
-        TIP_DISCONNECTED.to_string()
+        tip_disconnected().to_string()
     } else {
         let name = if profile.chars().count() > 24 {
             let mut s: String = profile.chars().take(23).collect();
@@ -78,13 +104,29 @@ pub fn tooltip(
         } else {
             profile.to_string()
         };
-        match battery {
-            Some(p) => format!("ApexPanel — Pil %{p} — Profil: {name}"),
-            None => format!("ApexPanel — Pil bilinmiyor — Profil: {name}"),
+        match (crate::i18n::locale(), battery) {
+            (crate::i18n::Locale::En, Some(p)) => {
+                format!("ApexPanel — Battery {p}% — Profile: {name}")
+            }
+            (crate::i18n::Locale::En, None) => {
+                format!("ApexPanel — Battery unknown — Profile: {name}")
+            }
+            (crate::i18n::Locale::ZhCn, Some(p)) => {
+                format!("ApexPanel — 电量 {p}% — 配置：{name}")
+            }
+            (crate::i18n::Locale::ZhCn, None) => {
+                format!("ApexPanel — 电量未知 — 配置：{name}")
+            }
+            (crate::i18n::Locale::Tr, Some(p)) => {
+                format!("ApexPanel — Pil %{p} — Profil: {name}")
+            }
+            (crate::i18n::Locale::Tr, None) => {
+                format!("ApexPanel — Pil bilinmiyor — Profil: {name}")
+            }
         }
     };
     let full = if config_broken {
-        format!("{main}\n{TIP_BROKEN}")
+        format!("{main}\n{}", tip_broken())
     } else {
         main
     };
@@ -183,11 +225,23 @@ pub fn show_menu(
         if menu.is_null() {
             return None;
         }
+        let settings_label = crate::i18n::pick("Settings…", "设置…", "Ayarlar…");
+        let auto_label = crate::i18n::pick(
+            "Automatic (by game)",
+            "自动（按游戏切换）",
+            "Otomatik (oyuna göre)",
+        );
+        let autostart_label = crate::i18n::pick(
+            "Start with Windows",
+            "随 Windows 开机启动",
+            "Windows açılışında başlat",
+        );
+        let exit_label = crate::i18n::pick("Exit", "退出", "Çıkış");
         AppendMenuW(
             menu,
             MF_STRING,
             ID_SETTINGS as usize,
-            wide("Ayarlar…").as_ptr(),
+            wide(settings_label).as_ptr(),
         );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         for (i, name) in profiles.iter().enumerate() {
@@ -203,7 +257,7 @@ pub fn show_menu(
             menu,
             MF_STRING,
             auto as usize,
-            wide("Otomatik (oyuna göre)").as_ptr(),
+            wide(auto_label).as_ptr(),
         );
         let checked = match pinned.and_then(|p| profiles.iter().position(|n| n == p)) {
             Some(i) => ID_PROFILE_BASE + i as u32,
@@ -220,10 +274,10 @@ pub fn show_menu(
             menu,
             flags,
             ID_AUTOSTART as usize,
-            wide("Windows açılışında başlat").as_ptr(),
+            wide(autostart_label).as_ptr(),
         );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, ID_EXIT as usize, wide("Çıkış").as_ptr());
+        AppendMenuW(menu, MF_STRING, ID_EXIT as usize, wide(exit_label).as_ptr());
 
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);

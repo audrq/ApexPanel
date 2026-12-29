@@ -177,12 +177,26 @@ pub enum UploadError {
 impl fmt::Display for UploadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            UploadError::NotDongle => {
-                "Stand ekranına yalnızca alıcı (stand) üzerinden gönderilebilir"
-            }
-            UploadError::NotReady => "Stand ekranı hazır olmadı; biraz sonra yeniden deneyin",
-            UploadError::DriverRunning => "Orijinal AJAZZ sürücüsü açık",
-            UploadError::Aborted => "Yükleme durduruldu",
+            UploadError::NotDongle => crate::i18n::pick(
+                "Dock screen can only be updated via the wireless receiver (dock)",
+                "仅通过无线接收底座连接时才可更新底座屏幕",
+                "Stand ekranına yalnızca alıcı (stand) üzerinden gönderilebilir",
+            ),
+            UploadError::NotReady => crate::i18n::pick(
+                "Dock screen was not ready; please try again shortly",
+                "底座屏幕未就绪，请稍后再试",
+                "Stand ekranı hazır olmadı; biraz sonra yeniden deneyin",
+            ),
+            UploadError::DriverRunning => crate::i18n::pick(
+                "Official AJAZZ driver is open",
+                "黑爵官方驱动已打开",
+                "Orijinal AJAZZ sürücüsü açık",
+            ),
+            UploadError::Aborted => crate::i18n::pick(
+                "Upload aborted",
+                "上传已中止",
+                "Yükleme durduruldu",
+            ),
             UploadError::Device(m) | UploadError::Invalid(m) => m,
         })
     }
@@ -247,13 +261,27 @@ fn upload_with(
 ) -> Result<(), UploadError> {
     let count = match u8::try_from(frames.len()) {
         Ok(n) if (1..=MAX_FRAMES).contains(&n) => n,
-        _ => return Err(invalid(format!("Kare sayısı 1-{MAX_FRAMES} olmalı"))),
+        _ => {
+            return Err(invalid(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("Frame count must be 1-{MAX_FRAMES}"),
+                crate::i18n::Locale::ZhCn => format!("帧数必须在 1–{MAX_FRAMES} 之间"),
+                crate::i18n::Locale::Tr => format!("Kare sayısı 1-{MAX_FRAMES} olmalı"),
+            }))
+        }
     };
     if count == 1 && layer >= LAYERS {
-        return Err(invalid("Geçersiz ekran katmanı"));
+        return Err(invalid(crate::i18n::pick(
+            "Invalid screen slot",
+            "无效的屏幕槽位",
+            "Geçersiz ekran katmanı",
+        )));
     }
     if frames.iter().any(|f| f.rgb.len() != RGB_LEN) {
-        return Err(invalid("Görüntü 128×128 olmalı"));
+        return Err(invalid(crate::i18n::pick(
+            "Image must be 128×128",
+            "图像尺寸必须为 128×128",
+            "Görüntü 128×128 olmalı",
+        )));
     }
     let rect = frames
         .iter()

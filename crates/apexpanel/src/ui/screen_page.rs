@@ -200,7 +200,7 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
             return;
         };
         let text = if kind == WidgetKind::Text {
-            "Metin".into()
+            crate::i18n::pick("Text", "文字", "Metin").into()
         } else {
             String::new()
         };
@@ -366,7 +366,14 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
                 }
             }
             SubmitVerdict::NoStand => {
-                s.info("Stand bağlı değil; bağlanınca gönderebilirsiniz.", true);
+                s.info(
+                    crate::i18n::pick(
+                        "Dock disconnected; connect it to upload.",
+                        "底座未连接，连接后即可发送。",
+                        "Stand bağlı değil; bağlanınca gönderebilirsiniz.",
+                    ),
+                    true,
+                );
             }
             SubmitVerdict::Busy | SubmitVerdict::NotReady => {}
         }
@@ -395,8 +402,11 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
         edit(&s, |st| st.set_auto(on, slot));
         if on && !was_on {
             s.info(
-                "Uyarı: kendiliğinden güncelleme ekranın kalıcı belleğine yazar ve ömrünü \
-                 kısaltır (günde en çok 24 kez). \"Kaydet\" ile etkinleşir.",
+                crate::i18n::pick(
+                    "Warning: auto-update writes to the dock's flash memory and wears it over time (up to 24 times/day). Click \"Save\" to enable.",
+                    "提示：自动刷新会写入底座闪存并消耗写入寿命（每天最多 24 次），点击“保存”后生效。",
+                    "Uyarı: kendiliğinden güncelleme ekranın kalıcı belleğine yazar ve ömrünü kısaltır (günde en çok 24 kez). \"Kaydet\" ile etkinleşir.",
+                ),
                 true,
             );
         }
@@ -416,8 +426,22 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     g.on_clock_now(move || {
         s.request(PipeRequest::ClockSync, |sh, res| {
             match Shell::ok_data(res) {
-                Ok(_) => sh.info("Standın saati eşitlendi.", false),
-                Err(e) => sh.info(format!("Saat eşitlenemedi: {e}"), true),
+                Ok(_) => sh.info(
+                    crate::i18n::pick(
+                        "Dock clock synchronized.",
+                        "已同步底座时间。",
+                        "Standın saati eşitlendi.",
+                    ),
+                    false,
+                ),
+                Err(e) => {
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not sync clock: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法同步时间：{e}"),
+                        crate::i18n::Locale::Tr => format!("Saat eşitlenemedi: {e}"),
+                    };
+                    sh.info(msg, true);
+                }
             }
         });
     });
@@ -598,9 +622,7 @@ pub fn refresh(sh: &Shell, win: &AppWindow, st: &EditState, ready: bool) {
     match image {
         Some(p) => {
             if sh.screen.picture_path.borrow().as_deref() != Some(p) {
-                let dims = apex_screen::load_image(Path::new(p))
-                    .ok()
-                    .map(|img| (img.width(), img.height()));
+                let dims = apex_screen::image_dimensions(Path::new(p)).ok();
                 sh.screen.picture_size.set(dims);
                 *sh.screen.picture_path.borrow_mut() = Some(p.to_string());
             }
@@ -688,6 +710,7 @@ pub fn on_status(sh: &Rc<Shell>, st: &StatusData, recovered: bool) {
             .dpi_stages
             .get(usize::from(st.active_stage))
             .copied()
+            .filter(|&v| v != 0)
             .or(live.dpi);
         if !st.active_profile.is_empty() {
             live.profile.clone_from(&st.active_profile);
@@ -1139,13 +1162,14 @@ fn choice_of(fit: Fit) -> i32 {
     i32::from(fit == Fit::Contain)
 }
 
-/// Seçilen resmin gösterilecek adı; kopyalanmış dosyanın özet adı gösterilmez.
 fn picture_label(chosen: Option<&str>, path: &str) -> String {
     match chosen {
         Some(name) => name.to_string(),
         None => Some(file_name(path))
             .filter(|n| !n.starts_with("img-"))
-            .unwrap_or_else(|| "Kayıtlı resim".into()),
+            .unwrap_or_else(|| {
+                crate::i18n::pick("Saved image", "已保存图片", "Kayıtlı resim").into()
+            }),
     }
 }
 
@@ -1242,7 +1266,12 @@ fn choose_gif(sh: &Shell, path: String) {
     g.set_gif_preview(Image::default());
     sync_send(sh);
     if let Err(e) = spawn_gif_analysis(gen, path, Arc::clone(&sh.screen.gif_gen)) {
-        reject_gif_selection(sh, format!("GIF açılamadı: {e}"));
+        let msg = match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Could not open GIF: {e}"),
+            crate::i18n::Locale::ZhCn => format!("无法打开 GIF：{e}"),
+            crate::i18n::Locale::Tr => format!("GIF açılamadı: {e}"),
+        };
+        reject_gif_selection(sh, msg);
     }
 }
 
@@ -1372,7 +1401,12 @@ fn apply_gif_event(event: GifEvent) {
                     GifDoneAction::RejectLocked => {
                         reject_gif_selection(
                             &sh,
-                            "GIF değiştirilemedi: gönderim ya da silme sürüyor.".into(),
+                            crate::i18n::pick(
+                                "Could not change GIF: upload or erase is in progress.",
+                                "无法更换 GIF：当前正在上传或清空闪存。",
+                                "GIF değiştirilemedi: gönderim ya da silme sürüyor.",
+                            )
+                            .into(),
                         );
                     }
                     GifDoneAction::SwitchToStatic => {
@@ -1402,7 +1436,14 @@ fn apply_gif_event(event: GifEvent) {
                         sync_send(&sh);
                     }
                 },
-                Err(e) => reject_gif_selection(&sh, format!("GIF açılamadı: {e}")),
+                Err(e) => {
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Could not open GIF: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("无法打开 GIF：{e}"),
+                        crate::i18n::Locale::Tr => format!("GIF açılamadı: {e}"),
+                    };
+                    reject_gif_selection(&sh, msg);
+                }
             }
         }
     }
@@ -1456,9 +1497,17 @@ fn is_screen_busy(busy: bool, sending: bool) -> bool {
 
 fn busy_media_message(erasing: bool) -> &'static str {
     if erasing {
-        "Silme işlemi sürerken resim değiştirilemez."
+        crate::i18n::pick(
+            "Cannot change image while erasing dock memory.",
+            "正在清空底座闪存，暂不可更换图片。",
+            "Silme işlemi sürerken resim değiştirilemez.",
+        )
     } else {
-        "Gönderim sürerken resim değiştirilemez."
+        crate::i18n::pick(
+            "Cannot change image while upload is in progress.",
+            "正在上传到底座，暂不可更换图片。",
+            "Gönderim sürerken resim değiştirilemez.",
+        )
     }
 }
 
@@ -1537,7 +1586,14 @@ fn drop_file(sh: &Shell, path: &Path) {
         MediaDrop::Ignore => {}
         MediaDrop::Busy => sh.info(busy_media_message(g.get_erasing()), false),
         MediaDrop::Unsupported => {
-            sh.info("Yalnızca png, jpg ve gif dosyaları kullanılabilir.", true);
+            sh.info(
+                crate::i18n::pick(
+                    "Only PNG, JPG, and GIF files are supported.",
+                    "仅支持 PNG、JPG 与 GIF 格式文件。",
+                    "Yalnızca png, jpg ve gif dosyaları kullanılabilir.",
+                ),
+                true,
+            );
         }
         MediaDrop::Accept => choose_media(sh, path.to_string_lossy().into_owned()),
     }
@@ -1620,7 +1676,14 @@ pub fn on_status_unavailable(sh: &Shell) {
         w.global::<ScreenState>().set_erasing(false);
     }
     set_busy(sh, false, 0);
-    sh.info("Arka plan bağlantısı koptu; işlem yarıda kalmış olabilir.", true);
+    sh.info(
+        crate::i18n::pick(
+            "Background connection lost; the operation may have been interrupted.",
+            "后台服务连接已断开，操作可能未完成。",
+            "Arka plan bağlantısı koptu; işlem yarıda kalmış olabilir.",
+        ),
+        true,
+    );
 }
 
 /// Gönderim/silme sürerken ekran düzenlemeleri kilitlidir.
@@ -1727,17 +1790,26 @@ pub(super) fn sync_send(sh: &Shell) {
         match gif.as_ref() {
             Some(s) if g.get_gif_chosen() => {
                 if s.loading {
-                    (
-                        format!("{} · hesaplanıyor…", s.name),
-                        "hesaplanıyor…".into(),
-                    )
+                    let calc = crate::i18n::pick("analyzing…", "正在解析…", "hesaplanıyor…");
+                    (format!("{} · {calc}", s.name), calc.into())
                 } else if let Some(counts) = s.counts {
                     let count = counts[idx];
                     let ms = gif_estimate_for(s, counts)[idx];
-                    (
-                        format!("{} · {} kare", s.name, count),
-                        format!("{count} kare · {} sürer", view::duration_text(ms)),
-                    )
+                    let dur = view::duration_text(ms);
+                    match crate::i18n::locale() {
+                        crate::i18n::Locale::En => (
+                            format!("{} · {count} frames", s.name),
+                            format!("{count} frames · takes {dur}"),
+                        ),
+                        crate::i18n::Locale::ZhCn => (
+                            format!("{} · {count} 帧", s.name),
+                            format!("{count} 帧 · 耗时{dur}"),
+                        ),
+                        crate::i18n::Locale::Tr => (
+                            format!("{} · {count} kare", s.name),
+                            format!("{count} kare · {dur} sürer"),
+                        ),
+                    }
                 } else {
                     (String::new(), String::new())
                 }
@@ -1770,7 +1842,14 @@ fn submit(sh: &Rc<Shell>, req: PipeRequest) {
     ) {
         SubmitVerdict::Allow => {}
         SubmitVerdict::NoStand => {
-            sh.info("Stand bağlı değil; işlem gönderilmedi.", true);
+            sh.info(
+                crate::i18n::pick(
+                    "Dock disconnected; action was not sent.",
+                    "底座未连接，操作未发送。",
+                    "Stand bağlı değil; işlem gönderilmedi.",
+                ),
+                true,
+            );
             return;
         }
         SubmitVerdict::Busy | SubmitVerdict::NotReady => return,
@@ -1803,7 +1882,15 @@ fn transmit(sh: &Rc<Shell>, req: PipeRequest) {
     if !sh.stand_connected() {
         sh.screen.sending.set(false);
         set_busy(sh, false, 0);
-        set_result(sh, "Gönderilemedi: stand bağlı değil.", true);
+        set_result(
+            sh,
+            crate::i18n::pick(
+                "Upload failed: dock disconnected.",
+                "发送失败：底座未连接。",
+                "Gönderilemedi: stand bağlı değil.",
+            ),
+            true,
+        );
         return;
     }
     sh.screen
@@ -1821,21 +1908,45 @@ fn transmit(sh: &Rc<Shell>, req: PipeRequest) {
             Err(e) => match e.strip_prefix("onay_gerekli:") {
                 Some(n) => ask(
                     wear_ok(req),
-                    format!("Bugün {n} kez yazıldı; bellek yıpranıyor. Yine de gönderilsin mi?"),
+                    match crate::i18n::locale() {
+                        crate::i18n::Locale::En => {
+                            format!("Written {n} times today; flash memory wears over time. Send anyway?")
+                        }
+                        crate::i18n::Locale::ZhCn => {
+                            format!("今日已写入 {n} 次，频繁写入会损耗闪存寿命。确定继续发送？")
+                        }
+                        crate::i18n::Locale::Tr => {
+                            format!("Bugün {n} kez yazıldı; bellek yıpranıyor. Yine de gönderilsin mi?")
+                        }
+                    },
                 ),
                 None => {
                     set_busy(sh, false, 0);
-                    set_result(sh, &format!("Gönderilemedi: {e}"), true);
+                    let msg = match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!("Upload failed: {e}"),
+                        crate::i18n::Locale::ZhCn => format!("发送失败：{e}"),
+                        crate::i18n::Locale::Tr => format!("Gönderilemedi: {e}"),
+                    };
+                    set_result(sh, &msg, true);
                 }
             },
-            Ok(d) if d["unchanged"] == true => ask(
-                force_same(req),
-                format!(
-                    "Bu içerik zaten gönderilmişti, yazılmadı (bugün {} yazma). Yine de \
-                     gönderilsin mi?",
-                    sh.screen.writes_today.get()
-                ),
-            ),
+            Ok(d) if d["unchanged"] == true => {
+                let today = sh.screen.writes_today.get();
+                ask(
+                    force_same(req),
+                    match crate::i18n::locale() {
+                        crate::i18n::Locale::En => format!(
+                            "This content was already uploaded and was skipped ({today} writes today). Send anyway?"
+                        ),
+                        crate::i18n::Locale::ZhCn => format!(
+                            "底座上已是相同内容，本次已跳过写入（今日已写 {today} 次）。确定重新发送？"
+                        ),
+                        crate::i18n::Locale::Tr => format!(
+                            "Bu içerik zaten gönderilmişti, yazılmadı (bugün {today} yazma). Yine de gönderilsin mi?"
+                        ),
+                    },
+                )
+            }
             Ok(d) => {
                 let warnings: Vec<String> =
                     serde_json::from_value(d["warnings"].clone()).unwrap_or_default();
@@ -1898,9 +2009,13 @@ fn apply_status(sh: &Shell, st: ScreenStatus) {
     finish_status_sync(sh, &win);
     if finished && st.error.is_none() {
         let done = if erased {
-            "Ekran temizlendi."
+            crate::i18n::pick("Screen cleared.", "底座屏幕已清空。", "Ekran temizlendi.")
         } else {
-            "✓ Gönderildi. Standın tuşuyla resim ekranına geçin."
+            crate::i18n::pick(
+                "✓ Sent. Press the dock button to switch to the image screen.",
+                "✓ 已发送。按底座底部按键可切换到自定义画面。",
+                "✓ Gönderildi. Standın tuşuyla resim ekranına geçin.",
+            )
         };
         set_result(sh, done, false);
     }
@@ -1909,10 +2024,17 @@ fn apply_status(sh: &Shell, st: ScreenStatus) {
 }
 
 fn write_info(st: &ScreenStatus) -> String {
-    format!(
-        "Bugün {} yazma · toplam {}.",
-        st.writes_today, st.writes_total
-    )
+    match crate::i18n::locale() {
+        crate::i18n::Locale::En => {
+            format!("{} writes today · {} total.", st.writes_today, st.writes_total)
+        }
+        crate::i18n::Locale::ZhCn => {
+            format!("今日已写 {} 次 · 累计 {} 次。", st.writes_today, st.writes_total)
+        }
+        crate::i18n::Locale::Tr => {
+            format!("Bugün {} yazma · toplam {}.", st.writes_today, st.writes_total)
+        }
+    }
 }
 
 /// Küçük resimleri yalnızca dosyalar değiştiyse yeniden okur.
@@ -2134,29 +2256,7 @@ mod tests {
         assert_eq!(gif_done_action(1, true), GifDoneAction::RejectLocked);
     }
 
-    thread_local! {
-        static TEST_WIN: RefCell<Option<Rc<slint::platform::software_renderer::MinimalSoftwareWindow>>> =
-            const { RefCell::new(None) };
-    }
-
-    struct TestPlatform;
-
-    impl slint::platform::Platform for TestPlatform {
-        fn create_window_adapter(
-            &self,
-        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
-            let win = slint::platform::software_renderer::MinimalSoftwareWindow::new(
-                slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
-            );
-            win.set_size(slint::PhysicalSize::new(960, 640));
-            TEST_WIN.with(|w| *w.borrow_mut() = Some(win.clone()));
-            Ok(win)
-        }
-    }
-
-    fn init_test_platform() {
-        let _ = slint::platform::set_platform(Box::new(TestPlatform));
-    }
+    use super::super::test_platform::init as init_test_platform;
 
     fn test_shell_with_pipe(win: &AppWindow, pipe_name: String) -> Rc<Shell> {
         use super::super::bridge::Bridge;

@@ -1005,6 +1005,7 @@ pub fn build_set_dpi(
         &Options1Change {
             active_stage: active,
             stages: stage.map(|_| stages.clone()),
+            ..Default::default()
         },
     )
     .map_err(err_text)?;
@@ -2890,7 +2891,7 @@ mod tests {
         let r = reply_212();
         let (plan, stages, active) = build_set_dpi(&r, Some((1, 1000)), None).unwrap();
         assert!(plan.changed);
-        assert_eq!(stages, vec![400, 1000, 1200, 1600, 2400, 3200]);
+        assert_eq!(stages, vec![400, 1000, 1200, 1600, 2400, 3200, 0, 0]);
         assert_eq!(active, 1);
         assert_eq!(plan.packet.0[10..12], 1000u16.to_le_bytes());
         assert_eq!(plan.packet.0[26..28], 1000u16.to_le_bytes());
@@ -2899,10 +2900,13 @@ mod tests {
         // Aynı değer: gönderilmez.
         let (plan, _, _) = build_set_dpi(&r, Some((0, 400)), Some(1)).unwrap();
         assert!(!plan.changed);
-        assert!(build_set_dpi(&r, Some((6, 400)), None)
+        // Kapalı fiziksel yuva 6 etkinleştirilebilir; 8 kademe sınırının dışı reddedilir.
+        let (plan, stages6, _) = build_set_dpi(&r, Some((6, 400)), None).unwrap();
+        assert!(plan.changed && stages6[6] == 400);
+        assert!(build_set_dpi(&r, Some((8, 400)), None)
             .unwrap_err()
             .0
-            .contains("kademe 6 yok"));
+            .contains("kademe 8 yok"));
         assert!(build_set_dpi(&r, Some((0, 42050)), None).is_err());
         assert!(build_set_dpi(&r, None, Some(6)).is_err());
         assert!(build_set_dpi(&r, None, None).is_err());

@@ -1,18 +1,20 @@
 // "Fare" sayfası (tasarım §4.2, §7 sözlük, maket): DPI düzeyleri ve tepki ayarları.
 import { Theme } from "../theme.slint";
 import { ShellState } from "../state.slint";
-import { Button, ComboBox, FocusRing, Icon, IconButton, Segmented, Slider, SpinBox, Toggle } from "../widgets.slint";
-import { Card, LoadingNote, PageBody, PageHeader, ProfileStrip, RadioDot, SettingRow } from "../kit.slint";
+import { Button, FocusRing, Icon, IconButton, Segmented, Slider, SpinBox, Toggle } from "../widgets.slint";
+import { Card, EmptyProfilesNote, LoadingNote, PageBody, PageHeader, ProfilePicker, ProfileStrip, RadioDot, SettingRow } from "../kit.slint";
 
 export struct StageRow {
     dpi: int,
     // Parçalı kaydırıcı konumu (0..=1000).
     pos: int,
+    slot-enabled: bool,
 }
 
 // "Fare" sayfasının durumu. Rust (`ui/mouse_page.rs`) doldurur; kullanıcı değişiklikleri
 // geri çağrılarla Rust'a gider, Rust yuvarlayıp değerleri geri yazar.
 export global MouseState {
+    in property <bool> loaded: false;
     in property <bool> ready: false;
     in property <[string]> profile-names;
     in-out property <int> profile-index: 0;
@@ -35,6 +37,7 @@ export global MouseState {
     callback stage-draft(int, string);
     callback stage-slid(int, int);
     callback stage-activated(int);
+    callback stage-enabled(int);
     callback stage-added();
     callback stage-removed(int);
     callback rate-selected(int);
@@ -52,11 +55,13 @@ component StageItem inherits Rectangle {
     in property <int> index;
     in-out property <int> dpi;
     in property <int> pos;
+    in property <bool> slot-enabled: true;
     in property <bool> active;
     in property <bool> enabled: true;
     in property <bool> can-remove: true;
     in property <int> tier: 0;
     callback activated();
+    callback slot-enable();
     callback slid(int);
     callback dpi-edited(int);
     callback dpi-draft(string);
@@ -67,7 +72,7 @@ component StageItem inherits Rectangle {
 
     min-height: root.tier >= 2 ? 60px : root.tier == 1 ? 52px : 44px;
     border-radius: Theme.radius;
-    background: root.active ? Theme.selected : transparent;
+    background: root.active && root.slot-enabled ? Theme.selected : transparent;
 
     HorizontalLayout {
         padding-left: root.tier >= 2 ? 12px : 8px;
@@ -78,9 +83,9 @@ component StageItem inherits Rectangle {
             horizontal-stretch: 0;
             alignment: center;
             RadioDot {
-                label: "Düzey \{root.index + 1}";
-                checked: root.active;
-                enabled: root.enabled;
+                label: @tr("Stage {}", root.index + 1);
+                checked: root.active && root.slot-enabled;
+                enabled: root.enabled && root.slot-enabled;
                 tier: root.tier;
                 clicked => { root.activated(); }
             }
@@ -92,29 +97,31 @@ component StageItem inherits Rectangle {
             Text {
                 width: 100%;
                 height: 100%;
-                text: "Düzey \{root.index + 1}";
-                color: root.enabled ? Theme.fg : Theme.muted;
+                text: @tr("Stage {}", root.index + 1);
+                color: root.enabled && root.slot-enabled ? Theme.fg : Theme.muted;
                 font-size: Theme.text-for(root.tier);
-                font-weight: root.active ? 600 : 400;
+                font-weight: root.active && root.slot-enabled ? 600 : 400;
                 vertical-alignment: center;
                 overflow: elide;
             }
             TouchArea {
-                enabled: root.enabled;
-                mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+                enabled: root.enabled && root.slot-enabled;
+                mouse-cursor: root.enabled && root.slot-enabled ? MouseCursor.pointer : MouseCursor.default;
                 clicked => { root.activated(); }
             }
         }
 
-        VerticalLayout {
+        Rectangle {
             horizontal-stretch: 1;
-            alignment: center;
             sl := Slider {
-                label: "Düzey \{root.index + 1} DPI";
+                y: (parent.height - self.height) / 2;
+                width: 100%;
+                visible: root.slot-enabled;
+                label: @tr("Stage {} DPI", root.index + 1);
                 minimum: 0;
                 maximum: 1000;
                 step: 1;
-                enabled: root.enabled;
+                enabled: root.enabled && root.slot-enabled;
                 tier: root.tier;
                 value: root.pos;
                 released(v) => {
@@ -122,9 +129,17 @@ component StageItem inherits Rectangle {
                     self.value = root.pos;
                 }
             }
+            if !root.slot-enabled: Text {
+                width: 100%;
+                height: 100%;
+                text: @tr("Disabled");
+                color: Theme.muted;
+                font-size: Theme.hint-for(root.tier);
+                vertical-alignment: center;
+            }
         }
 
-        VerticalLayout {
+        if root.slot-enabled: VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
             SpinBox {
@@ -132,7 +147,7 @@ component StageItem inherits Rectangle {
                 horizontal-stretch: 0;
                 steppers: false;
                 tier: root.tier;
-                label: "Düzey \{root.index + 1} DPI";
+                label: @tr("Stage {} DPI", root.index + 1);
                 minimum: 50;
                 maximum: 42000;
                 step-size: 50;
@@ -146,12 +161,19 @@ component StageItem inherits Rectangle {
         VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
-            IconButton {
+            if root.slot-enabled: IconButton {
                 icon: "\u{e74d}";
-                label: "Düzey \{root.index + 1}: sil";
+                label: @tr("Stage {}: remove", root.index + 1);
                 enabled: root.enabled && root.can-remove;
                 tier: root.tier;
                 clicked => { root.removed(); }
+            }
+            if !root.slot-enabled: IconButton {
+                icon: "\u{e710}";
+                label: @tr("Stage {}: enable", root.index + 1);
+                enabled: root.enabled;
+                tier: root.tier;
+                clicked => { root.slot-enable(); }
             }
         }
     }
@@ -171,7 +193,7 @@ component AddStageButton inherits Rectangle {
     forward-focus: fs;
     accessible-role: button;
     accessible-enabled: root.enabled;
-    accessible-label: "Düzey ekle";
+    accessible-label: @tr("Add stage");
     accessible-action-default => { touch.clicked(); }
 
     HorizontalLayout {
@@ -184,7 +206,7 @@ component AddStageButton inherits Rectangle {
             accessible-role: none;
         }
         Text {
-            text: "Düzey ekle";
+            text: @tr("Add stage");
             color: root.enabled ? Theme.accent : Theme.muted.with-alpha(0.6);
             font-size: Theme.text-for(root.tier);
             vertical-alignment: center;
@@ -233,21 +255,12 @@ export component MousePage inherits Rectangle {
 
     body := PageBody {
         header := PageHeader {
-            title: "Fare";
-            subtitle: "Hassasiyet ve tepki ayarları. Değişiklikler kendiliğinden uygulanır.";
+            title: @tr("Mouse");
+            subtitle: @tr("Sensitivity and response settings. Changes are applied automatically.");
             tier: body.tier;
 
-            Text {
-                text: "Düzenlenen profil";
-                color: Theme.muted;
-                font-size: Theme.hint-for(body.tier);
-                vertical-alignment: center;
-            }
-            ComboBox {
-                width: body.wider ? 240px : body.wide ? 210px : 180px;
-                horizontal-stretch: 0;
+            ProfilePicker {
                 tier: body.tier;
-                label: "Düzenlenen profil";
                 model: MouseState.profile-names;
                 current-index <=> MouseState.profile-index;
                 enabled: MouseState.ready;
@@ -257,7 +270,8 @@ export component MousePage inherits Rectangle {
 
         if ShellState.strip-text != "": ProfileStrip { tier: body.tier; }
 
-        if !MouseState.ready: LoadingNote { }
+        if !MouseState.loaded: LoadingNote { }
+        if MouseState.loaded && !MouseState.ready: EmptyProfilesNote { }
 
         // Geniş kademede iki sütun (%47 Hassasiyet / %53 Tepki: 1280 px'te de etiketler sarmaz),
         // dar pencerede alt alta. Tek örnekler x/y/width ile taşınır; odak ve sayı kutusu korunur.
@@ -279,8 +293,8 @@ export component MousePage inherits Rectangle {
                 height: parent.dpi-h;
                 tier: body.tier;
                 fill: body.wide;
-                title: "Hassasiyet (DPI)";
-                note: "En fazla 8 düzey · işaretli olan şu an kullanılır";
+                title: @tr("Sensitivity (DPI)");
+                note: @tr("Up to 8 stages · checked stage is active");
 
                 Rectangle {
                     height: 1px;
@@ -300,11 +314,13 @@ export component MousePage inherits Rectangle {
                         index: i;
                         dpi <=> row.dpi;
                         pos: row.pos;
+                        slot-enabled: row.slot-enabled;
                         active: MouseState.active-stage == i;
                         enabled: MouseState.ready;
                         can-remove: MouseState.can-remove-stage;
                         tier: body.tier;
                         activated => { MouseState.stage-activated(i); }
+                        slot-enable => { MouseState.stage-enabled(i); }
                         slid(p) => { MouseState.stage-slid(i, p); }
                         dpi-edited(v) => { MouseState.stage-changed(i, v); }
                         dpi-draft(t) => { MouseState.stage-draft(i, t); }
@@ -331,19 +347,19 @@ export component MousePage inherits Rectangle {
                 height: parent.resp-h;
                 tier: body.tier;
                 fill: body.wide;
-                title: "Tepki";
+                title: @tr("Response");
 
                 SettingRow {
                     vertical-stretch: body.wide ? 1 : 0;
-                    label: "Güncelleme hızı (Hz)";
-                    help: "Farenin konumu saniyede kaç kez bildirilir. Yüksek = daha akıcı, pil daha çabuk biter.";
+                    label: @tr("Polling rate (Hz)");
+                    help: @tr("How often cursor position is reported per second. Higher = smoother, drains battery faster.");
                     enabled: MouseState.ready;
                     tier: body.tier;
 
                     VerticalLayout {
                         alignment: center;
                         Segmented {
-                            label: "Güncelleme hızı (Hz)";
+                            label: @tr("Polling rate (Hz)");
                             model: ["125", "250", "500", "1k", "2k", "4k", "8k"];
                             current-index <=> MouseState.rate-index;
                             enabled: MouseState.ready;
@@ -355,8 +371,8 @@ export component MousePage inherits Rectangle {
 
                 SettingRow {
                     vertical-stretch: body.wide ? 1 : 0;
-                    label: "Tıklama gecikmesi";
-                    help: "Çift tıklama sorunu olursa artırın. Düşük = daha hızlı tepki.";
+                    label: @tr("Click debounce");
+                    help: @tr("Increase if double-clicking occurs. Lower = faster response.");
                     enabled: MouseState.ready;
                     tier: body.tier;
 
@@ -366,7 +382,7 @@ export component MousePage inherits Rectangle {
                             width: body.wider ? 280px : body.wide ? 220px : 250px;
                             spacing: 8px;
                             Slider {
-                                label: "Tıklama gecikmesi (ms)";
+                                label: @tr("Click debounce (ms)");
                                 minimum: 2;
                                 maximum: 10;
                                 step: 1;
@@ -389,16 +405,16 @@ export component MousePage inherits Rectangle {
 
                 SettingRow {
                     vertical-stretch: body.wide ? 1 : 0;
-                    label: "Kaldırma yüksekliği";
-                    help: "Fare havaya kalkınca imlecin kaç mm'de durduğu. Düşük önerilir.";
+                    label: @tr("Lift-off distance");
+                    help: @tr("Height at which tracking stops when lifting the mouse. Low is recommended.");
                     enabled: MouseState.ready;
                     tier: body.tier;
 
                     VerticalLayout {
                         alignment: center;
                         Segmented {
-                            label: "Kaldırma yüksekliği";
-                            model: ["Düşük", "Orta", "Yüksek"];
+                            label: @tr("Lift-off distance");
+                            model: [@tr("Low"), @tr("Medium"), @tr("High")];
                             current-index <=> MouseState.lift-index;
                             enabled: MouseState.ready;
                             tier: body.tier;
@@ -409,15 +425,15 @@ export component MousePage inherits Rectangle {
 
                 SettingRow {
                     vertical-stretch: body.wide ? 1 : 0;
-                    label: "Düz çizgi desteği";
-                    help: "Hafif eğri hareketleri düzeltir. Oyunlarda kapalı tutun.";
+                    label: @tr("Angle snapping");
+                    help: @tr("Straightens slightly curved strokes. Keep off for gaming.");
                     enabled: MouseState.ready;
                     tier: body.tier;
 
                     VerticalLayout {
                         alignment: center;
                         Toggle {
-                            label: "Düz çizgi desteği";
+                            label: @tr("Angle snapping");
                             checked <=> MouseState.angle-snap;
                             enabled: MouseState.ready;
                             tier: body.tier;
@@ -428,8 +444,8 @@ export component MousePage inherits Rectangle {
 
                 SettingRow {
                     vertical-stretch: body.wide ? 1 : 0;
-                    label: "Boşta uyku süresi (2.4G)";
-                    help: MouseState.sleep-set ? "Fare bu süre sonra uyur." : "Fare kendi değerini kullanır.";
+                    label: @tr("Idle sleep timeout (2.4G)");
+                    help: MouseState.sleep-set ? @tr("Mouse sleeps after this idle duration.") : @tr("Uses the mouse's own value.");
                     enabled: MouseState.ready;
                     tier: body.tier;
 
@@ -439,7 +455,7 @@ export component MousePage inherits Rectangle {
                             width: body.wider ? 108px : 96px;
                             horizontal-stretch: 0;
                             tier: body.tier;
-                            label: "Boşta uyku süresi (saniye)";
+                            label: @tr("Idle sleep timeout (seconds)");
                             minimum: 0;
                             maximum: 3600;
                             step-size: 10;
@@ -450,7 +466,7 @@ export component MousePage inherits Rectangle {
                         }
                     }
                     if MouseState.sleep-set: Text {
-                        text: "sn · 0 = hiç uyuma";
+                        text: @tr("sec · 0 = never sleep");
                         color: Theme.muted;
                         font-size: Theme.hint-for(body.tier);
                         vertical-alignment: center;
@@ -458,7 +474,7 @@ export component MousePage inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         Toggle {
-                            label: "Boşta uyku süresi (2.4G)";
+                            label: @tr("Idle sleep timeout (2.4G)");
                             checked <=> MouseState.sleep-set;
                             enabled: MouseState.ready;
                             tier: body.tier;
@@ -475,16 +491,25 @@ export component MousePage inherits Rectangle {
             }
         }
 
-        // Sayfa sonu: fareden yeniden okuma.
+        // Sayfa sonu: fareden yeniden okuma (boş profilde de etkin) ve yeni profil kısayolu.
         HorizontalLayout {
             alignment: start;
+            spacing: 8px;
             read-btn := Button {
                 icon: "\u{E72C}";
-                text: MouseState.reading ? "Okunuyor…" : "Ayarları fareden yeniden oku";
+                text: MouseState.reading ? @tr("Reading…")
+                    : MouseState.ready ? @tr("Re-read settings from mouse") : @tr("Read settings from mouse");
                 flat: true;
                 tier: body.tier;
-                enabled: MouseState.ready && ShellState.connected && !MouseState.reading;
+                enabled: MouseState.loaded && ShellState.connected && !MouseState.reading;
                 clicked => { MouseState.read-clicked(); }
+            }
+            if MouseState.loaded && !MouseState.ready: Button {
+                icon: "\u{E710}";
+                text: @tr("Create new profile →");
+                flat: true;
+                tier: body.tier;
+                clicked => { ShellState.select-page(3); }
             }
         }
     }

@@ -194,7 +194,7 @@ pub(crate) fn apply(pencere: &AppWindow) {
 mod tests {
     use super::*;
     use crate::ui::{AppWindow, BatteryState, KeyRow, KeysState, ScreenState, ShellState};
-    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
+    use slint::platform::software_renderer::Rgb565Pixel;
     use slint::platform::{Key, WindowEvent};
     use slint::{LogicalPosition, ModelRc, PhysicalSize, VecModel};
     use std::cell::{Cell, RefCell};
@@ -251,37 +251,10 @@ mod tests {
         );
     }
 
-    thread_local! {
-        static TEST_WIN: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
-    }
-
-    struct LocalPlatform;
-
-    impl slint::platform::Platform for LocalPlatform {
-        fn create_window_adapter(
-            &self,
-        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
-            let win = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
-            win.set_size(PhysicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT));
-            TEST_WIN.with(|w| *w.borrow_mut() = Some(win.clone()));
-            Ok(win)
-        }
-    }
+    use super::super::test_platform::{init_with_size, render, TEST_WIN};
 
     fn init_platform() {
-        let _ = slint::platform::set_platform(Box::new(LocalPlatform));
-    }
-
-    fn render(buf: &mut [Rgb565Pixel], stride: usize) {
-        slint::platform::update_timers_and_animations();
-        TEST_WIN.with(|w| {
-            if let Some(win) = w.borrow().as_ref() {
-                win.draw_if_needed(|renderer| {
-                    renderer.render(buf, stride);
-                });
-            }
-        });
-        slint::platform::update_timers_and_animations();
+        init_with_size(DEFAULT_WIDTH, DEFAULT_HEIGHT);
     }
 
     fn press_key(win: &AppWindow, key: slint::SharedString, buf: &mut [Rgb565Pixel], stride: usize) {

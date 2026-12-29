@@ -111,46 +111,130 @@ fn expect_cmd(r: &[u8; 64], cmd: u8) -> Result<(), DecodeError> {
 }
 
 /// DPI kademeleri (MOUSE_GET_OPTIONPARAM1 cevabı).
+pub const DPI_MIN: u32 = 50;
+pub const DPI_MAX: u32 = 42_000;
+pub const DPI_STEP: u32 = 50;
+pub const MAX_DPI_STAGES: usize = 8;
+
+/// Fabrika varsayılan kademe renkleri (`212` `[40..64]`).
+pub const DEFAULT_STAGE_COLORS: [[u8; 3]; MAX_DPI_STAGES] = [
+    [0xFF, 0x00, 0x00],
+    [0x00, 0xFF, 0x00],
+    [0x00, 0x00, 0xFF],
+    [0x00, 0xFF, 0xFF],
+    [0xFF, 0xFF, 0x00],
+    [0xFF, 0x00, 0xFF],
+    [0xFF, 0x00, 0xFF],
+    [0xFF, 0xFF, 0xFF],
+];
+
+/// Etkin (sıfır olmayan) bir DPI değeri geçerli mi?
+pub fn is_valid_dpi_value(v: u32) -> bool {
+    (DPI_MIN..=DPI_MAX).contains(&v) && v.is_multiple_of(DPI_STEP)
+}
+
+/// Fiziksel yuva DPI değeri geçerli mi (`0` = kapalı boşluk, aksi halde `50..=42000` ve `50`'nin katı).
+pub fn is_valid_slot_dpi(v: u32) -> bool {
+    v == 0 || is_valid_dpi_value(v)
+}
+
+/// Kullanıcı girişini en yakın `50` katına yuvarlar ve `50..=42000` aralığına kırpar (`0` asla kapalıya dönmez).
+pub fn round_dpi(v: u32) -> u32 {
+    ((v.saturating_add(DPI_STEP / 2 - 1) / DPI_STEP) * DPI_STEP).clamp(DPI_MIN, DPI_MAX)
+}
+
+/// Sınır sonrası yapılandırma değerini doğrular: `0` kapalı yuvayı korur, sıfır olmayanı `round_dpi` ile düzeltir.
+pub fn sanitize_slot_dpi(v: u32) -> u32 {
+    if v == 0 {
+        0
+    } else {
+        round_dpi(v)
+    }
+}
+
+/// İlk etkin (sıfır olmayan) fiziksel DPI yuvasının dizini.
+pub fn first_enabled_stage(stages: &[u32]) -> Option<u8> {
+    stages
+        .iter()
+        .position(|&v| v != 0)
+        .and_then(|i| u8::try_from(i).ok())
+}
+
+/// Etkin (sıfır olmayan) fiziksel DPI yuvası sayısı.
+pub fn enabled_stage_count(stages: &[u32]) -> usize {
+    stages.iter().filter(|&&v| v != 0).count()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DpiStages {
     pub profile: u8,
-    /// Etkin kademe (0 tabanlı).
+    /// Etkin fiziksel kademe (0 tabanlı, her zaman sıfır olmayan bir yuvayı gösterir).
     pub active: u8,
     pub max_stages: u8,
-    /// `r[8..24]` u16 LE; 0 olanlar dahil değil.
+    /// `r[8..24]` u16 LE (`0..max_stages`); `0` kapalı fiziksel yuva, `50..=42000` etkin X DPI.
     pub stages: Vec<u32>,
+    /// `r[24..40]` u16 LE (`0..max_stages`); `0` kapalı fiziksel yuva, `50..=42000` etkin Y DPI.
+    pub stages_y: Vec<u32>,
+    /// `r[40..64]` 8 fiziksel yuvanın RGB renkleri.
+    pub colors: [[u8; 3]; MAX_DPI_STAGES],
 }
 
 pub fn decode_dpi(r: &[u8; 64]) -> Result<DpiStages, DecodeError> {
     expect_cmd(r, MOUSE_GET_OPTIONPARAM1)?;
-    if !(1..=8).contains(&r[3]) {
+    if r[8..].iter().all(|&b| b == 0) {
+        return Err(DecodeError::OutOfRange("yalnızca komut yankısı, veri yok"));
+    }
+    if r[1] > PROFILE_MAX {
+        return Err(DecodeError::OutOfRange("profil"));
+    }
+    if !(1..=MAX_DPI_STAGES as u8).contains(&r[3]) {
         return Err(DecodeError::OutOfRange("kademe üst sınırı"));
     }
-    // Kademeler bitişiktir: ilk 0'da liste biter, sonrasında sıfırdan farklı değer olamaz.
-    let mut stages = Vec::new();
-    let mut ended = false;
-    for i in 0..8 {
-        let v = u32::from(u16::from_le_bytes([r[8 + 2 * i], r[9 + 2 * i]]));
-        if v == 0 {
-            ended = true;
+    let max = usize::from(r[3]);
+    let mut stages = Vec::with_capacity(max);
+    let mut stages_y = Vec::with_capacity(max);
+    for i in 0..MAX_DPI_STAGES {
+        let x = u32::from(u16::from_le_bytes([r[8 + 2 * i], r[9 + 2 * i]]));
+        let raw_y = u32::from(u16::from_le_bytes([r[24 + 2 * i], r[25 + 2 * i]]));
+        if i >= max {
+            if x != 0 || raw_y != 0 {
+                return Err(DecodeError::OutOfRange("kademe sayısı üst sınırı aşıyor"));
+            }
             continue;
         }
-        if ended || !(50..=42000).contains(&v) || v % 50 != 0 {
+        if x == 0 {
+            if raw_y != 0 {
+                return Err(DecodeError::OutOfRange("DPI değeri"));
+            }
+            stages.push(0);
+            stages_y.push(0);
+            continue;
+        }
+        let y = if raw_y == 0 { x } else { raw_y };
+        if !is_valid_dpi_value(x) || !is_valid_dpi_value(y) {
             return Err(DecodeError::OutOfRange("DPI değeri"));
         }
-        stages.push(v);
+        stages.push(x);
+        stages_y.push(y);
     }
-    if stages.len() > usize::from(r[3]) {
-        return Err(DecodeError::OutOfRange("kademe sayısı üst sınırı aşıyor"));
+    if enabled_stage_count(&stages) == 0 {
+        return Err(DecodeError::OutOfRange("DPI değeri"));
     }
-    if usize::from(r[2]) >= stages.len() {
+    let active_idx = usize::from(r[2]);
+    if active_idx >= stages.len() || stages[active_idx] == 0 {
         return Err(DecodeError::OutOfRange("etkin DPI kademesi"));
+    }
+    let mut colors = [[0u8; 3]; MAX_DPI_STAGES];
+    for (i, slot) in colors.iter_mut().enumerate() {
+        slot.copy_from_slice(&r[40 + 3 * i..43 + 3 * i]);
     }
     Ok(DpiStages {
         profile: r[1],
         active: r[2],
         max_stages: r[3],
         stages,
+        stages_y,
+        colors,
     })
 }
 
@@ -411,7 +495,18 @@ mod tests {
             }
             r
         };
-        assert!(decode_dpi(&with(&[400, 0, 800], 0, 8)).is_err());
+        // Sparse physical gaps (0 followed by enabled stages) are valid on Pan1080 / AJ159 APEX.
+        let sparse = decode_dpi(&with(&[0, 800, 1000, 0, 0, 0, 0, 0], 2, 8)).unwrap();
+        assert_eq!(sparse.stages, vec![0, 800, 1000, 0, 0, 0, 0, 0]);
+        assert_eq!(sparse.stages_y, vec![0, 800, 1000, 0, 0, 0, 0, 0]);
+        assert_eq!(sparse.active, 2);
+        // Active stage pointing to a 0 gap or all-zero stage table is rejected.
+        assert_eq!(
+            decode_dpi(&with(&[0, 800, 1000, 0, 0, 0, 0, 0], 0, 8)),
+            Err(DecodeError::OutOfRange("etkin DPI kademesi"))
+        );
+        assert!(decode_dpi(&with(&[0, 0, 0, 0], 0, 4)).is_err());
+        assert!(decode_dpi(&with(&[400, 0, 800], 2, 8)).is_ok());
         assert!(decode_dpi(&with(&[400, 800], 0, 0)).is_err());
         assert!(decode_dpi(&with(&[400, 800], 0, 9)).is_err());
         // Kademe sayısı üst sınırı aşamaz.
@@ -436,8 +531,27 @@ mod tests {
     #[test]
     fn dpi_real_answer() {
         let d = decode_dpi(&real_212()).unwrap();
-        assert_eq!(d.stages, vec![400, 800, 1200, 1600, 2400, 3200]);
+        assert_eq!(d.stages, vec![400, 800, 1200, 1600, 2400, 3200, 0, 0]);
+        assert_eq!(d.stages_y, vec![400, 800, 1200, 1600, 2400, 3200, 0, 0]);
         assert_eq!((d.profile, d.active, d.max_stages), (0, 1, 8));
+        assert_eq!(d.colors[0], [0xFF, 0x3B, 0x30]);
+
+        // Exact live AJ159 APEX 3151:5007 (F1 ID 1759) sparse 212 capture.
+        let mut live = [0u8; 64];
+        live[..8].copy_from_slice(&[212, 0, 2, 8, 0, 0, 0, 43]);
+        for (i, dpi) in [0u16, 800, 1000, 0, 0, 0, 0, 0].into_iter().enumerate() {
+            let b = dpi.to_le_bytes();
+            live[8 + 2 * i..10 + 2 * i].copy_from_slice(&b);
+            live[24 + 2 * i..26 + 2 * i].copy_from_slice(&b);
+        }
+        for (i, rgb) in DEFAULT_STAGE_COLORS.into_iter().enumerate() {
+            live[40 + 3 * i..43 + 3 * i].copy_from_slice(&rgb);
+        }
+        let d_live = decode_dpi(&live).unwrap();
+        assert_eq!((d_live.profile, d_live.active, d_live.max_stages), (0, 2, 8));
+        assert_eq!(d_live.stages, vec![0, 800, 1000, 0, 0, 0, 0, 0]);
+        assert_eq!(d_live.stages_y, vec![0, 800, 1000, 0, 0, 0, 0, 0]);
+        assert_eq!(d_live.colors, DEFAULT_STAGE_COLORS);
     }
 
     #[test]

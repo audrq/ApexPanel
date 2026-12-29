@@ -38,8 +38,14 @@ pub(crate) fn run(mode: SetupMode, source: &Path) -> Result<(), String> {
         let _ = std::env::set_current_dir(std::env::temp_dir());
     }
 
-    let win = SetupWindow::new().map_err(|e| format!("Kurulum penceresi açılamadı: {e}"))?;
-    crate::ui::apply_fonts(&win.global::<Theme>());
+    let win = SetupWindow::new().map_err(|e| match crate::i18n::locale() {
+        crate::i18n::Locale::En => format!("Could not open setup window: {e}"),
+        crate::i18n::Locale::ZhCn => format!("无法打开安装向导窗口：{e}"),
+        crate::i18n::Locale::Tr => format!("Kurulum penceresi açılamadı: {e}"),
+    })?;
+    let loc = crate::i18n::locale();
+    let _ = slint::select_bundled_translation(loc.slint_code());
+    crate::ui::apply_fonts_for(&win.global::<Theme>(), loc);
     crate::ui::pencere_simgesi(&win);
     disable_resize(&win);
 
@@ -185,8 +191,11 @@ pub(crate) fn run(mode: SetupMode, source: &Path) -> Result<(), String> {
         });
     }
 
-    win.show()
-        .map_err(|e| format!("Kurulum penceresi gösterilemedi: {e}"))?;
+    win.show().map_err(|e| match crate::i18n::locale() {
+        crate::i18n::Locale::En => format!("Could not show setup window: {e}"),
+        crate::i18n::Locale::ZhCn => format!("无法显示安装向导窗口：{e}"),
+        crate::i18n::Locale::Tr => format!("Kurulum penceresi gösterilemedi: {e}"),
+    })?;
     let _ = slint::run_event_loop();
     let _ = win.hide();
     drop(driver_timer);

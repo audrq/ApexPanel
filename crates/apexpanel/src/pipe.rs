@@ -251,7 +251,11 @@ where
         }
         let resp = match serde_json::from_slice::<PipeRequest>(&line) {
             Ok(req) => handler(req),
-            Err(_) => PipeResponse::err("geçersiz istek"),
+            Err(_) => PipeResponse::err(crate::i18n::pick(
+                "invalid request",
+                "无效的请求",
+                "geçersiz istek",
+            )),
         };
         let mut out = serde_json::to_vec(&resp).unwrap_or_default();
         out.push(b'\n');
@@ -348,6 +352,78 @@ mod tests {
         let resp: PipeResponse = serde_json::from_str(reply.trim_end()).unwrap();
         assert!(!resp.ok);
 
+        srv.stop();
+    }
+
+    #[test]
+    fn slow_fragmented_reads_and_abrupt_client_disconnect_recover() {
+        struct Trickle<'a> {
+            data: &'a [u8],
+            pos: usize,
+            step: usize,
+            fail_at: Option<usize>,
+        }
+        impl Read for Trickle<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                if self.fail_at.is_some_and(|f| self.pos >= f) {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "disconnected"));
+                }
+                if self.pos >= self.data.len() {
+                    return Ok(0);
+                }
+                let n = (self.data.len() - self.pos).min(self.step).min(out.len());
+                out[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let mut payload = vec![b'x'; 24 * 1024];
+        payload.push(b'\n');
+        let mut buf = Vec::new();
+        let mut ok_reader = Trickle {
+            data: &payload,
+            pos: 0,
+            step: 37,
+            fail_at: None,
+        };
+        match read_line(&mut ok_reader, &mut buf) {
+            Line::Got(l) => assert_eq!(l.len(), 24 * 1024),
+            _ => panic!("parçalı okuma tam satır döndürmeli"),
+        }
+
+        let mut broken = Trickle {
+            data: b"{\"cmd\":\"status\"",
+            pos: 0,
+            step: 3,
+            fail_at: Some(9),
+        };
+        buf.clear();
+        assert!(matches!(read_line(&mut broken, &mut buf), Line::Eof));
+
+        // Gerçek boruda yarıda kopan istemciden sonra sonraki istemci sorunsuz hizmet alır.
+        let name = format!(r"\\.\pipe\ApexPanel-disc-{}", std::process::id());
+        let mut srv = spawn(&name, |_| PipeResponse::ok_empty()).unwrap();
+        {
+            let mut f = (0..50)
+                .find_map(|_| {
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&name)
+                        .ok()
+                        .or_else(|| {
+                            std::thread::sleep(Duration::from_millis(10));
+                            None
+                        })
+                })
+                .unwrap();
+            f.write_all(b"{\"cmd\":\"sta").unwrap();
+            // Yeni satır göndermeden bağlantıyı kapat.
+        }
+        let reply = request(&name, r#"{"cmd":"status"}"#);
+        let resp: PipeResponse = serde_json::from_str(reply.trim_end()).unwrap();
+        assert!(resp.ok);
         srv.stop();
     }
 }

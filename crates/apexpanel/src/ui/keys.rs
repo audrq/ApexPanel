@@ -16,8 +16,40 @@ pub const ROW_TITLES: [&str; USER_KEYS] = [
     "DPI tuşu",
 ];
 
+pub fn row_title(i: usize) -> &'static str {
+    const EN: [&str; USER_KEYS] = [
+        "Left button",
+        "Right button",
+        "Middle button",
+        "Forward side button",
+        "Back side button",
+        "DPI button",
+    ];
+    const ZH: [&str; USER_KEYS] = [
+        "鼠标左键",
+        "鼠标右键",
+        "滚轮中键",
+        "前进侧键",
+        "后退侧键",
+        "DPI 按键",
+    ];
+    match crate::i18n::locale() {
+        crate::i18n::Locale::En => EN.get(i).copied().unwrap_or(""),
+        crate::i18n::Locale::ZhCn => ZH.get(i).copied().unwrap_or(""),
+        crate::i18n::Locale::Tr => ROW_TITLES.get(i).copied().unwrap_or(""),
+    }
+}
+
 /// Tuş adının altındaki kısa açıklama (boşsa gösterilmez).
 pub const ROW_HINTS: [&str; USER_KEYS] = ["", "", "tekerlek tıkı", "", "", ""];
+
+pub fn row_hint(i: usize) -> &'static str {
+    if i == 2 {
+        crate::i18n::pick("wheel click", "滚轮按下", ROW_HINTS[2])
+    } else {
+        ""
+    }
+}
 
 /// Fabrika matrisinin ilk 6 girişi (`docs/protocol.md`): sol, sağ, orta, ileri, geri, DPI döngüsü.
 pub const DEFAULT_MATRIX: [[u8; 4]; USER_KEYS] = [
@@ -73,49 +105,79 @@ pub const KIND_LABELS: [&str; 6] = [
 /// Listede yalnızca menüde olmayan bir kod okunduğunda gösterilen yedinci giriş.
 pub const OTHER_LABEL: &str = "Diğer (değiştirilmeyen kod)";
 
-const MOUSE_ITEMS: [(&str, KeyAction); 5] = [
-    ("Sol tık", KeyAction::Mouse(MouseButton::Left)),
-    ("Sağ tık", KeyAction::Mouse(MouseButton::Right)),
-    ("Orta tık", KeyAction::Mouse(MouseButton::Middle)),
-    ("Geri", KeyAction::Mouse(MouseButton::Back)),
-    ("İleri", KeyAction::Mouse(MouseButton::Forward)),
+pub fn kind_labels() -> [&'static str; 6] {
+    match crate::i18n::locale() {
+        crate::i18n::Locale::En => [
+            "Disabled",
+            "Mouse button",
+            "Scroll wheel",
+            "DPI",
+            "Keyboard",
+            "Media & Windows",
+        ],
+        crate::i18n::Locale::ZhCn => [
+            "禁用",
+            "鼠标按键",
+            "滚轮滚动",
+            "DPI 调节",
+            "键盘组合键",
+            "多媒体与系统",
+        ],
+        crate::i18n::Locale::Tr => KIND_LABELS,
+    }
+}
+
+pub fn other_label() -> &'static str {
+    crate::i18n::pick(
+        "Other (preserved code)",
+        "其他（保留原键值）",
+        OTHER_LABEL,
+    )
+}
+
+const MOUSE_ITEMS: [((&str, &str, &str), KeyAction); 5] = [
+    (("Left Click", "左键点击", "Sol tık"), KeyAction::Mouse(MouseButton::Left)),
+    (("Right Click", "右键点击", "Sağ tık"), KeyAction::Mouse(MouseButton::Right)),
+    (("Middle Click", "中键点击", "Orta tık"), KeyAction::Mouse(MouseButton::Middle)),
+    (("Back", "后退", "Geri"), KeyAction::Mouse(MouseButton::Back)),
+    (("Forward", "前进", "İleri"), KeyAction::Mouse(MouseButton::Forward)),
 ];
-const WHEEL_ITEMS: [(&str, KeyAction); 2] = [
-    ("Yukarı kaydır", KeyAction::WheelUp),
-    ("Aşağı kaydır", KeyAction::WheelDown),
+const WHEEL_ITEMS: [((&str, &str, &str), KeyAction); 2] = [
+    (("Scroll Up", "向上滚动", "Yukarı kaydır"), KeyAction::WheelUp),
+    (("Scroll Down", "向下滚动", "Aşağı kaydır"), KeyAction::WheelDown),
 ];
-const DPI_ITEMS: [(&str, KeyAction); 4] = [
-    ("DPI döngüsü", KeyAction::Dpi(DpiFn::Loop)),
-    ("DPI artır", KeyAction::Dpi(DpiFn::Up)),
-    ("DPI azalt", KeyAction::Dpi(DpiFn::Down)),
-    ("Geçici DPI", KeyAction::Dpi(DpiFn::Sniper)),
+const DPI_ITEMS: [((&str, &str, &str), KeyAction); 4] = [
+    (("DPI Cycle", "DPI 循环切换", "DPI döngüsü"), KeyAction::Dpi(DpiFn::Loop)),
+    (("DPI Up", "DPI 增大", "DPI artır"), KeyAction::Dpi(DpiFn::Up)),
+    (("DPI Down", "DPI 减小", "DPI azalt"), KeyAction::Dpi(DpiFn::Down)),
+    (("Sniper DPI", "狙击临时 DPI", "Geçici DPI"), KeyAction::Dpi(DpiFn::Sniper)),
 ];
-/// "Medya ve Windows" listesi (tüketici kodları ve Windows kısayolları). Windows kısayolları
-/// orijinal sürücünün biçimindedir: Win tuşu `key` alanında (227), harf `key2`'de.
-const MEDIA_ITEMS: [(&str, [u8; 4]); 20] = [
-    ("Oynat/Duraklat", [3, 205, 0, 0]),
-    ("Durdur", [3, 183, 0, 0]),
-    ("Önceki parça", [3, 182, 0, 0]),
-    ("Sonraki parça", [3, 181, 0, 0]),
-    ("Sessiz", [3, 226, 0, 0]),
-    ("Ses artır", [3, 233, 0, 0]),
-    ("Ses azalt", [3, 234, 0, 0]),
-    ("Hesap makinesi", [3, 0x92, 0x01, 0]),
-    ("Posta", [3, 0x8A, 0x01, 0]),
-    ("Bilgisayarım", [3, 0x94, 0x01, 0]),
-    ("Ara", [3, 0x21, 0x02, 0]),
-    ("Tarayıcı giriş", [3, 0x23, 0x02, 0]),
-    ("Tarayıcı geri", [3, 0x24, 0x02, 0]),
-    ("Yenile", [3, 0x27, 0x02, 0]),
-    ("Parlaklık azalt", [3, 112, 0, 0]),
-    ("Parlaklık artır", [3, 111, 0, 0]),
-    ("Win+E", [0, 0, 227, 8]),
-    ("Win+Tab", [0, 0, 227, 43]),
-    ("Win+D", [0, 0, 227, 7]),
-    ("Ekranı kilitle (Win+L)", [0, 0, 227, 15]),
+const MEDIA_ITEMS: [((&str, &str, &str), [u8; 4]); 20] = [
+    (("Play/Pause", "播放/暂停", "Oynat/Duraklat"), [3, 205, 0, 0]),
+    (("Stop", "停止", "Durdur"), [3, 183, 0, 0]),
+    (("Previous Track", "上一曲", "Önceki parça"), [3, 182, 0, 0]),
+    (("Next Track", "下一曲", "Sonraki parça"), [3, 181, 0, 0]),
+    (("Mute", "静音", "Sessiz"), [3, 226, 0, 0]),
+    (("Volume Up", "音量 +", "Ses artır"), [3, 233, 0, 0]),
+    (("Volume Down", "音量 -", "Ses azalt"), [3, 234, 0, 0]),
+    (("Calculator", "计算器", "Hesap makinesi"), [3, 0x92, 0x01, 0]),
+    (("Mail", "邮件", "Posta"), [3, 0x8A, 0x01, 0]),
+    (("This PC", "此电脑", "Bilgisayarım"), [3, 0x94, 0x01, 0]),
+    (("Search", "搜索", "Ara"), [3, 0x21, 0x02, 0]),
+    (("Browser Home", "浏览器主页", "Tarayıcı giriş"), [3, 0x23, 0x02, 0]),
+    (("Browser Back", "浏览器后退", "Tarayıcı geri"), [3, 0x24, 0x02, 0]),
+    (("Refresh", "刷新", "Yenile"), [3, 0x27, 0x02, 0]),
+    (("Brightness Down", "亮度 -", "Parlaklık azalt"), [3, 112, 0, 0]),
+    (("Brightness Up", "亮度 +", "Parlaklık artır"), [3, 111, 0, 0]),
+    (("Win+E", "Win+E", "Win+E"), [0, 0, 227, 8]),
+    (("Win+Tab", "Win+Tab", "Win+Tab"), [0, 0, 227, 43]),
+    (("Win+D", "Win+D", "Win+D"), [0, 0, 227, 7]),
+    (
+        ("Lock Screen (Win+L)", "锁定屏幕 (Win+L)", "Ekranı kilitle (Win+L)"),
+        [0, 0, 227, 15],
+    ),
 ];
 
-/// Değiştirici seçenekleri: ad ve HID kodu (0 = yok).
 pub const MODIFIERS: [(&str, u8); 5] = [
     ("Yok", 0),
     ("Ctrl", 224),
@@ -124,29 +186,31 @@ pub const MODIFIERS: [(&str, u8); 5] = [
     ("Win", 227),
 ];
 
-fn actions(items: &[(&'static str, KeyAction)]) -> Vec<(&'static str, [u8; 4])> {
-    items.iter().map(|(n, a)| (*n, a.to_bytes())).collect()
+fn pick3((en, zh, tr): (&'static str, &'static str, &'static str)) -> &'static str {
+    crate::i18n::pick(en, zh, tr)
 }
 
-/// Türün alt seçenekleri (ad, kod). Devre dışı, Klavye ve Diğer için boştur.
+fn actions(items: &[((&'static str, &'static str, &'static str), KeyAction)]) -> Vec<(&'static str, [u8; 4])> {
+    items.iter().map(|(n, a)| (pick3(*n), a.to_bytes())).collect()
+}
+
 fn items(kind: Kind) -> Vec<(&'static str, [u8; 4])> {
     match kind {
         Kind::Mouse => actions(&MOUSE_ITEMS),
         Kind::Wheel => actions(&WHEEL_ITEMS),
         Kind::Dpi => actions(&DPI_ITEMS),
-        Kind::Media => MEDIA_ITEMS.to_vec(),
+        Kind::Media => MEDIA_ITEMS.iter().map(|(n, c)| (pick3(*n), *c)).collect(),
         Kind::Disabled | Kind::Keyboard | Kind::Other => Vec::new(),
     }
 }
 
-/// Türün alt seçenek adları (arayüz listesi).
 pub fn sub_labels(kind: Kind) -> Vec<&'static str> {
     items(kind).into_iter().map(|(n, _)| n).collect()
 }
 
-/// Değiştirici adları (arayüz listesi).
 pub fn modifier_labels() -> Vec<&'static str> {
-    MODIFIERS.iter().map(|(n, _)| *n).collect()
+    let none = crate::i18n::pick("None", "无", "Yok");
+    vec![none, "Ctrl", "Shift", "Alt", "Win"]
 }
 
 /// Kodun türü. Menüdeki hazır girişler (Win kısayolları dahil) klavye sayılmaz; menüde olmayan
@@ -223,6 +287,7 @@ pub fn key_code(modifier: u8, key: u8, key2: u8) -> [u8; 4] {
 
 /// HID klavye kullanım kodunun adı; tabloda yoksa "Tuş N"; 0 için boş metin.
 pub fn hid_name(code: u8) -> String {
+    use crate::i18n::{locale, pick, Locale};
     let s = match code {
         0 => return String::new(),
         4..=29 => return char::from(b'A' + (code - 4)).to_string(),
@@ -230,9 +295,9 @@ pub fn hid_name(code: u8) -> String {
         39 => "0",
         40 => "Enter",
         41 => "Esc",
-        42 => "Geri sil",
+        42 => pick("Backspace", "退格", "Geri sil"),
         43 => "Tab",
-        44 => "Boşluk",
+        44 => pick("Space", "空格", "Boşluk"),
         45 => "-",
         46 => "=",
         47 => "[",
@@ -256,10 +321,10 @@ pub fn hid_name(code: u8) -> String {
         76 => "Delete",
         77 => "End",
         78 => "Page Down",
-        79 => "Sağ ok",
-        80 => "Sol ok",
-        81 => "Aşağı ok",
-        82 => "Yukarı ok",
+        79 => pick("Right Arrow", "右方向键", "Sağ ok"),
+        80 => pick("Left Arrow", "左方向键", "Sol ok"),
+        81 => pick("Down Arrow", "下方向键", "Aşağı ok"),
+        82 => pick("Up Arrow", "上方向键", "Yukarı ok"),
         83 => "Num Lock",
         84 => "Num /",
         85 => "Num *",
@@ -274,13 +339,19 @@ pub fn hid_name(code: u8) -> String {
         225 | 229 => "Shift",
         226 | 230 => "Alt",
         227 | 231 => "Win",
-        _ => return format!("Tuş {code}"),
+        _ => {
+            return match locale() {
+                Locale::En => format!("Key {code}"),
+                Locale::ZhCn => format!("按键 {code}"),
+                Locale::Tr => format!("Tuş {code}"),
+            }
+        }
     };
     s.to_string()
 }
 
-/// Kodun Türkçe adı: "Ctrl + C", "Ses artır", "Sol tık", "Bilinmeyen kod 09 01 00 00".
 pub fn describe(code: [u8; 4]) -> String {
+    use crate::i18n::{locale, pick, Locale};
     if let Some((name, _)) = [Kind::Mouse, Kind::Wheel, Kind::Dpi, Kind::Media]
         .into_iter()
         .flat_map(items)
@@ -289,7 +360,7 @@ pub fn describe(code: [u8; 4]) -> String {
         return name.to_string();
     }
     match KeyAction::from_bytes(code) {
-        KeyAction::Disabled => "Devre dışı".to_string(),
+        KeyAction::Disabled => pick("Disabled", "禁用", "Devre dışı").to_string(),
         KeyAction::Key {
             modifier,
             key,
@@ -300,8 +371,19 @@ pub fn describe(code: [u8; 4]) -> String {
             .map(|&k| hid_name(k))
             .collect::<Vec<_>>()
             .join(" + "),
-        KeyAction::Consumer(c) => format!("Medya (0x{c:X})"),
-        _ => format!("Bilinmeyen kod {}", code_to_hex(code)),
+        KeyAction::Consumer(c) => match locale() {
+            Locale::En => format!("Media (0x{c:X})"),
+            Locale::ZhCn => format!("多媒体 (0x{c:X})"),
+            Locale::Tr => format!("Medya (0x{c:X})"),
+        },
+        _ => {
+            let hex = code_to_hex(code);
+            match locale() {
+                Locale::En => format!("Unknown code {hex}"),
+                Locale::ZhCn => format!("未知键值 {hex}"),
+                Locale::Tr => format!("Bilinmeyen kod {hex}"),
+            }
+        }
     }
 }
 
@@ -388,10 +470,20 @@ pub fn has_left_click(keys: &[[u8; 4]]) -> bool {
 /// giriş desteklenen bir tür olmalı.
 pub fn validate(keys: &[[u8; 4]; USER_KEYS]) -> Result<(), String> {
     if !has_left_click(keys) {
-        return Err("En az bir tuş sol tık olarak kalmalı".to_string());
+        return Err(crate::i18n::pick(
+            "At least one button must stay Left Click",
+            "至少需保留一个按键为“左键点击”",
+            "En az bir tuş sol tık olarak kalmalı",
+        )
+        .to_string());
     }
     if let Some(bad) = keys.iter().find(|c| !is_supported(**c)) {
-        return Err(format!("Desteklenmeyen tuş kodu ({})", code_to_hex(*bad)));
+        let hex = code_to_hex(*bad);
+        return Err(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Unsupported button code ({hex})"),
+            crate::i18n::Locale::ZhCn => format!("不支持的按键键值（{hex}）"),
+            crate::i18n::Locale::Tr => format!("Desteklenmeyen tuş kodu ({hex})"),
+        });
     }
     Ok(())
 }
