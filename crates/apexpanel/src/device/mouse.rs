@@ -315,63 +315,112 @@ impl Want {
     /// Aygıta hiçbir şey gönderilmeden önce değerlerin kodlayıcıya güvenli olduğunu doğrular;
     /// böylece yazmanın ortasında kodlama hatası (yarım yazma) olmaz.
     pub fn validate(&self) -> Result<(), MouseError> {
+        use crate::i18n::pick;
         if self.rate_hz.is_some_and(|hz| rate_code(hz).is_none()) {
-            return Err(failed("tarama hızı desteklenmiyor"));
+            return Err(failed(pick(
+                "polling rate is unsupported",
+                "不支持该回报率",
+                "tarama hızı desteklenmiyor",
+            )));
         }
         if self.debounce_ms.is_some_and(|v| v > 50) {
-            return Err(failed("debounce 0..=50 olmalı"));
+            return Err(failed(pick(
+                "debounce must be 0..=50",
+                "消抖时间必须在 0..=50 之间",
+                "debounce 0..=50 olmalı",
+            )));
         }
         if self.lift_cutoff.is_some_and(|v| v > LIFT_MAX) {
-            return Err(failed("kaldırma mesafesi 0..=10 olmalı"));
+            return Err(failed(pick(
+                "lift-off distance must be 0..=10",
+                "静默高度必须在 0..=10 之间",
+                "kaldırma mesafesi 0..=10 olmalı",
+            )));
         }
         if [self.x_sensitivity, self.y_sensitivity]
             .into_iter()
             .flatten()
             .any(|v| !(1..=200).contains(&v))
         {
-            return Err(failed("x/y hassasiyeti 1..=200 olmalı"));
+            return Err(failed(pick(
+                "X/Y sensitivity must be 1..=200",
+                "X/Y 灵敏度必须在 1..=200 之间",
+                "x/y hassasiyeti 1..=200 olmalı",
+            )));
         }
         if self.sleep_s.is_some_and(|v| v > SLEEP_MAX_S) {
-            return Err(failed("uyku süresi 0..=3600 sn olmalı"));
+            return Err(failed(pick(
+                "sleep timeout must be 0..=3600 s",
+                "休眠时间必须在 0..=3600 秒之间",
+                "uyku süresi 0..=3600 sn olmalı",
+            )));
         }
         if let Some(s) = &self.stages {
             if s.is_empty() || s.len() > MAX_DPI_STAGES || enabled_stage_count(s) == 0 {
-                return Err(failed("DPI kademe sayısı 1..=8 olmalı"));
+                return Err(failed(pick(
+                    "DPI stage count must be 1..=8",
+                    "DPI 档位数量必须在 1..=8 之间",
+                    "DPI kademe sayısı 1..=8 olmalı",
+                )));
             }
             if s.iter().any(|&v| !is_valid_slot_dpi(v)) {
-                return Err(failed(
+                return Err(failed(pick(
+                    "DPI value must be 0 (disabled) or a multiple of 50 within 50..=42000",
+                    "DPI 值必须为 0（已关闭）或 50..=42000 范围内 50 的倍数",
                     "DPI değeri 0 (kapalı) ya da 50..=42000 aralığında ve 50'nin katı olmalı",
-                ));
+                )));
             }
             if self
                 .active_stage
                 .is_some_and(|a| usize::from(a) >= s.len() || s[usize::from(a)] == 0)
             {
-                return Err(failed("etkin kademe açık bir DPI yuvasını göstermeli"));
+                return Err(failed(pick(
+                    "active stage must point to an enabled DPI slot",
+                    "当前档位必须指向已启用的 DPI 槽位",
+                    "etkin kademe açık bir DPI yuvasını göstermeli",
+                )));
             }
         }
         if let Some(ys) = &self.stages_y {
             let Some(xs) = &self.stages else {
-                return Err(failed("y DPI listesi x kademeleriyle birlikte verilmeli"));
+                return Err(failed(pick(
+                    "Y DPI list requires X DPI stages",
+                    "Y 轴 DPI 列表需同时提供 X 轴档位",
+                    "y DPI listesi x kademeleriyle birlikte verilmeli",
+                )));
             };
             if ys.len() != xs.len() {
-                return Err(failed("y DPI kademe sayısı x ile aynı olmalı"));
+                return Err(failed(pick(
+                    "Y DPI stage count must match X",
+                    "Y 轴 DPI 档位数量必须与 X 轴一致",
+                    "y DPI kademe sayısı x ile aynı olmalı",
+                )));
             }
             for (&x, &y) in xs.iter().zip(ys.iter()) {
                 if (x == 0) != (y == 0) || (y != 0 && !is_valid_dpi_value(y)) {
-                    return Err(failed(
+                    return Err(failed(pick(
+                        "Y DPI slot must match X enabled/disabled state and be a multiple of 50",
+                        "Y 轴 DPI 槽位开关状态必须与 X 轴一致且为 50 的倍数",
                         "Y DPI değeri X ile aynı açık/kapalı durumda ve 50'nin katı olmalı",
-                    ));
+                    )));
                 }
             }
         }
         if let Some(cols) = &self.colors {
             if cols.len() > MAX_DPI_STAGES {
-                return Err(failed("DPI renk sayısı en fazla 8 olmalı"));
+                return Err(failed(pick(
+                    "at most 8 DPI stage colors are allowed",
+                    "最多支持 8 个 DPI 档位颜色",
+                    "DPI renk sayısı en fazla 8 olmalı",
+                )));
             }
             if let Some(xs) = &self.stages {
                 if cols.len() != xs.len() {
-                    return Err(failed("DPI renk sayısı kademe sayısıyla aynı olmalı"));
+                    return Err(failed(pick(
+                        "DPI color count must match stage count",
+                        "DPI 颜色数量必须与档位数量一致",
+                        "DPI renk sayısı kademe sayısıyla aynı olmalı",
+                    )));
                 }
             }
         }
@@ -407,19 +456,39 @@ pub fn get_checked(l: &dyn MouseLink, cmd: u8) -> Result<[u8; 64], MouseError> {
 
 pub fn read_211(l: &dyn MouseLink) -> Result<([u8; 64], MouseOptions), MouseError> {
     let r = get_raw(l, MOUSE_GET_OPTIONPARAM0, None)?;
-    let o = decode_options0(&r).map_err(|e| failed(format!("211 cevabı geçersiz: {e}")))?;
+    let o = decode_options0(&r).map_err(|e| {
+        failed(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("invalid 211 reply: {e}"),
+            crate::i18n::Locale::ZhCn => format!("211 响应无效：{e}"),
+            crate::i18n::Locale::Tr => format!("211 cevabı geçersiz: {e}"),
+        })
+    })?;
     Ok((r, o))
 }
 
 pub fn read_212(l: &dyn MouseLink, slot: u8) -> Result<([u8; 64], DpiStages), MouseError> {
     let r = get_raw(l, MOUSE_GET_OPTIONPARAM1, Some(slot))?;
-    let d = decode_dpi(&r).map_err(|e| failed(format!("212 cevabı geçersiz: {e}")))?;
+    let d = decode_dpi(&r).map_err(|e| {
+        failed(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("invalid 212 reply: {e}"),
+            crate::i18n::Locale::ZhCn => format!("212 响应无效：{e}"),
+            crate::i18n::Locale::Tr => format!("212 cevabı geçersiz: {e}"),
+        })
+    })?;
     // Kaymış ya da yer değiştirmiş cevap yanlış yuva verisi sayılır.
     if r[1] != slot {
-        return Err(failed(format!(
-            "212 cevabı yanlış yuvadan: istenen {slot}, gelen {}",
-            r[1]
-        )));
+        let got = r[1];
+        return Err(failed(match crate::i18n::locale() {
+            crate::i18n::Locale::En => {
+                format!("212 reply came from wrong slot: expected {slot}, got {got}")
+            }
+            crate::i18n::Locale::ZhCn => {
+                format!("212 响应槽位不匹配：期望 {slot}，实际返回 {got}")
+            }
+            crate::i18n::Locale::Tr => {
+                format!("212 cevabı yanlış yuvadan: istenen {slot}, gelen {got}")
+            }
+        }));
     }
     Ok((r, d))
 }
@@ -528,9 +597,12 @@ fn apply_profile(
     let Some(codes) = codes else { return Ok(out) };
     if !l.keys_writable() {
         // Kablolu: ayarlar yazıldı, tuşlar atlanır (profil başarısız sayılmaz).
-        hooks
-            .warnings
-            .push(format!("Yuva {slot}: {WIRED_KEYS_MSG}"));
+        let msg = wired_keys_msg();
+        hooks.warnings.push(match crate::i18n::locale() {
+            crate::i18n::Locale::En => format!("Slot {slot}: {msg}"),
+            crate::i18n::Locale::ZhCn => format!("槽位 {slot}：{msg}"),
+            crate::i18n::Locale::Tr => format!("Yuva {slot}: {msg}"),
+        });
         return Ok(out);
     }
     let k = match super::keys::apply_keys(
@@ -547,9 +619,17 @@ fn apply_profile(
     ) {
         Ok(k) => k,
         Err(MouseError::Failed(m)) if restoring => {
-            hooks.warnings.push(format!(
-                "Yuva {slot}: özgün tuş matrisine dönülemedi, tuşlara dokunulmadı ({m})"
-            ));
+            hooks.warnings.push(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!(
+                    "Slot {slot}: could not restore original button matrix; buttons left untouched ({m})"
+                ),
+                crate::i18n::Locale::ZhCn => {
+                    format!("槽位 {slot}：无法恢复原始按键矩阵，已保留原按键不变（{m}）")
+                }
+                crate::i18n::Locale::Tr => format!(
+                    "Yuva {slot}: özgün tuş matrisine dönülemedi, tuşlara dokunulmadı ({m})"
+                ),
+            });
             return Ok(out);
         }
         Err(e) => return Err(e),
@@ -577,10 +657,14 @@ pub fn apply_want(
     obs: SlotObserver,
 ) -> Result<ApplyOutcome, MouseError> {
     if !l.writable() {
-        return Err(failed(WIRED_WRITE_MSG));
+        return Err(failed(wired_write_msg()));
     }
     if slot > MAX_SLOT {
-        return Err(failed("yuva 0..=7 olmalı"));
+        return Err(failed(crate::i18n::pick(
+            "slot must be 0..=7",
+            "槽位必须在 0..=7 之间",
+            "yuva 0..=7 olmalı",
+        )));
     }
     want.validate()?;
     // Bağlantının desteklemediği yüksek tarama hızı (kablolu) en yüksek değere kırpılır; profil

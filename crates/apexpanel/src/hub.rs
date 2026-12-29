@@ -167,19 +167,27 @@ fn should_reevaluate_mouse(
         let active_gone = active.is_some_and(|a| new.profile(a).is_none());
         return (active_gone, false);
     }
-    if !routing_changed
-        && active.is_some_and(|a| new.profile(a).is_some() && old.profile(a) == new.profile(a))
-    {
+    let active_unchanged =
+        active.is_some_and(|a| new.profile(a).is_some() && old.profile(a) == new.profile(a));
+    let target_unchanged = old.profile(next_target) == new.profile(next_target);
+    if !routing_changed && active_unchanged && target_unchanged {
         return (false, false);
     }
-    let active_changed = match active {
-        Some(name) => {
-            old.profile(name) != new.profile(name)
-                || (old.default_profile == name) != (new.default_profile == name)
+    let slot_changed =
+        (old.default_profile == next_target) != (new.default_profile == next_target);
+    let reset_active = if active == Some(next_target) && active_unchanged && !slot_changed {
+        false
+    } else {
+        match active {
+            Some(a) => {
+                (a != next_target && (!target_unchanged || routing_changed))
+                    || !active_unchanged
+                    || slot_changed
+            }
+            None => profiles_changed || routing_changed,
         }
-        None => profiles_changed || routing_changed,
     };
-    (active_changed, true)
+    (reset_active, true)
 }
 
 /// Boru isteği süre içinde cevaplanmadığında dönen ileti.
@@ -643,12 +651,13 @@ impl Hub {
             }
             AppEvent::FirstProfile(mut p) => {
                 if self.cfg.profiles.is_empty() {
-                    let name = if self.cfg.default_profile.trim().is_empty()
-                        || crate::i18n::is_builtin_default_name(&self.cfg.default_profile)
+                    let trimmed = self.cfg.default_profile.trim();
+                    let name = if !crate::config::is_valid_saved_profile_name(trimmed)
+                        || crate::i18n::is_builtin_default_name(trimmed)
                     {
                         crate::i18n::default_profile_name().to_string()
                     } else {
-                        self.cfg.default_profile.trim().to_string()
+                        trimmed.to_string()
                     };
                     p.name = name.clone();
                     self.cfg.default_profile = name.clone();
@@ -924,8 +933,12 @@ impl Hub {
             self.active_profile.as_deref(),
             foreground::foreground_exe().as_deref(),
         );
+        let cancel_first = self.cfg.profiles.is_empty() && !new.profiles.is_empty();
         self.cfg = new;
         self.config_broken = false;
+        if cancel_first {
+            self.send_cmd(DeviceCmd::CancelFirstProfile);
+        }
         if reset_active {
             self.active_profile = None;
         }
@@ -962,6 +975,58 @@ impl Hub {
         }
     }
 
+    fn toggle_tray_autostart(
+        &mut self,
+        backend: &mut dyn autostart::RunBackend,
+    ) -> Result<bool, (&'static str, String)> {
+        let startup_title = crate::i18n::pick(
+            "Could not update startup",
+            "无法更新开机启动",
+            "Açılışta başlatma ayarlanamadı",
+        );
+        if self.exe.as_os_str().is_empty() {
+            return Err((
+                startup_title,
+                crate::i18n::pick(
+                    "Executable path could not be determined.",
+                    "未找到当前程序路径。",
+                    "Uygulama yolu bulunamadı.",
+                )
+                .into(),
+            ));
+        }
+        if self.config_broken {
+            return Err((
+                startup_title,
+                crate::i18n::pick(
+                    "Settings file is corrupted; cannot update startup.",
+                    "配置文件已损坏，无法更新开机启动。",
+                    "Ayar dosyası bozuk; açılışta başlatma değiştirilemedi.",
+                )
+                .into(),
+            ));
+        }
+        let prev = self.cfg.autostart;
+        let want = !prev;
+        if let Err(e) = autostart::set_with(backend, want, &self.exe) {
+            return Err((startup_title, e.to_string()));
+        }
+        self.cfg.autostart = want;
+        if let Err(e) = self.cfg.save(&self.cfg_path) {
+            self.cfg.autostart = prev;
+            let _ = autostart::set_with(backend, prev, &self.exe);
+            return Err((
+                crate::i18n::pick(
+                    "Could not save settings",
+                    "无法保存设置",
+                    "Ayarlar kaydedilemedi",
+                ),
+                e.to_string(),
+            ));
+        }
+        Ok(want)
+    }
+
     fn on_menu(&mut self, choice: tray::MenuChoice, names: &[String]) {
         match choice {
             tray::MenuChoice::Settings => self.open_settings(),
@@ -980,48 +1045,10 @@ impl Hub {
                 self.evaluate_foreground();
             }
             tray::MenuChoice::Autostart => {
-                let want = !self.cfg.autostart;
-                if self.exe.as_os_str().is_empty() {
-                    tray::notify(
-                        self.hwnd,
-                        crate::i18n::pick(
-                            "Could not update startup",
-                            "无法更新开机启动",
-                            "Açılışta başlatma ayarlanamadı",
-                        ),
-                        crate::i18n::pick(
-                            "Executable path could not be determined.",
-                            "未找到当前程序路径。",
-                            "Uygulama yolu bulunamadı.",
-                        ),
-                    );
-                } else if let Err(e) = autostart::set(want, &self.exe) {
-                    tray::notify(
-                        self.hwnd,
-                        crate::i18n::pick(
-                            "Could not update startup",
-                            "无法更新开机启动",
-                            "Açılışta başlatma ayarlanamadı",
-                        ),
-                        &e.to_string(),
-                    );
-                } else {
-                    let prev = self.cfg.autostart;
-                    self.cfg.autostart = want;
-                    if !self.config_broken {
-                        if let Err(e) = self.cfg.save(&self.cfg_path) {
-                            self.cfg.autostart = prev;
-                            let _ = autostart::set(prev, &self.exe);
-                            tray::notify(
-                                self.hwnd,
-                                crate::i18n::pick(
-                                    "Could not save settings",
-                                    "无法保存设置",
-                                    "Ayarlar kaydedilemedi",
-                                ),
-                                &e.to_string(),
-                            );
-                        }
+                if let Err((title, body)) = self.toggle_tray_autostart(&mut autostart::Win32RunBackend)
+                {
+                    if !self.hwnd.is_null() {
+                        tray::notify(self.hwnd, title, &body);
                     }
                 }
             }
@@ -1695,6 +1722,10 @@ mod tests {
             },
         );
         assert!(resp2.ok);
+        assert!(matches!(
+            dev_rx.try_recv(),
+            Ok(DeviceCmd::CancelFirstProfile)
+        ));
         assert!(
             dev_rx.try_recv().is_err(),
             "reading nonzero slot into empty config must save locally without rewriting slot 0"
@@ -1712,6 +1743,10 @@ mod tests {
             },
         );
         assert!(resp3.ok);
+        assert!(matches!(
+            dev_rx.try_recv(),
+            Ok(DeviceCmd::CancelFirstProfile)
+        ));
         assert!(
             dev_rx.try_recv().is_err(),
             "creating first profile on empty config must not overwrite hardware automatically"
@@ -1864,5 +1899,144 @@ mod tests {
             kill_error_text(KillError::Failed),
             "Süreç kapatılamadı. Görev Yöneticisi'nden iot_driver sürecini sonlandırın."
         );
+    }
+
+    #[test]
+    fn neon_both_startup_first_profile_and_reevaluate_regressions() {
+        // P1-5: Active manual profile ("Oyun") must stay untouched on unrelated profile additions,
+        // while a real edit to the routed default target ("Varsayılan") must trigger re-evaluation.
+        let mut base = Config::default();
+        for name in ["Varsayılan", "Oyun"] {
+            base.profiles.push(crate::config::Profile {
+                name: name.into(),
+                ..crate::config::Profile::default()
+            });
+        }
+        let mut unrelated_added = base.clone();
+        unrelated_added.profiles.push(crate::config::Profile {
+            name: "Turnuva".into(),
+            report_rate_hz: 4000,
+            ..crate::config::Profile::default()
+        });
+        assert_eq!(
+            should_reevaluate_mouse(&base, &unrelated_added, Some("Oyun"), None),
+            (false, false),
+            "manual active profile must not be replaced by unrelated profile addition"
+        );
+        assert_eq!(
+            should_reevaluate_mouse(&base, &unrelated_added, Some("Varsayılan"), None),
+            (false, false),
+            "sleeping/queued target profile must not be re-queued by unrelated profile addition"
+        );
+
+        let mut target_edited = base.clone();
+        target_edited.profiles[0].debounce_ms = 8;
+        assert_eq!(
+            should_reevaluate_mouse(&base, &target_edited, Some("Oyun"), None),
+            (true, true),
+            "editing the routed target profile must re-evaluate even when another profile was manually active"
+        );
+
+        // P0-1: Non-empty profiles with cleared default_profile must NOT request FirstProfile on restart,
+        // and SetConfig saving a profile cancels any sleeping worker's pending FirstProfile read.
+        let mut restart_cfg = Config::default();
+        restart_cfg.default_profile.clear();
+        restart_cfg.profiles.push(crate::config::Profile {
+            name: "FPS".into(),
+            ..crate::config::Profile::default()
+        });
+        assert!(crate::needs_initial_profile(&Config::default()));
+        assert!(!crate::needs_initial_profile(&restart_cfg));
+
+        let dir = std::env::temp_dir().join(format!(
+            "apexpanel-hub-invalid-def-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+        let (_ev_tx, ev_rx) = mpsc::channel();
+        let (dev_tx, dev_rx) = mpsc::channel();
+        let mut bad_cfg = Config {
+            default_profile: "X".repeat(45),
+            ..Config::default()
+        };
+        let san_warnings = bad_cfg.sanitize();
+        assert!(
+            !san_warnings.is_empty() && bad_cfg.default_profile.chars().count() <= 32,
+            "Config::sanitize must reject/clamp overlong default_profile"
+        );
+
+        let mut hub = Hub {
+            hwnd: null_mut(),
+            alerter: BatteryAlerter::new(&bad_cfg.battery.thresholds),
+            screen: ScreenCtl::new(dir.join("screen"), Now::read()),
+            clock: ClockCtl::default(),
+            cfg: Config {
+                default_profile: "Y".repeat(45),
+                ..Config::default()
+            },
+            cfg_path: cfg_path.clone(),
+            exe: PathBuf::from(r"C:\Program Files\Apex Panel\apexpanel.exe"),
+            config_broken: false,
+            rx: ev_rx,
+            device_tx: Some(dev_tx),
+            device: None,
+            battery: None,
+            driver_conflict: false,
+            driver_leftover: false,
+            exit_deadline: None,
+            active_profile: None,
+            icon: null_mut(),
+            icon_key: (None, false),
+            tray_ok: false,
+            tray_retries: 0,
+            pending_notice: None,
+            last_error: None,
+            settings_child: None,
+        };
+        hub.on_event(AppEvent::FirstProfile(crate::config::Profile::default()));
+        assert_eq!(hub.cfg.profiles.len(), 1);
+        assert!(!hub.cfg.profiles[0].name.is_empty());
+        assert!(hub.cfg.profiles[0].name.chars().count() <= 32);
+
+        // Saving non-empty profiles into an empty hub cancels worker's initial-read flag; late FirstProfile is ignored.
+        hub.cfg = Config::default();
+        let (tx, rx) = mpsc::channel();
+        hub.on_pipe(
+            PipeRequest::SetConfig {
+                config: Box::new(restart_cfg),
+            },
+            tx,
+        );
+        assert!(rx.recv().unwrap().ok);
+        assert!(matches!(dev_rx.try_recv(), Ok(DeviceCmd::CancelFirstProfile)));
+        assert!(dev_rx.try_recv().is_err());
+        hub.on_event(AppEvent::FirstProfile(crate::config::Profile {
+            name: "".into(),
+            report_rate_hz: 8000,
+            ..crate::config::Profile::default()
+        }));
+        assert_eq!(hub.cfg.profiles.len(), 1);
+        assert_eq!(hub.cfg.profiles[0].name, "FPS");
+
+        // P1-3: Tray autostart refuses when config_broken and rolls back registry on disk save failure.
+        let mut run_mem = autostart::fake::MemoryRun::default();
+        hub.config_broken = true;
+        assert!(hub.toggle_tray_autostart(&mut run_mem).is_err());
+        assert!(run_mem.value.is_none());
+        hub.config_broken = false;
+        hub.cfg.autostart = false;
+        let blocker = cfg_path.with_extension("toml.tmp");
+        std::fs::create_dir(&blocker).unwrap();
+        assert!(hub.toggle_tray_autostart(&mut run_mem).is_err());
+        assert!(!hub.cfg.autostart);
+        assert!(run_mem.value.is_none(), "failed disk save must roll back Run entry");
+        std::fs::remove_dir(&blocker).unwrap();
+        assert_eq!(hub.toggle_tray_autostart(&mut run_mem).unwrap(), true);
+        assert!(hub.cfg.autostart);
+        assert!(run_mem.value.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

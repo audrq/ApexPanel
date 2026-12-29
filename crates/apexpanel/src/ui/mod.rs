@@ -2453,4 +2453,128 @@ mod tests {
             }
         });
     }
+
+    #[test]
+    fn neon_p2_2_and_p2_3_overview_thresholds_zero_dpi_preview_and_initial_read_mouse() {
+        use crate::config::{Config, Profile};
+        use crate::i18n::{with_locale, LanguagePref, Locale};
+        use crate::ipc::{PipeResponse, StatusData};
+
+        init_test_platform();
+        let win = AppWindow::new().unwrap();
+        let pipe_name = format!(r"\\.\pipe\apexpanel-neon-p23-{}", std::process::id());
+
+        let sh = Rc::new(Shell {
+            win: win.as_weak(),
+            bridge: bridge::Bridge::start(pipe_name, |_| {}),
+            state: RefCell::new(model::EditState::new(Config::default())),
+            loaded: Cell::new(true),
+            loading: Cell::new(false),
+            saving: Cell::new(false),
+            save_gen: Cell::new(0),
+            background_running: Cell::new(true),
+            status_failed: Cell::new(false),
+            active_profile: RefCell::new(String::new()),
+            next_id: Cell::new(1),
+            pending: RefCell::new(HashMap::new()),
+            debounce: slint::Timer::default(),
+            seen: RefCell::new(None),
+            inflight: RefCell::new(None),
+            apply: RefCell::new(view::Apply::Idle),
+            banner: RefCell::new((String::new(), false, false)),
+            hub_error: RefCell::new(None),
+            dismissed_hub: RefCell::new(None),
+            last_status: RefCell::new(None),
+            last_conn: RefCell::new(view::conn_view(&Err(ClientError::NoServer))),
+            pending_spin: RefCell::new(None),
+            pending_threshold: Cell::new(None),
+            screen: Default::default(),
+        });
+        sh.install(&win);
+        overview_page::install(&sh, &win);
+        mouse_page::install(&sh, &win);
+        screen_page::install(&sh, &win);
+
+        // P2-2: Overview battery alert text reflects custom thresholds and disabled state across locales.
+        sh.state.borrow_mut().cfg.battery.thresholds = vec![35, 15, 5];
+        with_locale(Locale::En, || {
+            sh.refresh_all();
+            assert_eq!(
+                win.global::<OverviewState>().get_battery_alert_text().as_str(),
+                "Alerts at 35%, 15%, and 5%."
+            );
+        });
+        sh.state.borrow_mut().set_battery_notify(false);
+        with_locale(Locale::ZhCn, || {
+            sh.refresh_all();
+            assert_eq!(
+                win.global::<OverviewState>().get_battery_alert_text().as_str(),
+                "低电量提醒已关闭。"
+            );
+        });
+
+        // P2-3a: Disabled 0-DPI slot in StatusData never overwrites live screen preview DPI.
+        sh.handle_status(Ok(StatusData {
+            connected: true,
+            mouse_awake: true,
+            dpi_stages: vec![0, 1600],
+            active_stage: 1,
+            via_receiver: Some(true),
+            ..StatusData::default()
+        }));
+        sh.handle_status(Ok(StatusData {
+            connected: true,
+            mouse_awake: true,
+            dpi_stages: vec![0, 1600],
+            active_stage: 0,
+            via_receiver: Some(true),
+            ..StatusData::default()
+        }));
+
+        let deliver_mouse_reply = |sh: &Rc<Shell>| {
+            let id = *sh.pending.borrow().keys().max().expect("pending ReadMouse callback");
+            let cb = sh.pending.borrow_mut().remove(&id).unwrap();
+            cb(
+                sh,
+                Ok(PipeResponse::from_data(Ok(Profile {
+                    name: "Varsayılan".into(),
+                    dpi_stages: vec![0, 800, 1200, 0, 0, 0, 0, 0],
+                    active_stage: 2,
+                    report_rate_hz: 4000,
+                    ..Profile::default()
+                }))),
+            );
+        };
+
+        // P2-3b: Initial ReadMouse on empty profiles succeeds despite unrelated local dirty edits
+        // (language/autostart) AND preserves non-mouse SpinBox draft (SwitchDelay) typed while in flight.
+        *sh.state.borrow_mut() = model::EditState::new(Config::default());
+        win.global::<MouseState>().invoke_read_clicked();
+        sh.set_spin_draft(model::SpinTarget::SwitchDelay, "1500", 300, 10000);
+        sh.state.borrow_mut().set_language(LanguagePref::En);
+        sh.state.borrow_mut().set_autostart(false);
+        assert!(sh.state.borrow().dirty);
+        deliver_mouse_reply(&sh);
+        assert_eq!(
+            sh.state.borrow().cfg.profiles.len(),
+            1,
+            "initial ReadMouse must succeed even when unrelated local settings are dirty"
+        );
+        assert!(
+            sh.pending_spin.borrow().is_some(),
+            "initial ReadMouse must not wipe unrelated SwitchDelay SpinBox draft"
+        );
+
+        // P2-3c: If user creates a profile while initial ReadMouse was in flight, stale reply is discarded.
+        *sh.state.borrow_mut() = model::EditState::new(Config::default());
+        win.global::<MouseState>().invoke_read_clicked();
+        sh.state.borrow_mut().create_profile("Oyun", None).unwrap();
+        deliver_mouse_reply(&sh);
+        assert_eq!(sh.state.borrow().cfg.profiles.len(), 1);
+        assert_eq!(sh.state.borrow().cfg.profiles[0].name, "Oyun");
+        assert_eq!(
+            sh.state.borrow().cfg.profiles[0].report_rate_hz, 1000,
+            "stale initial ReadMouse reply must not overwrite newly created Oyun profile"
+        );
+    }
 }

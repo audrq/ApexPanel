@@ -281,6 +281,13 @@ impl Profile {
     }
 }
 
+pub const PROFILE_NAME_MAX: usize = 32;
+
+pub fn is_valid_saved_profile_name(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty() && t.chars().count() <= PROFILE_NAME_MAX && !t.chars().any(char::is_control)
+}
+
 impl Config {
     pub fn load(path: &Path) -> (Config, LoadOutcome) {
         use crate::i18n::{locale, Locale};
@@ -333,6 +340,17 @@ impl Config {
         use crate::i18n::{locale, pick, Locale};
         let mut w = Vec::new();
         self.default_profile = self.default_profile.trim().to_string();
+        if !self.default_profile.is_empty() && !is_valid_saved_profile_name(&self.default_profile) {
+            let bad = std::mem::take(&mut self.default_profile);
+            if self.profiles.is_empty() {
+                self.default_profile = crate::i18n::default_profile_name().to_string();
+            }
+            w.push(match locale() {
+                Locale::En => format!("Invalid default-profile '{bad}' was reset"),
+                Locale::ZhCn => format!("无效的默认配置名称“{bad}”已重置"),
+                Locale::Tr => format!("Geçersiz varsayılan profil adı '{bad}' sıfırlandı"),
+            });
+        }
 
         let d = self.switch_delay_ms.clamp(300, 10000);
         if d != self.switch_delay_ms {

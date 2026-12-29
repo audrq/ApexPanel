@@ -34,6 +34,12 @@ pub(crate) fn should_open_ui_on_hub_start(args: &[String], autostart_silent: boo
     args.iter().any(|a| a == autostart::AUTOSTART_ARG) && !autostart_silent
 }
 
+/// Fareden ilk profil okuması yalnızca hiç kayıtlı profil yokken istenir; içi dolu `profiles`
+/// listesinde `default_profile` boş bırakılmışsa (ör. içe aktarılmış/yeni yerel profil) yeniden okunmaz.
+pub(crate) fn needs_initial_profile(cfg: &config::Config) -> bool {
+    cfg.profiles.is_empty()
+}
+
 pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -107,7 +113,7 @@ fn main() {
     let open_ui = should_open_ui_on_hub_start(&args, cfg.autostart_silent);
     let init = device::WorkerInit {
         backup_path: cfg.backup_path.clone(),
-        need_first_profile: cfg.profile(&cfg.default_profile).is_none(),
+        need_first_profile: needs_initial_profile(&cfg),
         wired_write: cfg.wired_write,
     };
     hub::run(cfg, path, outcome, exe, open_ui, move |sink| {

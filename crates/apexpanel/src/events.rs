@@ -83,6 +83,8 @@ pub enum DeviceCmd {
     Screen(ScreenJob),
     /// Standın saatini sistem saatinden ayarlar; kanal varsa cevap oraya gider.
     ClockSync(Option<mpsc::Sender<PipeResponse>>),
+    /// Yerel profil oluşturulduğunda/içe aktarıldığında bekleyen ilk profil okumasını iptal eder.
+    CancelFirstProfile,
     Rescan,
     /// İşçi tutamaçları bırakıp bitince verilen kanala haber yollar (bkz. `device::shutdown`).
     Shutdown(mpsc::Sender<()>),

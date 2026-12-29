@@ -261,13 +261,27 @@ fn upload_with(
 ) -> Result<(), UploadError> {
     let count = match u8::try_from(frames.len()) {
         Ok(n) if (1..=MAX_FRAMES).contains(&n) => n,
-        _ => return Err(invalid(format!("Kare sayısı 1-{MAX_FRAMES} olmalı"))),
+        _ => {
+            return Err(invalid(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!("Frame count must be 1-{MAX_FRAMES}"),
+                crate::i18n::Locale::ZhCn => format!("帧数必须在 1–{MAX_FRAMES} 之间"),
+                crate::i18n::Locale::Tr => format!("Kare sayısı 1-{MAX_FRAMES} olmalı"),
+            }))
+        }
     };
     if count == 1 && layer >= LAYERS {
-        return Err(invalid("Geçersiz ekran katmanı"));
+        return Err(invalid(crate::i18n::pick(
+            "Invalid screen slot",
+            "无效的屏幕槽位",
+            "Geçersiz ekran katmanı",
+        )));
     }
     if frames.iter().any(|f| f.rgb.len() != RGB_LEN) {
-        return Err(invalid("Görüntü 128×128 olmalı"));
+        return Err(invalid(crate::i18n::pick(
+            "Image must be 128×128",
+            "图像尺寸必须为 128×128",
+            "Görüntü 128×128 olmalı",
+        )));
     }
     let rect = frames
         .iter()

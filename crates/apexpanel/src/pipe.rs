@@ -251,7 +251,11 @@ where
         }
         let resp = match serde_json::from_slice::<PipeRequest>(&line) {
             Ok(req) => handler(req),
-            Err(_) => PipeResponse::err("geçersiz istek"),
+            Err(_) => PipeResponse::err(crate::i18n::pick(
+                "invalid request",
+                "无效的请求",
+                "geçersiz istek",
+            )),
         };
         let mut out = serde_json::to_vec(&resp).unwrap_or_default();
         out.push(b'\n');

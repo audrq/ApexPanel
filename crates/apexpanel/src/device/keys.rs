@@ -1,9 +1,7 @@
 //! Tuş matrisini (208/80) okuma ve doğrulamalı yazma. Cihazda doğrulandı (2026-12-13): 208 ve
 //! 80 `[1]` yuvayı seçer (etkin yuvadan bağımsız); yazma geri okumayla görülür, SET'e ack yok.
 
-use super::mouse::{
-    self, ApplyOutcome, MouseError, MouseLink, MAX_SLOT, WIRED_KEYS_MSG, WIRED_WRITE_MSG,
-};
+use super::mouse::{self, ApplyOutcome, MouseError, MouseLink, MAX_SLOT};
 use crate::config::Profile;
 use apex_proto::cmd::MOUSE_GET_KEYMATRIX;
 use apex_proto::keys::{
@@ -18,12 +16,20 @@ pub type Code = [u8; 4];
 /// `matrix_plausible`a dayanır); bayat/boş tampon hata sayılır.
 pub fn read_matrix(l: &dyn MouseLink, slot: u8) -> Result<[Code; MATRIX_LEN], MouseError> {
     if slot > MAX_SLOT {
-        return Err(MouseError::Failed("yuva 0..=7 olmalı".into()));
+        return Err(MouseError::Failed(
+            crate::i18n::pick("slot must be 0..=7", "槽位必须在 0..=7 之间", "yuva 0..=7 olmalı")
+                .into(),
+        ));
     }
     let r = mouse::get_raw(l, MOUSE_GET_KEYMATRIX, Some(slot))?;
     if !matrix_plausible(&r) {
         return Err(MouseError::Failed(
-            "208 cevabı geçersiz (bayat ya da boş tampon)".into(),
+            crate::i18n::pick(
+                "invalid 208 reply (stale or empty buffer)",
+                "208 响应无效（陈旧或空缓冲区）",
+                "208 cevabı geçersiz (bayat ya da boş tampon)",
+            )
+            .into(),
         ));
     }
     Ok(matrix_entries(&r))
@@ -51,14 +57,23 @@ pub fn keys_json(keys: &[Code; USER_KEYS]) -> serde_json::Value {
 /// Profildeki hex listesini kodlara çevirir; boş liste `None` (tuşlara dokunma). `Config::sanitize`
 /// geçersiz listeyi zaten boşaltır; buradaki hata onu atlayan bir yolun savunmasıdır.
 pub fn profile_codes(p: &Profile) -> Result<Option<[Code; USER_KEYS]>, MouseError> {
+    use crate::i18n::{locale, Locale};
     if p.keys.is_empty() {
         return Ok(None);
     }
+    let name = &p.name;
     let bad = || {
-        MouseError::Failed(format!(
-            "Profil '{}': tuş atamaları geçersiz (6 giriş ve \"01 00 F0 00\" biçimi gerekir)",
-            p.name
-        ))
+        MouseError::Failed(match locale() {
+            Locale::En => format!(
+                "Profile '{name}': invalid button bindings (expected 6 entries formatted as \"01 00 F0 00\")"
+            ),
+            Locale::ZhCn => {
+                format!("配置“{name}”：按键映射格式无效（需 6 项“01 00 F0 00”格式）")
+            }
+            Locale::Tr => format!(
+                "Profil '{name}': tuş atamaları geçersiz (6 giriş ve \"01 00 F0 00\" biçimi gerekir)"
+            ),
+        })
     };
     if p.keys.len() != USER_KEYS {
         return Err(bad());
@@ -67,11 +82,12 @@ pub fn profile_codes(p: &Profile) -> Result<Option<[Code; USER_KEYS]>, MouseErro
     for (o, k) in out.iter_mut().zip(&p.keys) {
         *o = parse_code_hex(k).ok_or_else(bad)?;
         if !is_supported(*o) {
-            return Err(MouseError::Failed(format!(
-                "Profil '{}': desteklenmeyen tuş kodu ({})",
-                p.name,
-                code_to_hex(*o)
-            )));
+            let bad_hex = code_to_hex(*o);
+            return Err(MouseError::Failed(match locale() {
+                Locale::En => format!("Profile '{name}': unsupported key code ({bad_hex})"),
+                Locale::ZhCn => format!("配置“{name}”：不支持的按键代码（{bad_hex}）"),
+                Locale::Tr => format!("Profil '{name}': desteklenmeyen tuş kodu ({bad_hex})"),
+            }));
         }
     }
     Ok(Some(out))
@@ -151,8 +167,13 @@ fn write_entries(
     Ok(packets.len() as u8)
 }
 
-const ROLLBACK_STOPPED: &str =
-    "geri alma tamamlanamadı (kalan girişlere dokunulmadı), tuşları yedekten geri yükleyin";
+fn rollback_stopped_msg() -> &'static str {
+    crate::i18n::pick(
+        "rollback incomplete (remaining entries left untouched); restore buttons from backup",
+        "回滚未完成（其余按键未改动），请从备份恢复按键",
+        "geri alma tamamlanamadı (kalan girişlere dokunulmadı), tuşları yedekten geri yükleyin",
+    )
+}
 
 /// Gönderilen girişleri (`sent`; okumaya güvenilmez) `before` değerlerine döndürür, iki aşamada:
 /// önce sol tıkı geri getiren girişler yazılır ve okunarak doğrulanır; doğrulanmazsa ya da yazma
@@ -175,22 +196,26 @@ fn rollback(
         }
         for &i in &group {
             let Ok(p) = build_set_key(slot, i as u8, before[i]) else {
-                return Ok(ROLLBACK_STOPPED);
+                return Ok(rollback_stopped_msg());
             };
             match mouse::send_set(l, &p) {
                 Ok(()) => {}
                 Err(e) if is_fatal(&e) => return Err(e),
-                Err(_) => return Ok(ROLLBACK_STOPPED),
+                Err(_) => return Ok(rollback_stopped_msg()),
             }
             std::thread::sleep(settle);
         }
         match read_matrix(l, slot) {
             Ok(m) if group.iter().all(|&i| m[i] == before[i]) => {}
             Err(e) if is_fatal(&e) => return Err(e),
-            _ => return Ok(ROLLBACK_STOPPED),
+            _ => return Ok(rollback_stopped_msg()),
         }
     }
-    Ok("özgün tuş değerleri geri yazıldı ve doğrulandı")
+    Ok(crate::i18n::pick(
+        "original button values were restored and verified",
+        "原始按键设置已回滚并校验成功",
+        "özgün tuş değerleri geri yazıldı ve doğrulandı",
+    ))
 }
 
 /// `slot` yuvasının 0..=5 girişlerini `want` yapar: yalnızca farklı girişler 80 ile yazılır, sonra
@@ -214,17 +239,25 @@ pub fn apply_keys(
     mode: KeyMode,
 ) -> Result<ApplyOutcome, MouseError> {
     if !l.writable() {
-        return Err(MouseError::Failed(WIRED_WRITE_MSG.into()));
+        return Err(MouseError::Failed(mouse::wired_write_msg().into()));
     }
     if !l.keys_writable() {
-        return Err(MouseError::Failed(WIRED_KEYS_MSG.into()));
+        return Err(MouseError::Failed(mouse::wired_keys_msg().into()));
     }
     if slot > MAX_SLOT {
-        return Err(MouseError::Failed("yuva 0..=7 olmalı".into()));
+        return Err(MouseError::Failed(
+            crate::i18n::pick("slot must be 0..=7", "槽位必须在 0..=7 之间", "yuva 0..=7 olmalı")
+                .into(),
+        ));
     }
     if !want.contains(&LEFT_CLICK) {
         return Err(MouseError::Failed(
-            "Sol tık atanmamış; tuş atamaları uygulanmadı".into(),
+            crate::i18n::pick(
+                "Left Click is not assigned; button bindings were not applied",
+                "未分配左键点击，未下发按键映射",
+                "Sol tık atanmamış; tuş atamaları uygulanmadı",
+            )
+            .into(),
         ));
     }
     let allowed = |c: &Code| match mode {
@@ -233,14 +266,24 @@ pub fn apply_keys(
     };
     if !want.iter().all(allowed) {
         return Err(MouseError::Failed(
-            "Desteklenmeyen tuş kodu var; tuş atamaları uygulanmadı".into(),
+            crate::i18n::pick(
+                "Unsupported key code present; button bindings were not applied",
+                "包含不支持的按键代码，未下发按键映射",
+                "Desteklenmeyen tuş kodu var; tuş atamaları uygulanmadı",
+            )
+            .into(),
         ));
     }
     let before = read_matrix(l, slot)?;
     let had_left_click = before[..USER_KEYS].contains(&LEFT_CLICK);
     if mode != KeyMode::Restore && !had_left_click {
         return Err(MouseError::Failed(
-            "Farenin mevcut tuş matrisinde sol tık yok; tuşlara dokunulmadı".into(),
+            crate::i18n::pick(
+                "Current mouse button matrix has no Left Click; buttons left untouched",
+                "鼠标当前按键矩阵中缺少左键点击，已保留原按键不变",
+                "Farenin mevcut tuş matrisinde sol tık yok; tuşlara dokunulmadı",
+            )
+            .into(),
         ));
     }
     let changed: Vec<usize> = (0..USER_KEYS).filter(|&i| before[i] != want[i]).collect();
@@ -262,7 +305,11 @@ pub fn apply_keys(
         if had_left_click {
             rollback(l, slot, &before, sent, settle)
         } else {
-            Ok("geri alma yapılmadı (önceki matriste sol tık yoktu)")
+            Ok(crate::i18n::pick(
+                "rollback skipped (previous matrix had no Left Click)",
+                "未执行回滚（原按键矩阵无左键点击）",
+                "geri alma yapılmadı (önceki matriste sol tık yoktu)",
+            ))
         }
     };
     let mut expected = before;
@@ -274,7 +321,11 @@ pub fn apply_keys(
             Err(e) if is_fatal(&e) => return Err(e),
             Err(e) => {
                 let state = undo(&sent)?;
-                return Err(MouseError::Failed(format!("yazma hatası ({e}); {state}")));
+                return Err(MouseError::Failed(match crate::i18n::locale() {
+                    crate::i18n::Locale::En => format!("write error ({e}); {state}"),
+                    crate::i18n::Locale::ZhCn => format!("写入失败（{e}）；{state}"),
+                    crate::i18n::Locale::Tr => format!("yazma hatası ({e}); {state}"),
+                }));
             }
         }
         for &i in phase {
@@ -288,9 +339,17 @@ pub fn apply_keys(
             Err(e) if is_fatal(&e) || e == MouseError::Asleep => return Err(e),
             Err(e) => {
                 let state = undo(&sent)?;
-                return Err(MouseError::Failed(format!(
-                    "doğrulanamadı: yazmadan sonra geri okuma başarısız ({e}); {state}"
-                )));
+                return Err(MouseError::Failed(match crate::i18n::locale() {
+                    crate::i18n::Locale::En => {
+                        format!("verification failed: readback failed after write ({e}); {state}")
+                    }
+                    crate::i18n::Locale::ZhCn => {
+                        format!("校验失败：写入后回读失败（{e}）；{state}")
+                    }
+                    crate::i18n::Locale::Tr => {
+                        format!("doğrulanamadı: yazmadan sonra geri okuma başarısız ({e}); {state}")
+                    }
+                }));
             }
         };
         if after != expected {
@@ -298,9 +357,17 @@ pub fn apply_keys(
                 .filter(|&i| after[i] != expected[i])
                 .collect();
             let state = undo(&sent)?;
-            return Err(MouseError::Failed(format!(
-                "doğrulanamadı: tuş girişleri geri okumayla uyuşmuyor (girişler {bad:?}); {state}"
-            )));
+            return Err(MouseError::Failed(match crate::i18n::locale() {
+                crate::i18n::Locale::En => format!(
+                    "verification failed: button entries mismatch on readback (entries {bad:?}); {state}"
+                ),
+                crate::i18n::Locale::ZhCn => {
+                    format!("校验失败：按键回读不一致（索引 {bad:?}）；{state}")
+                }
+                crate::i18n::Locale::Tr => format!(
+                    "doğrulanamadı: tuş girişleri geri okumayla uyuşmuyor (girişler {bad:?}); {state}"
+                ),
+            }));
         }
     }
     Ok(ApplyOutcome::Written { packets })

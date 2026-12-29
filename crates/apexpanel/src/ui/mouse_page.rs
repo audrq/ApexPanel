@@ -178,50 +178,82 @@ pub fn install(sh: &Rc<Shell>, win: &AppWindow) {
     let s = sh.clone();
     g.on_read_clicked(move || {
         let Some(win) = s.win.upgrade() else { return };
-        win.global::<MouseState>().set_reading(true);
+        if win.global::<MouseState>().get_reading() {
+            return;
+        }
+        s.commit_pending_spin();
         // Okuma sürerken seçim değişebilir: sonuç yalnızca okumayı başlatan profile yazılır;
         // hiç profil yokken başlatıldıysa yeni yerel varsayılan profil oluşturulur.
-        let target = s.state.borrow().selected.clone();
+        let (target, started_empty) = {
+            let st = s.state.borrow();
+            (st.selected.clone(), st.cfg.profiles.is_empty())
+        };
+        win.global::<MouseState>().set_reading(true);
         s.request(PipeRequest::ReadMouse, move |sh, res| {
             if let Some(win) = sh.win.upgrade() {
                 win.global::<MouseState>().set_reading(false);
             }
             match Shell::ok_data(res).and_then(|d| {
-                serde_json::from_value::<Profile>(d).map_err(|e| format!("Beklenmeyen cevap: {e}"))
+                serde_json::from_value::<Profile>(d).map_err(|e| match crate::i18n::locale() {
+                    crate::i18n::Locale::En => format!("Unexpected response: {e}"),
+                    crate::i18n::Locale::ZhCn => format!("响应格式异常：{e}"),
+                    crate::i18n::Locale::Tr => format!("Beklenmeyen cevap: {e}"),
+                })
             }) {
                 Ok(m) => {
-                    sh.reset_spin_inputs();
                     let ok_msg = crate::i18n::pick(
                         "Mouse settings read.",
                         "已读取鼠标设置。",
                         "Fare ayarları okundu.",
                     );
-                    if target.is_empty() && sh.state.borrow().cfg.profiles.is_empty() {
-                        sh.state.borrow_mut().import_first_profile(m);
-                        sh.refresh_all();
-                        sh.info(ok_msg, false);
-                    } else {
-                        let dest = if target.is_empty() {
-                            sh.state.borrow().selected.clone()
-                        } else {
-                            target.clone()
-                        };
-                        if change_named(sh, &dest, |p| fill_from_mouse(p, m)) {
+                    if started_empty {
+                        if sh.state.borrow().cfg.profiles.is_empty() {
+                            sh.state.borrow_mut().import_first_profile(m);
+                            sh.refresh_all();
                             sh.info(ok_msg, false);
                         } else {
-                            let gone = match crate::i18n::locale() {
-                                crate::i18n::Locale::En => {
-                                    format!("Read settings discarded: profile \"{target}\" no longer exists.")
-                                }
-                                crate::i18n::Locale::ZhCn => {
-                                    format!("未应用读取结果：配置“{target}”已不存在。")
-                                }
-                                crate::i18n::Locale::Tr => {
-                                    format!("Okunan ayarlar uygulanmadı: \"{target}\" profili artık yok.")
-                                }
-                            };
-                            sh.info(gone, true);
+                            sh.info(
+                                crate::i18n::pick(
+                                    "Read settings discarded: profiles changed in the meantime.",
+                                    "未应用读取结果：配置列表在此期间已变化。",
+                                    "Okunan ayarlar uygulanmadı: bu sırada profiller değişti.",
+                                ),
+                                true,
+                            );
                         }
+                        return;
+                    }
+                    let on_mouse_target = sh.state.borrow().selected == target
+                        && sh
+                            .win
+                            .upgrade()
+                            .is_some_and(|w| w.global::<super::ShellState>().get_page() == 1);
+                    if on_mouse_target
+                        && matches!(
+                            sh.pending_spin.borrow().as_ref().map(|p| &p.target),
+                            Some(
+                                model::SpinTarget::MouseStage { profile, .. }
+                                    | model::SpinTarget::MouseSleep { profile }
+                            ) if *profile == target
+                        )
+                    {
+                        sh.reset_spin_inputs();
+                    }
+                    if change_named(sh, &target, |p| fill_from_mouse(p, m)) {
+                        sh.info(ok_msg, false);
+                    } else {
+                        let gone = match crate::i18n::locale() {
+                            crate::i18n::Locale::En => {
+                                format!("Read settings discarded: profile \"{target}\" no longer exists.")
+                            }
+                            crate::i18n::Locale::ZhCn => {
+                                format!("未应用读取结果：配置“{target}”已不存在。")
+                            }
+                            crate::i18n::Locale::Tr => {
+                                format!("Okunan ayarlar uygulanmadı: \"{target}\" profili artık yok.")
+                            }
+                        };
+                        sh.info(gone, true);
                     }
                 }
                 Err(e) => {
